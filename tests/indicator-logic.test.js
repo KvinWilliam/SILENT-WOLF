@@ -39,10 +39,12 @@ function translate(code) {
 
 function runSelection(source, candidates, statuses, previousShift = -1, exits = {}, hasZones = true,
   oldestSignalIndex = 4, pivot = true) {
-  const start = source.indexOf("   for(int i = searchOldestIndex; i >= 1; --i)");
+  const start = source.indexOf("   for(int i = scanOldestIndex; i >= 1; --i)");
   const end = source.indexOf('   if(fullRecalculation)\n      PrintFormat("SilentWolf : patterns=', start);
   assert(start >= 0 && end > start);
   const selection = source.slice(start, end)
+    .replace(/if\(!ApplyZoneHistoryUntil\(confirmationCloseTime\)\)\s*\{[\s\S]*?return 0;\s*\}/,
+      "if (!ApplyZoneHistoryUntil(confirmationCloseTime)) throw new Error('zone history unavailable');")
     .replace(/bool accepted = FindConfirmedSignal\(i,[\s\S]*?patternName, signalStopPrice\);/,
       `bool accepted = (([direction, patternIndex, patternLength, patternName, signalStopPrice] =
         candidates[i] || [0, 0, 0, "", 0]), !!candidates[i]);`)
@@ -56,6 +58,7 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
   const context = {
     candidates, statuses, exits, EMPTY_VALUE: Infinity, target1: 110, target2: 130,
     ChartZones: hasZones ? [{}] : [], ArraySize: values => values.length,
+    ApplyZoneHistoryUntil: () => true,
     time: Array.from({ length: 20 }, (_, i) => 100 - i),
     open: [], high: [], low: [], close: Array(20).fill(100),
     InpSwingLookbackBars: 1, rates_total: 20, oldestSignalIndex, previousShift,
@@ -88,6 +91,7 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     let LatestSignalName = "";
     let LatestSignalStatus = "--";
     let CandidateRejection = 0, CandidatePatternFound = false, fullRecalculation = false;
+    let scanOldestIndex = searchOldestIndex;
     ${selection}
     result = { index: latestSignalIndex, time: LatestSignalTime,
                direction: LatestSignalDirection, status: LatestSignalStatus };
@@ -98,7 +102,7 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
 let baseline;
 for (const path of paths) {
   const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
-  const bodies = ["SwSupportsSignals", "SwTrendAt", "ContextTargetPrice", "SignalStatus", "SignalIsActive", "SwSignalStrengthScore",
+  const bodies = ["SwSupportsSignals", "SwEmaDirection", "SwTrendAt", "ContextTargetPrice", "SignalStatus", "SignalIsActive", "SwSignalStrengthScore",
     "HasOppositeExit", "DisplayedSignalIndex", "TableFieldForRow",
     "TableLabelCellText", "TableCellText", "SwRefreshInfo"].map(name => extract(source, name));
   if (baseline) assert.deepEqual(bodies, baseline);
@@ -159,20 +163,18 @@ for (const path of paths) {
     context._Period = period;
     assert.equal(context.SwSupportsSignals(), false);
   }
-  // Test actual monthly trend evaluation with enough and insufficient history.
+  // Each EMA has its own direction, independently of signal and timeframe.
   context._Period = 43200;
-  const trendBody = translate(extract(source, "SwTrendAt"))
-    .replace("SwRead(SwEma[0], shift, a)", "(a = emaValues[0], true)")
-    .replace("SwRead(SwEma[1], shift, b)", "(b = emaValues[1], true)")
-    .replace("SwRead(SwEma[2], shift, c)", "(c = emaValues[2], true)");
-  vm.runInContext(trendBody, context);
-  assert.equal(context.SwTrendAt(1), "HAUSSIERE");
-  context.emaValues = [1, 2, 3];
-  assert.equal(context.SwTrendAt(1), "BAISSIERE");
-  context.historyBars = 201;
-  assert.equal(context.SwTrendAt(1), "n/d");
-  context.historyBars = 250;
-  context.emaValues = [3, 2, 1];
+  const directionBody = translate(extract(source, "SwEmaDirection"))
+    .replace("SwRead(handle, shift, current)", "(current = emaValues[handle][0], current !== null)")
+    .replace("SwRead(handle, shift + 1, previous)", "(previous = emaValues[handle][1], previous !== null)");
+  vm.runInContext(directionBody, context);
+  context.emaValues = [[2, 2], [3, 2], [1, 2]];
+  assert.equal(context.SwTrendAt(1), "50: PLATE - 100: HAUSS - 200: BAISS");
+  context.emaValues = [[null, 2], [2, 2], [null, 2]];
+  assert.equal(context.SwTrendAt(1), "50: n/d - 100: PLATE - 200: n/d");
+  assert.equal(context.SwTrendAt(0), "50: n/d - 100: n/d - 200: n/d");
+  context.emaValues = [[3, 2], [3, 2], [3, 2]];
   context._Period = 1;
   const target = context.ContextTargetPrice;
   assert.equal(target(100, 98, 1, [103, 105, 104, 100, 99, Infinity], 1), 104);
@@ -262,22 +264,19 @@ for (const path of paths) {
     { index: -1, time: 0, direction: 0, status: "--" });
   assert.deepEqual(runSelection(source, { 1: recent }, { 1: "ACTIF" }, -1, {}, false),
     { index: -1, time: 0, direction: 0, status: "--" });
-  assert.deepEqual(Array.from({ length: 13 }, (_, i) => context.TableFieldForRow(i + 1)),
-    [0, 1, 2, 12, 11, 10, 3, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(Array.from({ length: 12 }, (_, i) => context.TableFieldForRow(i + 1)),
+    [0, 1, 2, 12, 10, 3, 4, 5, 6, 7, 8, 9]);
   context.SwRefreshInfo();
-  assert.equal(context.TableLabelCellText(11), "FORCE DU SIGNAL");
+  assert.equal(context.TableLabelCellText(11), "");
   assert.equal(context.SwLatestSignalStrength, "n/d");
-  context.LatestSignalTime = 123;
-  context.SwLatestSignalStrength = "85%";
-  assert.equal(context.TableCellText(0, 5, 1), "85%");
   context.LatestSignalTime = 0;
-  assert.equal(context.TableCellText(0, 6, 1), "HAUSSIERE");
+  assert.equal(context.TableCellText(0, 5, 1), "50: HAUSS - 100: HAUSS - 200: HAUSS");
   assert.equal(context.TableCellText(0, 1, 1), "--");
   assert(!/VWAP|Vwap|vwap/.test(source));
   assert.equal((source.match(/BullishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
   assert.equal((source.match(/BearishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
   assert(source.includes("#property indicator_buffers 8"));
-  assert(source.includes("#property indicator_plots   8"));
+  assert(source.includes("#property indicator_plots   2"));
   assert.equal((source.match(/SetIndexBuffer\([0-7],/g) || []).length, 8);
   assert(source.includes("SignalEntryBuffer[latestSignalIndex] = LatestEntry1Price;"));
   assert(source.includes("SignalStopBuffer[latestSignalIndex] = LatestStopPrice;"));
@@ -298,7 +297,7 @@ for (const path of paths) {
   assert(robotSource.includes("bool HasActiveTradeForSymbol()"));
   assert(robotSource.includes("CopyBuffer(handle, buffer, shift, 1, data)"));
   assert(!robotSource.includes("_Period"));
-  assert(!/SwStats|SwSweep|SwAction|TAUX DE REUSSITE|SWEEP DU JOUR|ACTIONS/.test(source));
+  assert(!/SwStats|SwSweep|SwAction|TAUX DE REUSSITE|ACTIONS/.test(source));
   console.log(path + ": signal and strength cases passed");
 }
 
@@ -313,6 +312,8 @@ const orderContext = {
   TerminalInfoInteger: () => true, MQLInfoInteger: () => true,
   AccountInfoInteger: () => true, IsPaused: () => false,
   HasActiveTradeForSymbol: () => false, SkipSignal: () => {},
+  SignalAlreadySubmitted: () => false,
+  PortfolioRiskAllows: () => true,
   SymbolInfoTick: (_, tick) => { tick.ask = 101; tick.bid = 99; return true; },
   calculateVolume: requirePartial => { orderContext.requirePartial = requirePartial; return true; },
   StoreSignalState: (...args) => { orderContext.stored = args; return true; },

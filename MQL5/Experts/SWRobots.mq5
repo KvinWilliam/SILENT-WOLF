@@ -79,10 +79,9 @@ public:
          return false;
       }
       MqlTick tick;
-      if(!SymbolInfoTick(symbol, tick) || tick.bid <= 0.0 || tick.ask <= 0.0
-         || !FillingCheck(symbol))
+      if(!SymbolInfoTick(symbol, tick) || tick.bid <= 0.0 || tick.ask <= 0.0)
       {
-         Print("SWRobots : cotation ou mode de remplissage indisponible pour TP1.");
+         Print("SWRobots : cotation indisponible pour TP1.");
          return false;
       }
       m_request.action = TRADE_ACTION_DEAL;
@@ -94,6 +93,11 @@ public:
       m_request.magic = m_magic;
       m_request.deviation = m_deviation;
       m_request.comment = "SW TP1";
+      if(!FillingCheck(symbol))
+      {
+         Print("SWRobots : mode de remplissage indisponible pour TP1.");
+         return false;
+      }
       return OrderSend(m_request, m_result);
    }
 };
@@ -181,6 +185,37 @@ string SignalJournalPath(const datetime signalTime, const ENUM_TIMEFRAMES timefr
           + "." + IntegerToString((long)signalTime) + ".bin";
 }
 
+void CreateSignalJournalDirectories()
+{
+   FolderCreate("SWRobots");
+   FolderCreate("SWRobots\\v1");
+}
+
+bool EnsureSignalJournalDirectory()
+{
+   CreateSignalJournalDirectories();
+   string probePath = "SWRobots\\v1\\.write-check."
+                      + CompactUnsigned(GetTickCount64()) + "."
+                      + CompactUnsigned((ulong)ChartID()) + ".tmp";
+   ResetLastError();
+   int file = FileOpen(probePath, FILE_WRITE | FILE_BIN);
+   if(file == INVALID_HANDLE)
+   {
+      Print("SWRobots : dossier MQL5\\Files\\SWRobots\\v1 inaccessible en écriture : ",
+            GetLastError());
+      return false;
+   }
+   FileClose(file);
+   ResetLastError();
+   if(!FileDelete(probePath))
+   {
+      Print("SWRobots : impossible de supprimer le fichier de vérification du journal : ",
+            GetLastError());
+      return false;
+   }
+   return true;
+}
+
 bool SameJournalRecord(const SwJournalRecord &a, const SwJournalRecord &b)
 {
    for(int i = 0; i < 128; ++i)
@@ -253,6 +288,7 @@ bool ValidJournalTransition(const SwJournalRecord &previous, const SwJournalReco
 
 bool ReadSignalJournal(const string path, SwJournalRecord &record)
 {
+   CreateSignalJournalDirectories();
    int file = FileOpen(path, FILE_READ | FILE_BIN);
    if(file == INVALID_HANDLE)
    {
@@ -295,6 +331,7 @@ bool ReadSignalJournal(const string path, SwJournalRecord &record)
 
 bool WriteSignalJournal(const string path, SwJournalRecord &record, const bool create)
 {
+   CreateSignalJournalDirectories();
    if(create)
    {
       ResetLastError();
@@ -325,7 +362,8 @@ bool WriteSignalJournal(const string path, SwJournalRecord &record, const bool c
    int file = FileOpen(path, FILE_BIN | FILE_READ | FILE_WRITE);
    if(file == INVALID_HANDLE)
    {
-      Print("SWRobots : écriture du journal impossible ", path, " : ", GetLastError());
+      Print("SWRobots : écriture du journal impossible ", path, " : ", GetLastError(),
+            " ; vérifiez l’accès à MQL5\\Files\\SWRobots\\v1.");
       return false;
    }
    if(create && FileSize(file) != 0)
@@ -525,6 +563,13 @@ bool ParseTimeframeName(string name, ENUM_TIMEFRAMES &timeframe)
    return true;
 }
 
+bool SupportsSignalTimeframe(const ENUM_TIMEFRAMES timeframe)
+{
+   return timeframe == PERIOD_M5 || timeframe == PERIOD_M15
+          || timeframe == PERIOD_M30 || timeframe == PERIOD_H1
+          || timeframe == PERIOD_H4;
+}
+
 bool InitializeTimeframes()
 {
    string names[];
@@ -542,6 +587,12 @@ bool InitializeTimeframes()
       if(!ParseTimeframeName(names[i], timeframe))
       {
          Print("SWRobots : timeframe invalide dans InpMonitoredTimeframes : ", names[i]);
+         return false;
+      }
+      if(!SupportsSignalTimeframe(timeframe))
+      {
+         Print("SWRobots : timeframe non pris en charge par l’indicateur : ", names[i],
+               ". Choisissez M5, M15, M30, H1 ou H4.");
          return false;
       }
       bool duplicate = false;
@@ -817,8 +868,11 @@ bool MarkSignalProcessed(const int stateIndex, const datetime closedBar)
    bool saved = true;
    if(closedBar > TimeframeStates[stateIndex].lastProcessedSignalTime)
    {
+      datetime previousTime = TimeframeStates[stateIndex].lastProcessedSignalTime;
       TimeframeStates[stateIndex].lastProcessedSignalTime = closedBar;
       saved = SaveLastProcessedSignalTime(stateIndex);
+      if(!saved)
+         TimeframeStates[stateIndex].lastProcessedSignalTime = previousTime;
    }
    if(saved && TimeframeStates[stateIndex].pendingSignalPrepared)
       saved = ClearPendingSignal(stateIndex);
@@ -2551,6 +2605,9 @@ int OnInit()
       Print("SWRobots : paramètres d’entrée invalides.");
       return INIT_PARAMETERS_INCORRECT;
    }
+
+   if(!EnsureSignalJournalDirectory())
+      return INIT_FAILED;
 
    Trade.SetExpertMagicNumber(InpMagicNumber);
    Trade.SetDeviationInPoints(InpDeviationPoints);
