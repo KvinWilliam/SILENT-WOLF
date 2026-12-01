@@ -29,7 +29,7 @@ for (const path of [
   assert.match(deinit, /if\(InpInternalBufferOnly\)[\s\S]*?IndicatorRelease\(AtrHandle\);[\s\S]*?return;/);
   const calculate = extract(source, "OnCalculate", "int");
   assert.match(calculate, /if\(!RefreshChartZones\(\)\)[\s\S]*?SignalReadyBuffer\[1\] = 0\.0;\s*return 0;/);
-  assert.match(calculate, /if\(!RefreshInternalZones\(zonesChanged\)\)[\s\S]*?SignalReadyBuffer\[1\] = 0\.0;\s*return 0;/);
+  assert.match(calculate, /if\(!RefreshZonesIfChanged\(zonesChanged\)\)[\s\S]*?SignalReadyBuffer\[1\] = 0\.0;\s*return 0;/);
   const zones = extract(source, "RefreshChartZones");
   assert.match(zones, /ChartSymbol\(sourceChart\) != _Symbol/);
   assert.match(zones, /ObjectsTotal\(sourceChart, 0, OBJ_RECTANGLE\)/);
@@ -46,17 +46,18 @@ for (const path of [
     .replace("(last - first) / 2", "Math.floor((last - first) / 2)");
   const bound = {
     ChartZones: [], ArraySize: values => values.length,
+    ZoneHistoryFirstUpsertTime: 0,
     _Period: 5, PeriodSeconds: () => 10,
   };
   vm.createContext(bound);
   vm.runInContext(boundCode, bound);
   const times = [100, 90, 80, 60, 50, 40];
   assert.equal(bound.OldestZoneSignalIndex(4, times), 0);
-  bound.ChartZones = [{ start: 70 }];
+  bound.ZoneHistoryFirstUpsertTime = 70;
   assert.equal(bound.OldestZoneSignalIndex(4, times), 2);
-  bound.ChartZones = [{ start: 70 }, { start: 55 }];
+  bound.ZoneHistoryFirstUpsertTime = 55;
   assert.equal(bound.OldestZoneSignalIndex(4, times), 3);
-  bound.ChartZones = [{ start: 120 }];
+  bound.ZoneHistoryFirstUpsertTime = 120;
   assert.equal(bound.OldestZoneSignalIndex(4, times), 0);
 
   let buttonCode = extract(source, "CreateToolButton")
@@ -117,6 +118,51 @@ sourceContext.InpIndicatorSource = 0;
 sourceContext.tester = false;
 assert.equal(sourceContext.ValidateIndicatorSource(), true);
 
+const onInit = extract(robot, "OnInit", "int");
+assert.match(onInit, /if\(!EnsureSignalJournalDirectory\(\)\)\s+return INIT_FAILED;/);
+const folderCalls = [];
+let journalOpenAllowed = true;
+let journalMessages = [];
+const journalDirectory = {
+  INVALID_HANDLE: -1, FILE_WRITE: 2, FILE_BIN: 4,
+  FolderCreate: path => { folderCalls.push(path); return true; },
+  FileOpen: () => journalOpenAllowed ? 1 : -1,
+  FileClose: () => {},
+  FileDelete: () => true,
+  GetTickCount64: () => 1, ChartID: () => 2,
+  CompactUnsigned: value => String(value),
+  ResetLastError: () => {}, GetLastError: () => 13,
+  Print: (...args) => journalMessages.push(args.join("")),
+};
+const createDirectoriesCode = extract(robot, "CreateSignalJournalDirectories", "void")
+  .replace("void CreateSignalJournalDirectories()", "function CreateSignalJournalDirectories()");
+const ensureDirectoryCode = extract(robot, "EnsureSignalJournalDirectory")
+  .replace("bool EnsureSignalJournalDirectory()", "function EnsureSignalJournalDirectory()")
+  .replace(/\b(?:string|bool|int)\s+/g, "let ")
+  .replace(/\(ulong\)/g, "");
+vm.createContext(journalDirectory);
+vm.runInContext(createDirectoriesCode + "\n" + ensureDirectoryCode, journalDirectory);
+assert.equal(journalDirectory.EnsureSignalJournalDirectory(), true);
+assert.deepEqual(folderCalls, ["SWRobots", "SWRobots\\v1"]);
+journalOpenAllowed = false;
+assert.equal(journalDirectory.EnsureSignalJournalDirectory(), false);
+assert.match(journalMessages[0], /inaccessible en écriture/);
+
+const timeframeCode = extract(robot, "SupportsSignalTimeframe")
+  .replace("bool SupportsSignalTimeframe(const ENUM_TIMEFRAMES timeframe)",
+    "function SupportsSignalTimeframe(timeframe)");
+const timeframe = {
+  PERIOD_M5: 5, PERIOD_M15: 15, PERIOD_M30: 30, PERIOD_H1: 60, PERIOD_H4: 240,
+  PERIOD_M1: 1, PERIOD_D1: 1440, PERIOD_W1: 10080, PERIOD_MN1: 43200,
+};
+vm.createContext(timeframe);
+vm.runInContext(timeframeCode, timeframe);
+assert.match(extract(robot, "InitializeTimeframes"), /SupportsSignalTimeframe\(timeframe\)/);
+for (const supported of [5, 15, 30, 60, 240])
+  assert.equal(timeframe.SupportsSignalTimeframe(supported), true);
+for (const unsupported of [1, 1440, 10080, 43200])
+  assert.equal(timeframe.SupportsSignalTimeframe(unsupported), false);
+
 let handleCode = extract(robot, "EnsureIndicatorHandle")
   .replace("bool EnsureIndicatorHandle(const int stateIndex)", "function EnsureIndicatorHandle(stateIndex)")
   .replace(/\bdatetime\s+/g, "let ");
@@ -140,16 +186,25 @@ assert.equal(handle.args[1], 5);
 assert.equal(handle.args[2], 1);
 assert.equal(handle.args[3], 2);
 assert.match(extract(robot, "ProcessPendingSignal", "void"),
-  /nextSignalReadAttemptMs = GetTickCount64\(\) \+ 1000/);
+  /nextSignalReadAttemptMs = GetTickCount64\(\)\s*\+\s*PendingRetryDelayMilliseconds\(/);
+const retryDelayCode = extract(robot, "PendingRetryDelayMilliseconds", "int")
+  .replace("int PendingRetryDelayMilliseconds(const int attempts)",
+    "function PendingRetryDelayMilliseconds(attempts)")
+  .replace(/\bint\s+/g, "let ");
+const retryDelay = {};
+vm.createContext(retryDelay);
+vm.runInContext(retryDelayCode, retryDelay);
+assert.deepEqual([1, 2, 3, 4, 5].map(retryDelay.PendingRetryDelayMilliseconds),
+  [1000, 2000, 5000, 5000, 30000]);
 console.log("SWRobots: indicator handle cases passed");
 
 const schema = [...fs.readFileSync("MQL5/Indicators/Forex/silentwolfforex.mq5", "utf8")
   .matchAll(/^input\s+(?!group)(\w+)\s+(\w+)/gm)]
-  .slice(0, 46)
+  .slice(0, 47)
   .map(([, type]) => type.startsWith("ENUM_") ? "TYPE_INT" : `TYPE_${type.toUpperCase()}`);
 const indexSchema = [...fs.readFileSync("MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5", "utf8")
   .matchAll(/^input\s+(?!group)(\w+)\s+(\w+)/gm)]
-  .slice(0, 46)
+  .slice(0, 47)
   .map(([, type]) => type.startsWith("ENUM_") ? "TYPE_INT" : `TYPE_${type.toUpperCase()}`);
 assert.deepEqual(indexSchema, schema);
 let configCode = extract(robot, "RefreshIndicatorConfiguration")
@@ -234,6 +289,7 @@ const journal = {
   FILE_READ: 1, FILE_WRITE: 2, FILE_BIN: 4, SEEK_END: 2,
   SW_ERROR_FILE_NOT_FOUND: 5019,
   tornWrite: false, writes: 0,
+  CreateSignalJournalDirectories: () => {},
   AccountInfoString: () => "Broker", AccountInfoInteger: () => 12345, StringLen: s => s.length,
   StringGetCharacter: (s, i) => s.charCodeAt(i), MathIsValidNumber: Number.isFinite,
   Print: () => {}, GetLastError: () => 0, ResetLastError: () => {}, structuredClone,
@@ -390,14 +446,18 @@ const close = {
   POSITION_VOLUME: 5, POSITION_TYPE_BUY: 0, ORDER_TYPE_BUY: 0, ORDER_TYPE_SELL: 1,
   TRADE_ACTION_DEAL: 1, m_magic: 7, m_deviation: 20, m_request: {}, m_result: {},
   position: { symbol: "EURUSD", id: 123, magic: 7, type: 0, volume: 2 },
-  sent: [],
+  sent: [], fillingChecks: [], fillingAllowed: true,
   ClearStructures: () => { close.m_request = {}; close.m_result = {}; },
   PositionSelectByTicket: ticket => ticket === 10,
   PositionGetString: () => close.position.symbol,
   PositionGetInteger: field => ({ 2: close.position.id, 3: close.position.magic, 4: close.position.type })[field],
   PositionGetDouble: () => close.position.volume,
   SymbolInfoTick: (_, tick) => { tick.bid = 10; tick.ask = 11; return true; },
-  FillingCheck: () => true, Print: () => {},
+  FillingCheck: () => {
+    close.fillingChecks.push({ ...close.m_request });
+    return close.fillingAllowed;
+  },
+  Print: () => {},
   OrderSend: request => { close.sent.push({ ...request }); return true; },
 };
 vm.createContext(close);
@@ -405,13 +465,20 @@ vm.runInContext(closeCode, close);
 assert.equal(close.ClosePartialByTicket(10, 123, "EURUSD", 0, 1), true);
 assert.equal(close.sent[0].position, 10);
 assert.equal(close.sent[0].type, close.ORDER_TYPE_SELL);
+assert.equal(close.fillingChecks[0].action, close.TRADE_ACTION_DEAL,
+  "filling mode must be selected for a populated deal request");
+assert.equal(close.fillingChecks[0].type, close.ORDER_TYPE_SELL);
 close.position.type = 1;
 assert.equal(close.ClosePartialByTicket(10, 123, "EURUSD", 0, 1), false);
 assert.equal(close.ClosePartialByTicket(10, 123, "EURUSD", 1, 1), true);
 assert.equal(close.sent[1].type, close.ORDER_TYPE_BUY);
+assert.equal(close.fillingChecks[1].type, close.ORDER_TYPE_BUY);
 assert.equal(close.ClosePartialByTicket(10, 999, "EURUSD", 1, 1), false);
 assert.equal(close.ClosePartialByTicket(10, 123, "EURUSD", 1, 2), false);
 assert.equal(close.sent.length, 2);
+close.fillingAllowed = false;
+assert.equal(close.ClosePartialByTicket(10, 123, "EURUSD", 1, 1), false);
+assert.equal(close.sent.length, 2, "unsupported filling modes must not send a TP1 deal");
 console.log("SWRobots: ticket-bound partial close cases passed");
 
 const partialCode = extract(robot, "ManagePartialTarget", "void")
@@ -525,21 +592,37 @@ partial.ManagePartialTarget(13, 126, 0, 2);
 assert.equal(partial.requests.length, 3, "missing journals must not trigger partial closes");
 assert.match(extract(robot, "ProcessPendingSignal", "void"), /SW_BUFFER_READY[\s\S]*?ready != 1\.0/);
 assert.match(extract(robot, "ProcessPendingSignal", "void"),
-  /if\(!MarkCurrentBarProcessed\(stateIndex\)\)[\s\S]*?return;[\s\S]*?PlaceSignalOrder/);
-const markCode = extract(robot, "MarkCurrentBarProcessed")
-  .replace("bool MarkCurrentBarProcessed(const int stateIndex)", "function MarkCurrentBarProcessed(stateIndex)")
+  /MarkSignalProcessed\(stateIndex, (?:pendingBarTime|signalTime)\)/);
+const markCode = extract(robot, "MarkSignalProcessed")
+  .replace("bool MarkSignalProcessed(const int stateIndex, const datetime closedBar)",
+    "function MarkSignalProcessed(stateIndex, closedBar)")
   .replace(/\b(?:bool|datetime)\s+/g, "let ");
 const mark = {
   _Symbol: "EURUSD", TimeframeStates: [{
     timeframe: 5, lastProcessedSignalTime: 90, pendingSignalBarTime: 100,
-    pendingSignalReadAttempts: 2, nextSignalReadAttemptMs: 200,
+    pendingSignalPrepared: true, pendingSignalReadAttempts: 2, nextSignalReadAttemptMs: 200,
   }],
-  iTime: () => 100, SaveLastProcessedSignalTime: () => false,
+  saveOk: false, clearCalls: 0,
+  SaveLastProcessedSignalTime: () => mark.saveOk,
+  ClearPendingSignal: index => {
+    mark.clearCalls++;
+    mark.TimeframeStates[index].pendingSignalPrepared = false;
+    mark.TimeframeStates[index].pendingSignalBarTime = 0;
+    return true;
+  },
 };
 vm.createContext(mark);
 vm.runInContext(markCode, mark);
-assert.equal(mark.MarkCurrentBarProcessed(0), false);
+assert.equal(mark.MarkSignalProcessed(0, 100), false);
+assert.equal(mark.TimeframeStates[0].lastProcessedSignalTime, 90,
+  "failed persistence must not advance the in-memory watermark");
+assert.equal(mark.TimeframeStates[0].pendingSignalBarTime, 100);
+assert.equal(mark.clearCalls, 0, "pending signal must remain recoverable until persistence succeeds");
+mark.saveOk = true;
+assert.equal(mark.MarkSignalProcessed(0, 100), true);
+assert.equal(mark.TimeframeStates[0].lastProcessedSignalTime, 100);
 assert.equal(mark.TimeframeStates[0].pendingSignalBarTime, 0);
+assert.equal(mark.clearCalls, 1);
 console.log("SWRobots: partial execution and readiness cases passed");
 
 let countCode = extract(robot, "CountStopLosses")
@@ -613,7 +696,8 @@ function translateTradeGuard(name) {
 const guard = {
   ACCOUNT_MARGIN_MODE: 1, ACCOUNT_MARGIN_MODE_RETAIL_HEDGING: 2,
   POSITION_SYMBOL: 3, POSITION_MAGIC: 4, ORDER_SYMBOL: 5, ORDER_MAGIC: 6,
-  _Symbol: "EURUSD", InpMagicNumber: 7, positions: [], orders: [], selected: null,
+  _Symbol: "EURUSD", InpMagicNumber: 7, InpBlockExternalTradesForSymbol: false,
+  positions: [], orders: [], selected: null,
   broken: false, hedging: true,
   AccountInfoInteger: () => guard.hedging ? 2 : 1,
   PositionsTotal: () => guard.positions.length, OrdersTotal: () => guard.orders.length,

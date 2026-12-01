@@ -191,7 +191,9 @@ bool ChartEventCreateForced = false;       // P5
 bool ChartEventDeleteForced = false;       // P5
 
 // C12: field indexes determine panel rows and colorization.
-const int FieldCount     = 13;
+const int FieldCount     = 12;
+datetime SweepCacheSignalTime = 0;
+string SweepCache[3] = {"", "", ""};
 double LatestTakeProfit1 = EMPTY_VALUE;
 double LatestTakeProfit2 = EMPTY_VALUE;
 double SwLatestSignalStrengthValue = EMPTY_VALUE;
@@ -219,6 +221,7 @@ ChartZone LiveChartZones[];
 ChartZone ZoneHistoryCurrentZones[];
 ZoneHistoryRecord ZoneHistoryEvents[];
 bool ZoneHistoryLoaded = false;
+bool ZoneHistorySeenFile = false;
 ulong ZoneHistoryFileBytes = 0;
 int ZoneHistoryAppliedIndex = 0;
 bool ZoneHistorySessionStarted = false;
@@ -260,7 +263,9 @@ bool ZoneHistoryRecordValid(const ZoneHistoryRecord &record)
       return false;
    if(record.kind == ZONE_HISTORY_RESET)
       return true;
-   if(record.id == 0 || record.kind == ZONE_HISTORY_DELETE)
+   if(record.id == 0)
+      return false;
+   if(record.kind == ZONE_HISTORY_DELETE)
       return true;
    return record.start > 0 && record.end >= record.start
           && MathIsValidNumber(record.low) && MathIsValidNumber(record.high)
@@ -276,12 +281,12 @@ int FindZoneById(const ChartZone &zones[], const ulong id)
    return -1;
 }
 
-void ApplyZoneHistoryRecord(const ZoneHistoryRecord &record, ChartZone &zones[])
+bool ApplyZoneHistoryRecord(const ZoneHistoryRecord &record, ChartZone &zones[])
 {
    if(record.kind == ZONE_HISTORY_RESET)
    {
       ArrayResize(zones, 0);
-      return;
+      return true;
    }
    int index = FindZoneById(zones, record.id);
    if(record.kind == ZONE_HISTORY_DELETE)
@@ -292,7 +297,7 @@ void ApplyZoneHistoryRecord(const ZoneHistoryRecord &record, ChartZone &zones[])
             zones[i] = zones[i + 1];
          ArrayResize(zones, ArraySize(zones) - 1);
       }
-      return;
+      return true;
    }
    ChartZone zone;
    zone.id = record.id;
@@ -304,26 +309,39 @@ void ApplyZoneHistoryRecord(const ZoneHistoryRecord &record, ChartZone &zones[])
    if(index < 0)
    {
       int size = ArraySize(zones);
-      if(ArrayResize(zones, size + 1) == size + 1)
-         zones[size] = zone;
+      if(ArrayResize(zones, size + 1) != size + 1)
+      {
+         Print("SilentWolf : mémoire insuffisante pour appliquer une zone : ", GetLastError());
+         return false;
+      }
+      zones[size] = zone;
    }
    else
       zones[index] = zone;
+   return true;
 }
 
 bool LoadZoneHistory()
 {
    string path = ZoneHistoryPath();
+   bool exists = FileIsExist(path, FILE_COMMON);
+   if(ZoneHistorySeenFile && !exists)
+   {
+      Print("SilentWolf : journal des zones disparu ; signaux bloqués jusqu'à sa restauration.");
+      ZoneHistoryLoaded = false;
+      return false;
+   }
    ArrayResize(ZoneHistoryEvents, 0);
    ArrayResize(ZoneHistoryCurrentZones, 0);
    ZoneHistoryFileBytes = 0;
    ZoneHistoryAppliedIndex = 0;
    ZoneHistoryFirstUpsertTime = 0;
-   if(!FileIsExist(path, FILE_COMMON))
+   if(!exists)
    {
       ZoneHistoryLoaded = true;
       return true;
    }
+   ZoneHistorySeenFile = true;
    int file = FileOpen(path, FILE_READ | FILE_BIN | FILE_COMMON | FILE_SHARE_READ | FILE_SHARE_WRITE);
    if(file == INVALID_HANDLE)
    {
@@ -358,14 +376,20 @@ bool LoadZoneHistory()
              || record.eventTime < ZoneHistoryFirstUpsertTime))
          ZoneHistoryFirstUpsertTime = (datetime)record.eventTime;
       int count = ArraySize(ZoneHistoryEvents);
-      if(ArrayResize(ZoneHistoryEvents, count + 1) != count + 1)
+      if(ArrayResize(ZoneHistoryEvents, count + 1, 1024) != count + 1)
+      {
+         FileClose(file);
+         Print("SilentWolf : mémoire insuffisante pour charger le journal des zones : ", GetLastError());
+         ZoneHistoryLoaded = false;
+         return false;
+      }
+      ZoneHistoryEvents[count] = record;
+      if(!ApplyZoneHistoryRecord(record, ZoneHistoryCurrentZones))
       {
          FileClose(file);
          ZoneHistoryLoaded = false;
          return false;
       }
-      ZoneHistoryEvents[count] = record;
-      ApplyZoneHistoryRecord(record, ZoneHistoryCurrentZones);
    }
    FileClose(file);
    ZoneHistoryFileBytes = size;
@@ -376,7 +400,17 @@ bool LoadZoneHistory()
 bool ReloadZoneHistoryIfChanged()
 {
    string path = ZoneHistoryPath();
-   ulong size = FileIsExist(path, FILE_COMMON) ? (ulong)FileGetInteger(path, FILE_SIZE, true) : 0;
+   bool exists = FileIsExist(path, FILE_COMMON);
+   if(ZoneHistorySeenFile && !exists)
+      return LoadZoneHistory();
+   long fileSize = exists ? FileGetInteger(path, FILE_SIZE, true) : 0;
+   if(fileSize < 0)
+   {
+      Print("SilentWolf : taille du journal des zones inaccessible : ", GetLastError());
+      ZoneHistoryLoaded = false;
+      return false;
+   }
+   ulong size = (ulong)fileSize;
    if(!ZoneHistoryLoaded || size != ZoneHistoryFileBytes)
       return LoadZoneHistory();
    return true;
@@ -428,9 +462,11 @@ bool AppendZoneHistoryRecord(const int kind, const ChartZone &zone)
    FileFlush(file);
    ulong size = FileSize(file);
    FileClose(file);
+   ZoneHistorySeenFile = true;
    int count = ArraySize(ZoneHistoryEvents);
-   if(ArrayResize(ZoneHistoryEvents, count + 1) != count + 1)
+   if(ArrayResize(ZoneHistoryEvents, count + 1, 1024) != count + 1)
    {
+      Print("SilentWolf : mémoire insuffisante pour enregistrer l'événement de zone : ", GetLastError());
       ZoneHistoryLoaded = false;
       return false;
    }
@@ -439,7 +475,11 @@ bool AppendZoneHistoryRecord(const int kind, const ChartZone &zone)
       && (ZoneHistoryFirstUpsertTime == 0
           || record.eventTime < ZoneHistoryFirstUpsertTime))
       ZoneHistoryFirstUpsertTime = (datetime)record.eventTime;
-   ApplyZoneHistoryRecord(record, ZoneHistoryCurrentZones);
+   if(!ApplyZoneHistoryRecord(record, ZoneHistoryCurrentZones))
+   {
+      ZoneHistoryLoaded = false;
+      return false;
+   }
    ZoneHistoryFileBytes = size;
    return true;
 }
@@ -495,14 +535,16 @@ void ResetZoneHistoryReplay()
    ZoneHistoryAppliedIndex = 0;
 }
 
-void ApplyZoneHistoryUntil(const datetime exclusiveTime)
+bool ApplyZoneHistoryUntil(const datetime exclusiveTime)
 {
    while(ZoneHistoryAppliedIndex < ArraySize(ZoneHistoryEvents)
          && ZoneHistoryEvents[ZoneHistoryAppliedIndex].eventTime < exclusiveTime)
    {
-      ApplyZoneHistoryRecord(ZoneHistoryEvents[ZoneHistoryAppliedIndex], ChartZones);
+      if(!ApplyZoneHistoryRecord(ZoneHistoryEvents[ZoneHistoryAppliedIndex], ChartZones))
+         return false;
       ++ZoneHistoryAppliedIndex;
    }
+   return true;
 }
 
 int EffectivePinSwingLookbackBars()
@@ -782,15 +824,21 @@ int SwSignalStrengthScore(const int direction, const double rsi7, const double r
    return score;
 }
 
+string SwEmaDirection(const int handle, const int shift)
+{
+   double current, previous;
+   if(shift < 1 || !SwRead(handle, shift, current) || !SwRead(handle, shift + 1, previous))
+      return "n/d";
+   if(current > previous) return "HAUSS";
+   if(current < previous) return "BAISS";
+   return "PLATE";
+}
+
 string SwTrendAt(const int shift)
 {
-   if(shift < 0 || Bars(_Symbol, _Period) <= shift + 200) return "n/d";
-   double a, b, c;
-   if(!SwRead(SwEma[0], shift, a) || !SwRead(SwEma[1], shift, b)
-      || !SwRead(SwEma[2], shift, c)) return "n/d";
-   if(a > b && b > c) return "HAUSSIERE";
-   if(a < b && b < c) return "BAISSIERE";
-   return "INDECISE";
+   return "50: " + SwEmaDirection(SwEma[0], shift)
+          + " - 100: " + SwEmaDirection(SwEma[1], shift)
+          + " - 200: " + SwEmaDirection(SwEma[2], shift);
 }
 
 bool SwSupportsSignals()
@@ -910,7 +958,8 @@ bool RefreshZonesIfChanged(bool &changed)
       return false;
    changed = count != ArraySize(LiveChartZones);
    for(int i = 0; !changed && i < count; ++i)
-      changed = previous[i].start != LiveChartZones[i].start
+      changed = previous[i].id != LiveChartZones[i].id
+                || previous[i].start != LiveChartZones[i].start
                 || previous[i].end != LiveChartZones[i].end
                 || previous[i].low != LiveChartZones[i].low
                 || previous[i].high != LiveChartZones[i].high
@@ -1973,9 +2022,8 @@ int TableSectionRowCount()
 int TableFieldForRow(const int row)
 {
    if(row == 4) return 12;
-   if(row == 5) return 11;
-   if(row == 6) return 10;
-   return row > 6 ? row - 4 : row - 1;
+   if(row == 5) return 10;
+   return row > 5 ? row - 3 : row - 1;
 }
 
 int TableColumnWidth(const int section, const int column)
@@ -2057,9 +2105,148 @@ string TableLabelCellText(const int field)
    if(field == 8) return "RSI " + SwTimeframeName();
    if(field == 9) return "DIVERGENCE RSI";
    if(field == 10) return "TENDANCE EMA";
-   if(field == 11) return "FORCE DU SIGNAL";
    if(field == 12) return "ETAT THEORIQUE";
    return "";
+}
+
+string SweepFromBars(const MqlRates &bars[], const datetime start, const datetime end,
+                     const double previousHigh, const double previousLow)
+{
+   int count = ArraySize(bars);
+   if(count <= 0 || bars[count - 1].time + PeriodSeconds(PERIOD_M5) != end)
+      return "n/d";
+   bool highSwept = false, lowSwept = false;
+   for(int i = 0; i < count; ++i)
+   {
+      if(bars[i].time < start || bars[i].time + PeriodSeconds(PERIOD_M5) > end
+         || !MathIsValidNumber(bars[i].high) || !MathIsValidNumber(bars[i].low)
+         || !MathIsValidNumber(bars[i].close) || bars[i].high == EMPTY_VALUE
+         || bars[i].low == EMPTY_VALUE || bars[i].close == EMPTY_VALUE
+         || bars[i].high < bars[i].low || bars[i].close > bars[i].high
+         || bars[i].close < bars[i].low)
+         return "n/d";
+      if(bars[i].high > previousHigh && bars[i].close < previousHigh)
+         highSwept = true;
+      if(bars[i].low < previousLow && bars[i].close > previousLow)
+         lowSwept = true;
+   }
+   return StringFormat("H=%d | L=%d", highSwept ? 1 : 0, lowSwept ? 1 : 0);
+}
+
+string SweepAtSignal(const ENUM_TIMEFRAMES period, const datetime signalTime)
+{
+   int signalShift = iBarShift(_Symbol, _Period, signalTime, true);
+   if(signalShift < 1)
+      return "n/d";
+   int periodShift = iBarShift(_Symbol, period, signalTime, false);
+   if(periodShift < 0)
+      return "n/d";
+   MqlRates current[1], previous[1];
+   if(CopyRates(_Symbol, period, periodShift, 1, current) != 1
+      || CopyRates(_Symbol, period, periodShift + 1, 1, previous) != 1
+      || current[0].time <= 0 || current[0].time > signalTime
+      || previous[0].time <= 0 || previous[0].time >= current[0].time
+      || !MathIsValidNumber(previous[0].high) || !MathIsValidNumber(previous[0].low)
+      || previous[0].high == EMPTY_VALUE || previous[0].low == EMPTY_VALUE
+      || previous[0].high < previous[0].low)
+      return "n/d";
+
+   datetime end = signalTime + PeriodSeconds(_Period);
+   long firstDate = 0, synchronized = 0;
+   if(end <= signalTime || !SeriesInfoInteger(_Symbol, PERIOD_M5, SERIES_SYNCHRONIZED, synchronized)
+      || synchronized == 0
+      || !SeriesInfoInteger(_Symbol, PERIOD_M5, SERIES_FIRSTDATE, firstDate)
+      || firstDate <= 0 || firstDate > current[0].time)
+      return "n/d";
+   MqlRates bars[];
+   int count = CopyRates(_Symbol, PERIOD_M5, current[0].time, end - 1, bars);
+   if(count <= 0 || Bars(_Symbol, PERIOD_M5, current[0].time, end - 1) != count)
+      return "n/d";
+   return SweepFromBars(bars, current[0].time, end, previous[0].high, previous[0].low);
+}
+
+string SweepTableText(const int field)
+{
+   if(SweepCacheSignalTime != LatestSignalTime)
+   {
+      SweepCacheSignalTime = LatestSignalTime;
+      for(int i = 0; i < 3; ++i)
+         SweepCache[i] = "";
+   }
+   int index = field - 13;
+   if(SweepCache[index] == "")
+   {
+      ENUM_TIMEFRAMES period = index == 0 ? PERIOD_D1 : index == 1 ? PERIOD_W1 : PERIOD_MN1;
+      string value = SweepAtSignal(period, LatestSignalTime);
+      if(value != "n/d")
+         SweepCache[index] = value;
+      return value;
+   }
+   return SweepCache[index];
+}
+
+string SweepLineName(const int index, const bool high)
+{
+   return "PatternFusionPinBarSweepIndices_" + IntegerToString(index) + (high ? "_H" : "_L");
+}
+
+void DeleteSweepLines()
+{
+   for(int i = 0; i < 3; ++i)
+   {
+      ObjectDelete(0, SweepLineName(i, true));
+      ObjectDelete(0, SweepLineName(i, false));
+   }
+}
+
+void SetSweepLine(const string name, const double price, const bool swept, const string label)
+{
+   if(ObjectFind(0, name) < 0 && !ObjectCreate(0, name, OBJ_HLINE, 0, 0, price))
+   {
+      Print("SilentWolf : impossible de créer la ligne ", name, " : ", GetLastError());
+      return;
+   }
+   bool ok = ObjectSetDouble(0, name, OBJPROP_PRICE, price);
+   ok = ObjectSetInteger(0, name, OBJPROP_COLOR, swept ? clrBlue : clrRed) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_DOT) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_WIDTH, 1) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_HIDDEN, true) && ok;
+   ok = ObjectSetString(0, name, OBJPROP_TOOLTIP, label + (swept ? " : prise" : " : non prise")) && ok;
+   if(!ok)
+      Print("SilentWolf : impossible d'actualiser la ligne ", name, " : ", GetLastError());
+}
+
+void UpdateSweepLines()
+{
+   if(LatestSignalTime <= 0)
+   {
+      DeleteSweepLines();
+      return;
+   }
+   ENUM_TIMEFRAMES periods[3] = {PERIOD_D1, PERIOD_W1, PERIOD_MN1};
+   string labels[3] = {"Jour", "Semaine", "Mois"};
+   for(int i = 0; i < 3; ++i)
+   {
+      string state = SweepTableText(13 + i);
+      int shift = iBarShift(_Symbol, periods[i], LatestSignalTime, false);
+      MqlRates previous[1];
+      if((state != "H=0 | L=0" && state != "H=0 | L=1"
+          && state != "H=1 | L=0" && state != "H=1 | L=1")
+         || shift < 0 || CopyRates(_Symbol, periods[i], shift + 1, 1, previous) != 1
+         || !MathIsValidNumber(previous[0].high) || !MathIsValidNumber(previous[0].low)
+         || previous[0].high == EMPTY_VALUE || previous[0].low == EMPTY_VALUE
+         || previous[0].high < previous[0].low)
+      {
+         ObjectDelete(0, SweepLineName(i, true));
+         ObjectDelete(0, SweepLineName(i, false));
+         continue;
+      }
+      SetSweepLine(SweepLineName(i, true), previous[0].high,
+                   StringFind(state, "H=1") == 0, labels[i] + " H");
+      SetSweepLine(SweepLineName(i, false), previous[0].low,
+                   StringFind(state, "L=1") >= 0, labels[i] + " L");
+   }
 }
 
 // A2 : nom court pour le panneau.
@@ -2222,7 +2409,6 @@ string TableCellText(const int section, const int row, const int column)
    if(field == 7) return TakeProfitText(2);
    if(field == 8) return SwLatestRsi;
    if(field == 9) return SwLatestDivergence;
-   if(field == 11) return SwLatestSignalStrength;
    if(field == 12) return LatestSignalStatus;
    return "";
 }
@@ -2288,11 +2474,12 @@ void MeasureTableMetrics()
    for(int field = 0; field < FieldCount; ++field)
       if(TextGetSize(TableLabelCellText(field), width, height) && (int)width > labelWidth)
          labelWidth = (int)width;
-   string samples[5] = {"Harami Cross / Étoile filante",
+   string samples[6] = {"Harami Cross / Étoile filante",
                         "SURACHAT (100.0 / 100.0)", "1234567.89 (12.34 R)",
-                        "1234567.89 USD", "7:HAUSS. (partiel) 14:BAISS. (partiel)"};
+                        "1234567.89 USD", "7:HAUSS. (partiel) 14:BAISS. (partiel)",
+                        "50: HAUSS - 100: HAUSS - 200: HAUSS"};
    int valueWidth = 0;
-   for(int index = 0; index < 5; ++index)
+   for(int index = 0; index < 6; ++index)
       if(TextGetSize(samples[index], width, height) && (int)width > valueWidth)
          valueWidth = (int)width;
    if(labelWidth > 0) TableLabelColumnWidth = labelWidth + 2 * TableTextPaddingX;
@@ -2926,7 +3113,12 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    for(int i = scanOldestIndex; i >= 1; --i)
    {
       datetime confirmationCloseTime = time[i - 1];
-      ApplyZoneHistoryUntil(confirmationCloseTime);
+      if(!ApplyZoneHistoryUntil(confirmationCloseTime))
+      {
+         SignalsDirty = true;
+         SignalReadyBuffer[1] = 0.0;
+         return 0;
+      }
       int pivotIndex = i + InpSwingLookbackBars;
       if(bullishSwingSignalUsed
          && IsConfirmedSwingPivot(pivotIndex, true, rates_total, high, low)
@@ -3092,7 +3284,11 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       PositionStateInitialized = true;
    }
 
-   if(!InpInternalBufferOnly) UpdateSignalTable();
+   if(!InpInternalBufferOnly)
+   {
+      UpdateSweepLines();
+      UpdateSignalTable();
+   }
 
    // C8 : PendingNewBarAlert est consommé ici, après un recalcul complet.
    PendingNewBarAlert = false;
@@ -3318,6 +3514,7 @@ void OnDeinit(const int reason)
          IndicatorRelease(AtrHandle);
       return;
    }
+   DeleteSweepLines();
    DrawingDeinit();
    // P5 : on ne restaure QUE ce que cet indicateur a lui-même forcé dans
    // OnInit, et seulement si la propriété est encore vraie (si un autre
@@ -3782,5 +3979,6 @@ void OnTimer()
    if(!RefreshZonesIfChanged(zonesChanged) || zonesChanged)
       SignalsDirty = true;
    SwRefreshInfo();
+   UpdateSweepLines();
    if(InpShowTable) UpdateSignalTable();
 }
