@@ -57,11 +57,12 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     .replace(/\b(?:ENUM_INDICATOR_READ|datetime|bool|string|int|double)\s+/g, "let ");
   const context = {
     candidates, statuses, exits, EMPTY_VALUE: Infinity, target1: 110, target2: 130,
+    InpInternalBufferOnly: true,
     ChartZones: hasZones ? [{}] : [], ArraySize: values => values.length,
     ApplyZoneHistoryUntil: () => true,
     time: Array.from({ length: 20 }, (_, i) => 100 - i),
     open: [], high: [], low: [], close: Array(20).fill(100),
-    InpSwingLookbackBars: 1, rates_total: 20, oldestSignalIndex, previousShift,
+    rates_total: 20, oldestSignalIndex, previousShift, previousPatternLength: 1,
     previousTime: previousShift < 0 ? 0 : 100 - previousShift,
     previousDirection: 1, previousName: "ancien",
     previousEntry: 100, previousRisk: 1, previousStop: 90,
@@ -88,7 +89,7 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     let LatestEntry1Price = 0, LatestEntry1Risk = EMPTY_VALUE, LatestStopPrice = EMPTY_VALUE;
     let LatestTakeProfit1 = target1, LatestTakeProfit2 = target2;
     let previousTakeProfit1 = target1, previousTakeProfit2 = target2;
-    let LatestSignalName = "";
+    let LatestSignalName = "", LatestPatternLength = 0;
     let LatestSignalStatus = "--";
     let CandidateRejection = 0, CandidatePatternFound = false, fullRecalculation = false;
     let scanOldestIndex = searchOldestIndex;
@@ -137,7 +138,8 @@ for (const path of paths) {
     DoubleToString: (value, digits) => value.toFixed(digits),
     TableLabelCellText: () => "LABEL",
     PriceText: value => value === Infinity ? "n/d" : String(value),
-    SwEma: [0, 1, 2],
+    SwEma: [0, 1, 2], SwRsi7: [0], SwRsi14: [1],
+    INVALID_HANDLE: -1, SwNextHandleRetry: 60, TimeLocal: () => 0,
     emaValues: [3, 2, 1],
     historyBars: 250,
     Bars: () => context.historyBars,
@@ -145,8 +147,11 @@ for (const path of paths) {
     iBarShift: () => -1,
     _Symbol: "TEST",
     _Period: 1,
-    PERIOD_M5: 5, PERIOD_M15: 15, PERIOD_M30: 30,
-    PERIOD_H1: 60, PERIOD_H4: 240,
+    PERIOD_M1: 1, PERIOD_M2: 2, PERIOD_M3: 3, PERIOD_M4: 4, PERIOD_M5: 5,
+    PERIOD_M6: 6, PERIOD_M10: 10, PERIOD_M12: 12, PERIOD_M15: 15,
+    PERIOD_M20: 20, PERIOD_M30: 30, PERIOD_H1: 101, PERIOD_H2: 102,
+    PERIOD_H3: 103, PERIOD_H4: 104, PERIOD_H6: 106, PERIOD_H8: 108,
+    PERIOD_H12: 112, PERIOD_D1: 201, PERIOD_W1: 202, PERIOD_MN1: 203,
     maxAge: 6,
     target1: 110,
     target2: 130,
@@ -155,16 +160,17 @@ for (const path of paths) {
   vm.createContext(context);
   vm.runInContext(bodies.map(translate).join("\n"), context);
 
-  for (const period of [5, 15, 30, 60, 240]) {
+  for (const period of [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30,
+    101, 102, 103, 104, 106, 108, 112, 201, 202, 203]) {
     context._Period = period;
     assert.equal(context.SwSupportsSignals(), true);
   }
-  for (const period of [1, 1440, 10080, 43200]) {
+  for (const period of [0, 7, 11, 13, 1440, 10080, 43200]) {
     context._Period = period;
     assert.equal(context.SwSupportsSignals(), false);
   }
   // Each EMA has its own direction, independently of signal and timeframe.
-  context._Period = 43200;
+  context._Period = context.PERIOD_MN1;
   const directionBody = translate(extract(source, "SwEmaDirection"))
     .replace("SwRead(handle, shift, current)", "(current = emaValues[handle][0], current !== null)")
     .replace("SwRead(handle, shift + 1, previous)", "(previous = emaValues[handle][1], previous !== null)");
@@ -248,7 +254,7 @@ for (const path of paths) {
   assert.match(extract(source, "OnCalculate"), /int oldestSignalIndex = rates_total - 2;/);
   const sameSwing = [1, 2, 1, "meme swing", 90];
   assert.equal(runSelection(source, { 8: old, 1: sameSwing },
-    { 8: "ACTIF", 1: "ACTIF" }, -1, {}, true, 10, false).index, 8);
+    { 8: "ACTIF", 1: "ACTIF" }, -1, {}, true, 10, false).index, 1);
   assert.equal(runSelection(source, { 8: old, 1: sameSwing },
     { 8: "ACTIF", 1: "ACTIF" }, -1, {}, true, 4, false).index, 1);
   assert.deepEqual(runSelection(source, { 3: old, 1: recent },
@@ -270,8 +276,8 @@ for (const path of paths) {
   assert.equal(context.TableLabelCellText(11), "");
   assert.equal(context.SwLatestSignalStrength, "n/d");
   context.LatestSignalTime = 0;
-  assert.equal(context.TableCellText(0, 5, 1), "50: HAUSS - 100: HAUSS - 200: HAUSS");
-  assert.equal(context.TableCellText(0, 1, 1), "--");
+  assert.equal(context.TableCellText(5, 1), "50: HAUSS - 100: HAUSS - 200: HAUSS");
+  assert.equal(context.TableCellText(1, 1), "--");
   assert(!/VWAP|Vwap|vwap/.test(source));
   assert.equal((source.match(/BullishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
   assert.equal((source.match(/BearishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
@@ -312,7 +318,8 @@ const orderContext = {
   TerminalInfoInteger: () => true, MQLInfoInteger: () => true,
   AccountInfoInteger: () => true, IsPaused: () => false,
   HasActiveTradeForSymbol: () => false, SkipSignal: () => {},
-  SignalAlreadySubmitted: () => false,
+  SW_SUBMISSION_UNKNOWN: 0, SW_SUBMISSION_ABSENT: 1, SW_SUBMISSION_PRESENT: 2,
+  SignalAlreadySubmitted: () => 1,
   PortfolioRiskAllows: () => true,
   SymbolInfoTick: (_, tick) => { tick.ask = 101; tick.bid = 99; return true; },
   calculateVolume: requirePartial => { orderContext.requirePartial = requirePartial; return true; },
@@ -337,7 +344,7 @@ let orderCode = extract(robotSource, "PlaceSignalOrderLocked")
   .replace("CalculatePositionVolume(direction, entry, stop, hasSecondTarget, volume)",
     "((volume = 1), calculateVolume(hasSecondTarget))")
   .replace(/"\s*\n\s*"/g, '" + "')
-  .replace(/\b(?:bool|int|double|long|string)\s+/g, "let ");
+  .replace(/\b(?:bool|int|double|long|string|ENUM_SW_SUBMISSION_CHECK)\s+/g, "let ");
 vm.runInContext(orderCode, orderContext);
 assert.equal(orderContext.ValidSignalPrices(1, 100, 98, 103.99, Infinity), false);
 assert.equal(orderContext.ValidSignalPrices(-1, 100, 102, 96, Infinity), true);

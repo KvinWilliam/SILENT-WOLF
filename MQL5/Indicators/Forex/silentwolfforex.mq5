@@ -89,13 +89,6 @@ input bool   InpInternalBufferOnly  = false;     // Instance interne SWRobots, s
 input long   InpInternalSourceChartId = 0;       // Graphique source des zones pour SWRobots
 input double InpWickBodyRatio       = 2.0;       // Dominant wick / body: strictly greater than this ratio
 input int    InpArrowOffsetPoints    = 20;        // Arrow distance from candle, in points
-input int    InpSwingLookbackBars    = 5;         // Bars used to identify pin swings and Dow pivots
-input int    InpPinSwingLookbackBars = 10;        // Repli pour les autres unités
-input int    InpPinSwingLookbackM5   = 36;        // M5 : nombre de bougies
-input int    InpPinSwingLookbackM15  = 12;        // M15 : nombre de bougies
-input int    InpPinSwingLookbackM30  = 6;         // M30 : nombre de bougies
-input int    InpPinSwingLookbackH1   = 6;         // H1 : nombre de bougies
-input int    InpMaxBarsToScan        = 20000;     // Réservé pour compatibilité des paramètres
 input string InpBullishZonePrefix    = "Zone_Haussière_"; // Préfixe des zones d'achat
 input string InpBearishZonePrefix    = "Zone_Baissière_"; // Préfixe des zones de vente
 input bool   InpExtendZonesRight     = true;      // Zone active après son bord droit
@@ -104,11 +97,10 @@ input ENUM_STOP_BUFFER_MODE InpStopBufferMode = STOP_BUFFER_FIXED_POINTS;
 input double InpStopBufferPoints    = 1.0;       // Fixed stop buffer in points
 input int    InpAtrPeriod            = 14;        // ATR period for stop buffer
 input double InpAtrMultiplier        = 0.10;      // ATR fraction beyond pin-bar extreme
-input double InpRsiOversold          = 20.0;
-input double InpRsiOverbought        = 80.0;
+input double InpRsiOversold          = 30.0;
+input double InpRsiOverbought        = 70.0;
 input double InpMinWickRangeRatio    = 0.0;       // 0 = off ; hypothèse à tester : 0.60
 input double InpMaxOppositeWickRatio = 1.0;       // 1 = off ; hypothèse à tester : 0.25
-input bool   InpZoneRequireRejection = false;
 input bool   InpEnableSound          = true;
 input string InpSoundFile            = "alert.wav";
 input bool   InpEnablePush           = true;     // Requires MT5 notifications configured
@@ -118,7 +110,6 @@ input double InpHaramiCrossMaxBodyRatio = 0.10; // Corps du doji / amplitude max
 input bool   InpPiercingBeforeHarami = false;    // C2 : Pénétrante/Nuage noir testés avant Harami
 input bool   InpRejectIfStopTouched  = true;     // C3 : invalider si la confirmation touche le stop
 input bool   InpRequireCloseBeyondPattern = true; // C4 : clôture au-delà du pattern, tous types
-input bool   InpAllowZeroBody        = false;    // C5 : accepter un corps nul (plancher = 1 tick)
 input double InpMinRangeAtr          = 0.0;      // C6 : range mini de la pin bar en ATR (0 = off)
 input int    InpMaxSignalAgeBars     = 10;       // Repli autres unités; 0 = expiration désactivée
 input int    InpMaxSignalAgeBarsM5   = 12;       // M5; 0 = expiration désactivée
@@ -126,15 +117,6 @@ input int    InpMaxSignalAgeBarsM15  = 8;        // M15; 0 = expiration désacti
 input int    InpMaxSignalAgeBarsM30  = 6;        // M30; 0 = expiration désactivée
 input int    InpMaxSignalAgeBarsH1   = 6;        // H1; 0 = expiration désactivée
 input bool   InpIncludeSpreadInRisk  = false;    // C12 : inclure le spread courant dans le risque
-// P2 : plancher appliqué au corps d'une bougie de corps nul, exprimé en
-// fraction du range de cette bougie. 0.0 (défaut) = comportement actuel, le
-// plancher reste 1 tick. Avec une valeur > 0, le plancher devient
-// MathMax(1 tick, fraction x range) : la mèche dominante doit alors mesurer au
-// plus de InpWickBodyRatio x fraction x range. Valeur conseillée pour écarter
-// les dojis plats sans écarter les vraies pin bars : 0.10 (soit 10 % du
-// range, donc une mèche > 20 % du range avec InpWickBodyRatio = 2.0). Elle
-// n'est volontairement pas imposée comme défaut.
-input double InpZeroBodyFloorRangeFraction = 0.0; // P2 : plancher de corps nul = fraction du range (0 = off)
 input bool   InpShowTable            = true;     // P6 : afficher le panneau de confirmations
 // A1 : inside bar activée par défaut avec validation de la pin fusionnée.
 // Définition retenue (convention courante, PAS une norme) : range de la
@@ -180,6 +162,26 @@ double SignalTp1Buffer[];
 double SignalTp2Buffer[];
 double SignalForceBuffer[];
 double SignalReadyBuffer[];
+int StructuralDirection[];
+int StructuralExtremeIndex[];
+double StructuralHighLatest[], StructuralHighPrevious[];
+double StructuralLowLatest[], StructuralLowPrevious[];
+int StructuralReleaseOverride = -1;
+datetime StructuralHistoryStart = 0;
+datetime StructuralNextOldestTime = 0;
+struct StructuralCheckpoint
+{
+   int side;
+   int count;
+   double meanRange;
+   double extreme;
+   double distance;
+   datetime candidateTime;
+   double highLatest, highPrevious, lowLatest, lowPrevious;
+   int highCount, lowCount;
+};
+StructuralCheckpoint StructuralBase;
+StructuralCheckpoint StructuralAfterOldest;
 int AtrHandle = INVALID_HANDLE;
 datetime LastBarTime = 0;
 bool SignalsDirty = true;
@@ -192,13 +194,13 @@ double LatestEntry1Price = 0.0;
 double LatestEntry1Risk = EMPTY_VALUE;
 int LatestSignalDirection = 0;
 string LatestSignalName = "";
+int LatestPatternLength = 0;
 double LatestStopPrice = EMPTY_VALUE;      // C12
 bool PendingNewBarAlert = false;           // C8
 bool IndicatorDataPending = false;         // C10
-int DataRetryCount = 0;                    // C10
+ulong NextDataRetryMs = 0;
 datetime LastDataWarningTime = 0;          // C10
 datetime LastSoundWarningTime = 0;         // C9
-const int MaxDataRetries = 10;             // C10
 datetime LastEntryAlertBarTime = 0;        // P3 : dernière barre alertée en ENTRÉE
 datetime LastExitProcessedBarTime = 0;     // Dernière barre de sortie traitée
 // C-R1 : barre de confirmation pour laquelle l'alerte d'ENTRÉE est armée.
@@ -224,13 +226,8 @@ ENUM_REJECTION_REASON CandidateRejection = REJECT_NONE;
 bool CandidatePatternFound = false;
 int RejectedByReason[8];
 int FoundPatternCount = 0;
-int DuplicateSignalCount = 0;
 int AcceptedSignalCount = 0;
 int UnclassifiedRejectionCount = 0;
-bool CachedBullishSwingSignalUsed = false;
-bool CachedBearishSwingSignalUsed = false;
-datetime CachedLastBullishSignalTime = 0;
-datetime CachedLastBearishSignalTime = 0;
 
 string TableCellPrefix = "PatternFusionPinBarCellV2";
 string TablePanelName = "PatternFusionPinBarFloatingPanel";
@@ -245,6 +242,7 @@ ChartZone ZoneHistoryCurrentZones[];
 ZoneHistoryRecord ZoneHistoryEvents[];
 bool ZoneHistoryLoaded = false;
 bool ZoneHistorySeenFile = false;
+bool ZoneHistoryObservationFailed = false;
 ulong ZoneHistoryFileBytes = 0;
 int ZoneHistoryAppliedIndex = 0;
 bool ZoneHistorySessionStarted = false;
@@ -573,15 +571,6 @@ bool ApplyZoneHistoryUntil(const datetime exclusiveTime)
    return true;
 }
 
-int EffectivePinSwingLookbackBars()
-{
-   if(_Period == PERIOD_M5)  return InpPinSwingLookbackM5;
-   if(_Period == PERIOD_M15) return InpPinSwingLookbackM15;
-   if(_Period == PERIOD_M30) return InpPinSwingLookbackM30;
-   if(_Period == PERIOD_H1)  return InpPinSwingLookbackH1;
-   return InpPinSwingLookbackBars;
-}
-
 int EffectiveMaxSignalAgeBars()
 {
    if(_Period == PERIOD_M5)  return InpMaxSignalAgeBarsM5;
@@ -616,14 +605,20 @@ void ReportDataIssue(const string context)
    {
       LastDataWarningTime = now;
       Print("Données indicateur indisponibles (", context, "). Erreur: ",
-            GetLastError(), ". Nouvelle tentative au tick suivant.");
+            GetLastError(), ". Nouvelle tentative différée au prochain tick.");
    }
+}
+
+bool IndicatorRetryDue()
+{
+   return IndicatorDataPending && GetTickCount64() >= NextDataRetryMs;
 }
 
 // SilentWolf: contexte informatif sur le TF du graphique.
 int SwRsi7[1] = {INVALID_HANDLE};
 int SwRsi14[1] = {INVALID_HANDLE};
 int SwEma[3] = {INVALID_HANDLE, INVALID_HANDLE, INVALID_HANDLE};
+datetime SwNextHandleRetry = 0;
 string SwLatestRsi;
 string SwLatestDivergence = "n/d";
 string SwLatestDiv7 = "n/d";
@@ -653,18 +648,22 @@ void SwReleaseHandles()
 
 bool SwInitHandles()
 {
-   SwRsi7[0] = iRSI(_Symbol, _Period, 7, PRICE_CLOSE);
-   SwRsi14[0] = iRSI(_Symbol, _Period, 14, PRICE_CLOSE);
+   if(SwRsi7[0] == INVALID_HANDLE)
+      SwRsi7[0] = iRSI(_Symbol, _Period, 7, PRICE_CLOSE);
+   if(SwRsi14[0] == INVALID_HANDLE)
+      SwRsi14[0] = iRSI(_Symbol, _Period, 14, PRICE_CLOSE);
    if(SwRsi7[0] == INVALID_HANDLE || SwRsi14[0] == INVALID_HANDLE)
       Print("SilentWolf : RSI informatif indisponible sur ", SwTimeframeName(),
             ", erreur ", GetLastError());
    for(int i = 0; i < 3; ++i)
    {
       int period = i == 0 ? 50 : i == 1 ? 100 : 200;
-      SwEma[i] = iMA(_Symbol, _Period, period, 0, MODE_EMA, PRICE_CLOSE);
+      if(SwEma[i] == INVALID_HANDLE)
+         SwEma[i] = iMA(_Symbol, _Period, period, 0, MODE_EMA, PRICE_CLOSE);
       if(SwEma[i] == INVALID_HANDLE)
          Print("SilentWolf : EMA ", period, " indisponible, erreur ", GetLastError());
    }
+   SwNextHandleRetry = TimeLocal() + 60;
    return true;
 }
 
@@ -869,12 +868,63 @@ string SwTrendAt(const int shift)
 
 bool SwSupportsSignals()
 {
-   return _Period == PERIOD_M5 || _Period == PERIOD_M15 || _Period == PERIOD_M30
-          || _Period == PERIOD_H1 || _Period == PERIOD_H4;
+   return _Period == PERIOD_M1 || _Period == PERIOD_M2 || _Period == PERIOD_M3
+          || _Period == PERIOD_M4 || _Period == PERIOD_M5 || _Period == PERIOD_M6
+          || _Period == PERIOD_M10 || _Period == PERIOD_M12 || _Period == PERIOD_M15
+          || _Period == PERIOD_M20 || _Period == PERIOD_M30 || _Period == PERIOD_H1
+          || _Period == PERIOD_H2 || _Period == PERIOD_H3 || _Period == PERIOD_H4
+          || _Period == PERIOD_H6 || _Period == PERIOD_H8 || _Period == PERIOD_H12
+          || _Period == PERIOD_D1 || _Period == PERIOD_W1 || _Period == PERIOD_MN1;
+}
+
+datetime SignalBarEndTime(const datetime barOpen, const int shift, const int barCount)
+{
+   int seconds = PeriodSeconds(_Period);
+   if(barOpen <= 0 || shift < 0 || barCount < 1 || seconds <= 0)
+      return 0;
+
+   if(_Period == PERIOD_MN1)
+   {
+      MqlDateTime parts;
+      if(!TimeToStruct(barOpen, parts))
+         return 0;
+      int months = parts.year * 12 + parts.mon - 1 + barCount;
+      parts.year = months / 12;
+      parts.mon = months % 12 + 1;
+      parts.day = 1;
+      parts.hour = 0;
+      parts.min = 0;
+      parts.sec = 0;
+      datetime calendarEnd = StructToTime(parts);
+      if(barCount == 1 && shift > 0)
+      {
+         datetime nextOpen = iTime(_Symbol, _Period, shift - 1);
+         MqlDateTime nextParts;
+         if(nextOpen > barOpen && TimeToStruct(nextOpen, nextParts)
+            && nextParts.year == parts.year && nextParts.mon == parts.mon)
+            return nextOpen;
+      }
+      return calendarEnd;
+   }
+
+   datetime end = barOpen + (datetime)(seconds * barCount);
+   if(barCount == 1 && shift > 0
+      && (_Period == PERIOD_D1 || _Period == PERIOD_W1))
+   {
+      datetime nextOpen = iTime(_Symbol, _Period, shift - 1);
+      if(nextOpen > barOpen && MathAbs((double)(nextOpen - end)) <= 3600.0)
+         return nextOpen;
+   }
+   return end;
 }
 
 void SwRefreshInfo()
 {
+   if(TimeLocal() >= SwNextHandleRetry
+      && (SwRsi7[0] == INVALID_HANDLE || SwRsi14[0] == INVALID_HANDLE
+          || SwEma[0] == INVALID_HANDLE || SwEma[1] == INVALID_HANDLE
+          || SwEma[2] == INVALID_HANDLE))
+      SwInitHandles();
    SwLatestRsi = "n/d";
    SwLatestDivergence = "n/d";
    SwLatestDiv7 = "n/d";
@@ -899,6 +949,8 @@ void SwRefreshInfo()
 
 bool RefreshChartZones()
 {
+   if(ZoneHistoryObservationFailed)
+      return false;
    long sourceChart = InpInternalBufferOnly ? InpInternalSourceChartId : 0;
    if(InpInternalBufferOnly
       && (sourceChart <= 0 || ChartSymbol(sourceChart) != _Symbol))
@@ -950,6 +1002,12 @@ bool RefreshChartZones()
          return false;
       }
       LiveChartZones[zoneCount].id = ZoneObjectId(objectName);
+      for(int previousZone = 0; previousZone < zoneCount; ++previousZone)
+         if(LiveChartZones[previousZone].id == LiveChartZones[zoneCount].id)
+         {
+            Print("SilentWolf : identifiants de zones en collision ; signaux bloqués.");
+            return false;
+         }
       LiveChartZones[zoneCount].start = (datetime)(time1 < time2 ? time1 : time2);
       LiveChartZones[zoneCount].end = (datetime)(time1 > time2 ? time1 : time2);
       LiveChartZones[zoneCount].low = MathMin(price1, price2);
@@ -1004,7 +1062,7 @@ int OldestZoneSignalIndex(const int limit, const datetime &time[])
    while(first <= last)
    {
       int middle = first + (last - first) / 2;
-      datetime patternEnd = time[middle + 1] + PeriodSeconds(_Period);
+      datetime patternEnd = SignalBarEndTime(time[middle + 1], middle + 1, 1);
       if(patternEnd >= firstStart)
       {
          result = middle;
@@ -1049,18 +1107,12 @@ bool PassesWickGeometry(const double dominant, const double opposite,
           && opposite / range <= InpMaxOppositeWickRatio;
 }
 
-// C5 : plancher de corps explicite, utilisé uniquement si InpAllowZeroBody.
-// Valeur de base : 1 tick (SYMBOL_TRADE_TICK_SIZE), à défaut 1 point.
-// P2 : plancher relevant à MathMax(1 tick, fraction x range).
-double EffectiveBody(const double body, const double range)
+double EffectiveBody(const double body)
 {
    if(body > 0.0)
       return body;
    double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
-   double floorValue = tickSize > 0.0 ? tickSize : _Point;
-   if(InpZeroBodyFloorRangeFraction > 0.0 && range > 0.0)
-      floorValue = MathMax(floorValue, InpZeroBodyFloorRangeFraction * range);
-   return floorValue;
+   return tickSize > 0.0 ? tickSize : _Point;
 }
 
 double CandleBody(const int index, const double &open[], const double &close[])
@@ -1170,6 +1222,42 @@ bool IsInsideBar(const int i, const double &high[], const double &low[])
    return (high[i] - low[i]) < InpInsideBarMaxRatio * motherRange;
 }
 
+bool FindThreeContinuation(const int i, const int rates_total,
+                           const double &open[], const double &close[],
+                           int &direction, string &name)
+{
+   direction = 0;
+   name = "";
+   if(i + 2 >= rates_total)
+      return false;
+   bool bullish = true, bearish = true;
+   for(int bar = i + 2; bar >= i; --bar)
+   {
+      bullish = bullish && close[bar] > open[bar];
+      bearish = bearish && close[bar] < open[bar];
+      if(bar < i + 2)
+      {
+         double bodyLow = MathMin(open[bar + 1], close[bar + 1]);
+         double bodyHigh = MathMax(open[bar + 1], close[bar + 1]);
+         if(open[bar] <= bodyLow || open[bar] >= bodyHigh)
+            return false;
+         bullish = bullish && close[bar] > close[bar + 1];
+         bearish = bearish && close[bar] < close[bar + 1];
+      }
+   }
+   if(!bullish && !bearish)
+      return false;
+   direction = bullish ? 1 : -1;
+   name = bullish ? "Trois soldats blancs" : "Trois corbeaux noirs";
+   return true;
+}
+
+bool IsContinuationName(const string name)
+{
+   return name == "Inside bar continuation"
+          || name == "Trois soldats blancs" || name == "Trois corbeaux noirs";
+}
+
 // A2 : reconnaît un nom de pattern inside bar.
 bool IsInsideBarName(const string patternName)
 {
@@ -1261,6 +1349,129 @@ bool FindPattern(const int i, const int rates_total,
    return false;
 }
 
+// One chronological pass; a candidate's reversal distance is frozen when
+// that candidate is set. Only closed candles participate.
+bool BuildStructuralSwings(const int rates_total, const datetime &time[], const double &high[],
+                           const double &low[], const double &close[])
+{
+   if(ArrayResize(StructuralDirection, rates_total) != rates_total
+      || ArrayResize(StructuralExtremeIndex, rates_total) != rates_total
+      || ArrayResize(StructuralHighLatest, rates_total) != rates_total
+      || ArrayResize(StructuralHighPrevious, rates_total) != rates_total
+      || ArrayResize(StructuralLowLatest, rates_total) != rates_total
+      || ArrayResize(StructuralLowPrevious, rates_total) != rates_total)
+      return false;
+   ArrayInitialize(StructuralDirection, 0);
+   ArrayInitialize(StructuralExtremeIndex, -1);
+   ArrayInitialize(StructuralHighLatest, EMPTY_VALUE);
+   ArrayInitialize(StructuralHighPrevious, EMPTY_VALUE);
+   ArrayInitialize(StructuralLowLatest, EMPTY_VALUE);
+   ArrayInitialize(StructuralLowPrevious, EMPTY_VALUE);
+   if(rates_total < 2)
+      return true;
+
+   int oldest = rates_total - 1;
+   StructuralCheckpoint base = StructuralBase;
+   bool rebased = false;
+   if(StructuralHistoryStart != 0)
+   {
+      while(oldest >= 1 && time[oldest] < StructuralHistoryStart)
+         --oldest;
+      if(oldest < 1 || time[oldest] != StructuralHistoryStart)
+      {
+         oldest = rates_total - 1;
+         if(time[oldest] == StructuralNextOldestTime && StructuralNextOldestTime != 0)
+            base = StructuralAfterOldest;
+         else
+         {
+            ZeroMemory(base);
+            rebased = true;
+         }
+      }
+   }
+   if(time[oldest] <= 0)
+      return false;
+   int side = base.count > 0 ? base.side : -1;
+   int candidate = -1;
+   datetime candidateTime = base.candidateTime;
+   double extreme = base.extreme, distance = base.distance, meanRange = base.meanRange;
+   int count = base.count;
+   int highCount = base.highCount, lowCount = base.lowCount;
+   double highLatest = base.highLatest, highPrevious = base.highPrevious;
+   double lowLatest = base.lowLatest, lowPrevious = base.lowPrevious;
+   StructuralCheckpoint afterOldest = base;
+   for(int bar = oldest; bar >= 1; --bar)
+   {
+      if(!MathIsValidNumber(high[bar]) || !MathIsValidNumber(low[bar])
+         || !MathIsValidNumber(close[bar]) || high[bar] == EMPTY_VALUE
+         || low[bar] == EMPTY_VALUE || close[bar] == EMPTY_VALUE
+         || high[bar] < low[bar] || close[bar] < low[bar] || close[bar] > high[bar])
+      {
+         ReportDataIssue("données de structure invalides");
+         return false;
+      }
+      ++count;
+      meanRange += ((high[bar] - low[bar]) - meanRange) / count;
+      double price = side < 0 ? high[bar] : low[bar];
+      if(candidateTime == 0 || (side < 0 ? price >= extreme : price <= extreme))
+      {
+         candidate = bar;
+         candidateTime = time[bar];
+         extreme = price;
+         distance = MathMax(_Point, meanRange);
+      }
+      else if(side < 0 ? close[bar] <= extreme - distance
+                       : close[bar] >= extreme + distance)
+      {
+         StructuralDirection[bar] = side;
+         StructuralExtremeIndex[bar] = candidate;
+         if(side < 0)
+         {
+            highPrevious = highLatest;
+            highLatest = extreme;
+            if(highCount < 2) ++highCount;
+         }
+         else
+         {
+            lowPrevious = lowLatest;
+            lowLatest = extreme;
+            if(lowCount < 2) ++lowCount;
+         }
+         side = -side;
+         candidate = bar;
+         candidateTime = time[bar];
+         extreme = side < 0 ? high[bar] : low[bar];
+         distance = MathMax(_Point, meanRange);
+      }
+      if(highCount >= 1) StructuralHighLatest[bar] = highLatest;
+      if(highCount >= 2) StructuralHighPrevious[bar] = highPrevious;
+      if(lowCount >= 1) StructuralLowLatest[bar] = lowLatest;
+      if(lowCount >= 2) StructuralLowPrevious[bar] = lowPrevious;
+      if(bar == oldest)
+      {
+         afterOldest.side = side;
+         afterOldest.count = count;
+         afterOldest.meanRange = meanRange;
+         afterOldest.extreme = extreme;
+         afterOldest.distance = distance;
+         afterOldest.candidateTime = candidateTime;
+         afterOldest.highCount = highCount;
+         afterOldest.lowCount = lowCount;
+         afterOldest.highLatest = highLatest;
+         afterOldest.highPrevious = highPrevious;
+         afterOldest.lowLatest = lowLatest;
+         afterOldest.lowPrevious = lowPrevious;
+      }
+   }
+   StructuralBase = base;
+   StructuralAfterOldest = afterOldest;
+   StructuralHistoryStart = time[oldest];
+   StructuralNextOldestTime = oldest > 1 ? time[oldest - 1] : 0;
+   if(rebased)
+      Print("SilentWolf : historique de structure tronqué ; reprise depuis la première bougie disponible.");
+   return true;
+}
+
 bool FindPatternSwingDirection(const int patternIndex, const int patternLength,
                                const int rates_total,
                                const double &high[], const double &low[],
@@ -1268,27 +1479,37 @@ bool FindPatternSwingDirection(const int patternIndex, const int patternLength,
 {
    direction = 0;
    int first = patternIndex + patternLength - 1;
-   int swingEnd = first + EffectivePinSwingLookbackBars();
-   if(swingEnd >= rates_total)
+   int confirmation = patternIndex - 1;
+   if(patternLength < 1 || confirmation < 1 || first >= rates_total
+      || confirmation >= ArraySize(StructuralDirection))
       return false;
-
-   double patternHigh, patternLow;
-   PatternExtremes(patternIndex, first, high, low, patternHigh, patternLow);
-
-   bool swingLow = true;
-   bool swingHigh = true;
-   for(int bar = first + 1; bar <= swingEnd; ++bar)
+   for(int event = confirmation; event < first; ++event)
    {
-      if(low[bar] <= patternLow)
-         swingLow = false;
-      if(high[bar] >= patternHigh)
-         swingHigh = false;
+      int extreme = StructuralExtremeIndex[event];
+      if(extreme >= patternIndex && extreme <= first)
+      {
+         direction = StructuralDirection[event];
+         if(direction != 0)
+            return true;
+      }
    }
+   return false;
+}
 
-   if(swingLow == swingHigh)
+bool HasContinuationTrend(const int direction, const int confirmationIndex)
+{
+   int event = StructuralReleaseOverride >= 1 ? StructuralReleaseOverride : confirmationIndex;
+   if(event >= ArraySize(StructuralHighLatest) || event < 1
+      || StructuralHighPrevious[event] == EMPTY_VALUE
+      || StructuralLowPrevious[event] == EMPTY_VALUE
+      || StructuralHighLatest[event] == EMPTY_VALUE
+      || StructuralLowLatest[event] == EMPTY_VALUE)
       return false;
-   direction = swingLow ? 1 : -1;
-   return true;
+   if(direction > 0)
+      return StructuralHighLatest[event] > StructuralHighPrevious[event]
+             && StructuralLowLatest[event] > StructuralLowPrevious[event];
+   return direction < 0 && StructuralHighLatest[event] < StructuralHighPrevious[event]
+          && StructuralLowLatest[event] < StructuralLowPrevious[event];
 }
 
 bool FindSinglePinBar(const int i, const int rates_total,
@@ -1302,10 +1523,7 @@ bool FindSinglePinBar(const int i, const int rates_total,
    double range = CandleRange(i, high, low);
    if(range <= 0.0)
       return false;
-   // C5 : par défaut un corps nul est rejeté comme auparavant.
-   if(body <= 0.0 && !InpAllowZeroBody)
-      return false;
-   double ratioBody = InpAllowZeroBody ? EffectiveBody(body, range) : body;
+   double ratioBody = EffectiveBody(body);
 
    double upper = UpperWick(i, open, close, high);
    double lower = LowerWick(i, open, close, low);
@@ -1365,10 +1583,7 @@ bool IsConfirmedPinBar(const int i, const int patternLength,
    double range = fusedHigh - fusedLow;
    if(range <= 0.0)
       return false;
-   // C5 : par défaut un corps fusionné nul est rejeté comme auparavant.
-   if(body <= 0.0 && !InpAllowZeroBody)
-      return false;
-   double ratioBody = InpAllowZeroBody ? EffectiveBody(body, range) : body;
+   double ratioBody = EffectiveBody(body);
 
    double midpoint = (fusedHigh + fusedLow) / 2.0;
    double upper = fusedHigh - MathMax(fusedOpen, fusedClose);
@@ -1412,6 +1627,128 @@ bool PriceRangesOverlap(const double firstLow, const double firstHigh,
    return firstHigh >= secondLow && secondHigh >= firstLow;
 }
 
+datetime DelayedZoneConfirmationTime = 0;
+datetime DelayedZoneReleaseTime = 0;
+datetime DelayedObservationStart = 0;
+ChartZone PatternZoneCache1[], PatternZoneCache2[], PatternZoneCache3[];
+int PatternZoneCursor1 = 0, PatternZoneCursor2 = 0, PatternZoneCursor3 = 0;
+datetime PatternZoneTime1 = 0, PatternZoneTime2 = 0, PatternZoneTime3 = 0;
+ChartZone DelayedPatternZoneCache1[], DelayedPatternZoneCache2[], DelayedPatternZoneCache3[];
+int DelayedPatternZoneCursor1 = 0, DelayedPatternZoneCursor2 = 0, DelayedPatternZoneCursor3 = 0;
+datetime DelayedPatternZoneTime1 = 0, DelayedPatternZoneTime2 = 0, DelayedPatternZoneTime3 = 0;
+
+void ResetPatternZoneCaches()
+{
+   ArrayResize(PatternZoneCache1, 0);
+   ArrayResize(PatternZoneCache2, 0);
+   ArrayResize(PatternZoneCache3, 0);
+   ArrayResize(DelayedPatternZoneCache1, 0);
+   ArrayResize(DelayedPatternZoneCache2, 0);
+   ArrayResize(DelayedPatternZoneCache3, 0);
+   PatternZoneCursor1 = 0; PatternZoneCursor2 = 0; PatternZoneCursor3 = 0;
+   PatternZoneTime1 = 0; PatternZoneTime2 = 0; PatternZoneTime3 = 0;
+   DelayedPatternZoneCursor1 = 0; DelayedPatternZoneCursor2 = 0; DelayedPatternZoneCursor3 = 0;
+   DelayedPatternZoneTime1 = 0; DelayedPatternZoneTime2 = 0; DelayedPatternZoneTime3 = 0;
+}
+
+bool AdvancePatternZoneCache(const datetime snapshotTime, ChartZone &zones[],
+                             int &cursor, datetime &lastTime)
+{
+   if(snapshotTime < lastTime)
+   {
+      ArrayResize(zones, 0);
+      cursor = 0;
+   }
+   lastTime = snapshotTime;
+   while(cursor < ArraySize(ZoneHistoryEvents)
+         && ZoneHistoryEvents[cursor].eventTime < snapshotTime)
+   {
+      if(!ApplyZoneHistoryRecord(ZoneHistoryEvents[cursor], zones))
+         return false;
+      ++cursor;
+   }
+   return true;
+}
+
+bool PatternZonesAt(const int length, const datetime snapshotTime, ChartZone &result[])
+{
+   if(ArrayResize(result, 0) != 0)
+      return false;
+   if(length < 1 || length > 3)
+   {
+      int cursor = 0;
+      datetime lastTime = 0;
+      return AdvancePatternZoneCache(snapshotTime, result, cursor, lastTime);
+   }
+   int count = 0, copied = 0;
+   if(DelayedZoneConfirmationTime > 0 && length == 1)
+   {
+      if(!AdvancePatternZoneCache(snapshotTime, DelayedPatternZoneCache1, DelayedPatternZoneCursor1, DelayedPatternZoneTime1))
+         return false;
+      count = ArraySize(DelayedPatternZoneCache1);
+      if(count > 0) copied = ArrayCopy(result, DelayedPatternZoneCache1);
+   }
+   else if(DelayedZoneConfirmationTime > 0 && length == 2)
+   {
+      if(!AdvancePatternZoneCache(snapshotTime, DelayedPatternZoneCache2, DelayedPatternZoneCursor2, DelayedPatternZoneTime2))
+         return false;
+      count = ArraySize(DelayedPatternZoneCache2);
+      if(count > 0) copied = ArrayCopy(result, DelayedPatternZoneCache2);
+   }
+   else if(DelayedZoneConfirmationTime > 0 && length == 3)
+   {
+      if(!AdvancePatternZoneCache(snapshotTime, DelayedPatternZoneCache3, DelayedPatternZoneCursor3, DelayedPatternZoneTime3))
+         return false;
+      count = ArraySize(DelayedPatternZoneCache3);
+      if(count > 0) copied = ArrayCopy(result, DelayedPatternZoneCache3);
+   }
+   else if(length == 1)
+   {
+      if(!AdvancePatternZoneCache(snapshotTime, PatternZoneCache1, PatternZoneCursor1, PatternZoneTime1))
+         return false;
+      count = ArraySize(PatternZoneCache1);
+      if(count > 0) copied = ArrayCopy(result, PatternZoneCache1);
+   }
+   else if(length == 2)
+   {
+      if(!AdvancePatternZoneCache(snapshotTime, PatternZoneCache2, PatternZoneCursor2, PatternZoneTime2))
+         return false;
+      count = ArraySize(PatternZoneCache2);
+      if(count > 0) copied = ArrayCopy(result, PatternZoneCache2);
+   }
+   else
+   {
+      if(!AdvancePatternZoneCache(snapshotTime, PatternZoneCache3, PatternZoneCursor3, PatternZoneTime3))
+         return false;
+      count = ArraySize(PatternZoneCache3);
+      if(count > 0) copied = ArrayCopy(result, PatternZoneCache3);
+   }
+   return copied == count;
+}
+
+bool ZoneUnchangedThroughRelease(const ulong zoneId, const datetime patternStart,
+                                 const datetime releaseTime)
+{
+   int first = 0, last = ArraySize(ZoneHistoryEvents);
+   while(first < last)
+   {
+      int middle = first + (last - first) / 2;
+      if(ZoneHistoryEvents[middle].eventTime < patternStart)
+         first = middle + 1;
+      else
+         last = middle;
+   }
+   for(int event = first; event < ArraySize(ZoneHistoryEvents); ++event)
+   {
+      if(ZoneHistoryEvents[event].eventTime > releaseTime)
+         break;
+      if(ZoneHistoryEvents[event].kind == ZONE_HISTORY_RESET
+         || ZoneHistoryEvents[event].id == zoneId)
+         return false;
+   }
+   return true;
+}
+
 // A5 : le mode de zone directionnel (ZONE_DIRECTIONAL_WICK_OVERLAP) pour une
 // inside bar se réfère aux mèches de la bougie FUSIONNÉE (mère + inside) :
 // signal haussier -> mèche basse fusionnée, signal baissier -> mèche haute
@@ -1439,19 +1776,34 @@ bool IsPatternInAnyZone(const int pinBarIndex, const int patternLength,
    double upperWickLow = bodyHigh;
    double upperWickHigh = fusedHigh;
    datetime patternStart = time[first];
-   datetime patternEnd = time[pinBarIndex] + PeriodSeconds(_Period);
+   datetime patternEnd = SignalBarEndTime(time[pinBarIndex], pinBarIndex, 1);
+   if(DelayedZoneConfirmationTime > 0
+      && (DelayedObservationStart <= 0 || patternStart <= DelayedObservationStart))
+      return false;
+   datetime snapshotTime = DelayedZoneConfirmationTime > 0
+                           ? DelayedZoneConfirmationTime : patternStart;
 
-   int zoneCount = ArraySize(ChartZones);
+   ChartZone historicalZones[];
+   if(!PatternZonesAt(patternLength, snapshotTime, historicalZones))
+   {
+      ReportDataIssue("historique des zones du pattern");
+      return false;
+   }
+   int zoneCount = ArraySize(historicalZones);
    for(int index = 0; index < zoneCount; ++index)
    {
-      if(ChartZones[index].direction != direction)
+      if(historicalZones[index].direction != direction)
          continue;
-      if(patternEnd < ChartZones[index].start
-         || (!InpExtendZonesRight && patternStart > ChartZones[index].end))
+      if(DelayedZoneConfirmationTime > 0
+         && !ZoneUnchangedThroughRelease(historicalZones[index].id, patternStart,
+                                         DelayedZoneReleaseTime))
+         continue;
+      if(patternEnd < historicalZones[index].start
+         || (!InpExtendZonesRight && patternStart > historicalZones[index].end))
          continue;
 
-      double zoneLow = ChartZones[index].low;
-      double zoneHigh = ChartZones[index].high;
+      double zoneLow = historicalZones[index].low;
+      double zoneHigh = historicalZones[index].high;
       bool bodyOverlaps = PriceRangesOverlap(bodyLow, bodyHigh,
                                              zoneLow, zoneHigh);
       bool lowerWickOverlaps = PriceRangesOverlap(lowerWickLow, lowerWickHigh,
@@ -1465,11 +1817,7 @@ bool IsPatternInAnyZone(const int pinBarIndex, const int patternLength,
                   || (InpZoneMatchMode == ZONE_BODY_OVERLAP && bodyOverlaps)
                   || (InpZoneMatchMode == ZONE_WICK_OVERLAP && wickOverlaps)
                   || (InpZoneMatchMode == ZONE_BODY_AND_WICK_OVERLAP && bodyOverlaps && wickOverlaps);
-      // Zones lues sans date de création : biais d'anticipation sur l'historique.
-      bool rejected = direction > 0
-         ? fusedLow <= zoneHigh && fusedClose >= zoneLow
-         : fusedHigh >= zoneLow && fusedClose <= zoneHigh;
-      if(matched && (!InpZoneRequireRejection || rejected))
+      if(matched)
          return true;
    }
 
@@ -1491,30 +1839,6 @@ bool IsFollowThroughCandle(const int i, const int direction,
    return close[i] < open[i];
 }
 
-bool IsConfirmedSwingPivot(const int index, const bool findHigh,
-                           const int rates_total, const double &high[],
-                           const double &low[])
-{
-   int lookback = InpSwingLookbackBars;
-   if(index - lookback < 1 || index + lookback >= rates_total)
-      return false;
-
-   for(int offset = 1; offset <= lookback; ++offset)
-   {
-      if(findHigh)
-      {
-         if(high[index] <= high[index - offset]
-            || high[index] <= high[index + offset])
-            return false;
-      }
-      else if(low[index] >= low[index - offset]
-              || low[index] >= low[index + offset])
-         return false;
-   }
-
-   return true;
-}
-
 // A3 : la contrainte de cassure s'applique aux Harami (comportement inchangé)
 // ET aux inside bars : close de la confirmation au-delà de l'extrême du
 // pattern. Pour une inside bar, les extrêmes du pattern sont ceux de la
@@ -1530,8 +1854,8 @@ bool IsHaramiConfirmationBreakout(const int confirmationIndex,
 {
    bool requireBreakout = InpRequireCloseBeyondPattern; // C4
    // A3 : Harami et inside bar exigent TOUJOURS la cassure.
-   if(StringFind(patternName, "Harami") == 0
-      || StringFind(patternName, "Inside bar") == 0)
+   if(StringFind(patternName, "Harami") == 0 || IsInsideBarName(patternName)
+      || IsContinuationName(patternName))
       requireBreakout = true;
 
    if(!requireBreakout)
@@ -1599,11 +1923,23 @@ ENUM_INDICATOR_READ ReadIndicatorBuffer(const int handle, const int barIndex,
 }
 
 // C13 : stop calculé AVANT le tracé de la flèche (exigence C3).
-bool CalculateStopPrice(const int pinBarIndex, const int patternLength,
+bool CalculateStopPrice(const int confirmationIndex, const int pinBarIndex, const int patternLength,
                         const int direction, const int ratesTotal,
                         const double &high[],
-                        const double &low[], double &stopPrice)
+                        const double &low[], double &stopPrice, double &spreadPrice)
 {
+   spreadPrice = 0.0;
+   if(direction < 0)
+   {
+      int spread[1];
+      ResetLastError();
+      if(CopySpread(_Symbol, _Period, confirmationIndex, 1, spread) != 1 || spread[0] < 0)
+      {
+         ReportDataIssue("spread historique de confirmation");
+         return false;
+      }
+      spreadPrice = spread[0] * _Point;
+   }
    int first = pinBarIndex + patternLength - 1;
    double patternHigh, patternLow;
    PatternExtremes(pinBarIndex, first, high, low, patternHigh, patternLow);
@@ -1620,7 +1956,7 @@ bool CalculateStopPrice(const int pinBarIndex, const int patternLength,
       buffer = atrValue * InpAtrMultiplier;
    }
 
-   stopPrice = direction > 0 ? patternLow - buffer : patternHigh + buffer;
+   stopPrice = direction > 0 ? patternLow - buffer : patternHigh + buffer + spreadPrice;
    return true;
 }
 
@@ -1766,7 +2102,7 @@ void ContextTargetsAtSignal(const double entry, const double stop, const int dir
 
 // P1 : applyStopCheck pilote le seul contrôle C3. Entrées : true. Sortie :
 // false, comme dans l'original. Le stop reste calculé dans les deux cas.
-// La forme fusionnée doit être une pin bar, y compris pour une inside bar.
+// Les continuations nommées ont leur propre géométrie, sans pin fusionnée.
 bool IsConfirmedSignalCandidate(const int confirmationIndex,
                              const int ratesTotal,
                              const datetime &time[], const double &open[],
@@ -1780,7 +2116,13 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
    stopPrice = EMPTY_VALUE;
    pinShape = "";
 
-   if(!IsConfirmedPinBar(patternIndex, patternLength, direction,
+   bool continuation = IsContinuationName(patternName);
+   if(continuation && (!applyStopCheck || !HasContinuationTrend(direction, confirmationIndex)))
+   {
+      CandidateRejection = REJECT_SWING;
+      return false;
+   }
+   if(!continuation && !IsConfirmedPinBar(patternIndex, patternLength, direction,
                          pinShape, open, high, low, close))
    {
       CandidateRejection = REJECT_GEOMETRY;
@@ -1814,16 +2156,15 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
 
    // C3 : le stop est calculé ici, avant le tracé de la flèche. P1 : le
    // calcul a lieu même quand applyStopCheck est faux (panneau, RISQUE).
-   if(!CalculateStopPrice(patternIndex, patternLength, direction, ratesTotal,
-                          high, low, stopPrice))
+   double spreadPrice;
+   if(!CalculateStopPrice(confirmationIndex, patternIndex, patternLength, direction, ratesTotal,
+                          high, low, stopPrice, spreadPrice))
    {
       stopPrice = EMPTY_VALUE;
       if(!applyStopCheck)
          return true;
       CandidateRejection = REJECT_DATA;
-      if(InpRejectIfStopTouched)
-         return false;
-      return true;
+      return false;
    }
 
    // C3 : contact strict compte comme invalidation. P1 : ENTRÉES uniquement.
@@ -1834,7 +2175,7 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
          CandidateRejection = REJECT_STOP;
          return false;
       }
-      if(direction < 0 && high[confirmationIndex] >= stopPrice)
+      if(direction < 0 && high[confirmationIndex] + spreadPrice >= stopPrice)
       {
          CandidateRejection = REJECT_STOP;
          return false;
@@ -1871,6 +2212,22 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
    if(patternIndex >= rates_total)
       return false;
 
+   if(FindSinglePinBar(patternIndex, rates_total, open, high, low, close,
+                       direction, patternName))
+   {
+      patternLength = 1;
+      string pinShape;
+      if(IsConfirmedSignalCandidate(confirmationIndex, rates_total, time,
+                                    open, high, low, close, requireZone,
+                                    applyStopCheck, patternIndex, patternLength,
+                                    direction, patternName, pinShape, stopPrice))
+      {
+         patternName = pinShape;
+         signalPatternIndex = patternIndex;
+         return true;
+      }
+   }
+
    // Exclure aussi les chevauchements avec d'autres patterns en sortie,
    // indépendamment du filtre de taille des inside bars en entrée.
    if(!allowInsideBar && patternIndex + 1 < rates_total
@@ -1878,8 +2235,6 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
       && low[patternIndex] > low[patternIndex + 1])
       return false;
 
-   bool insideBar = allowInsideBar && patternIndex + 1 < rates_total
-                    && IsInsideBar(patternIndex, high, low);
    bool mergedPattern = FindPattern(patternIndex, rates_total, open, high, low,
                                     close, allowInsideBar,
                                     direction, patternLength, patternName);
@@ -1918,7 +2273,23 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
                                         applyStopCheck, patternIndex,
                                         patternLength, direction, patternName,
                                         fusedShape, stopPrice))
+      {
          mergedAccepted = false;
+         if(applyStopCheck && patternName == "Inside bar")
+         {
+            string continuationShape = "";
+            if(IsConfirmedSignalCandidate(confirmationIndex, rates_total, time,
+                                          open, high, low, close, requireZone,
+                                          applyStopCheck, patternIndex,
+                                          patternLength, direction, "Inside bar continuation",
+                                          continuationShape, stopPrice))
+            {
+               patternName = "Inside bar continuation";
+               fusedShape = continuationShape;
+               mergedAccepted = true;
+            }
+         }
+      }
 
       if(mergedAccepted)
       {
@@ -1934,26 +2305,35 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
       stopPrice = EMPTY_VALUE;
    }
 
-   if(insideBar)
-      return false;
-
-   if(FindSinglePinBar(patternIndex, rates_total, open, high, low, close,
-                       direction, patternName))
+   bool threePattern = applyStopCheck
+                       && FindThreeContinuation(patternIndex, rates_total, open, close,
+                                                direction, patternName);
+   if(threePattern)
    {
-      patternLength = 1;
-      string pinShape;
-      if(IsConfirmedSignalCandidate(confirmationIndex, rates_total, time,
-                                    open, high, low, close, requireZone,
-                                    applyStopCheck, patternIndex, patternLength,
-                                    direction, patternName, pinShape, stopPrice))
+      CandidatePatternFound = true;
+      patternLength = 3;
+      int threeSwingDirection;
+      string unusedShape;
+      bool threeSwing = FindPatternSwingDirection(patternIndex, patternLength,
+                                                 rates_total, high, low, threeSwingDirection)
+                        && threeSwingDirection == direction;
+      if(!threeSwing)
+         CandidateRejection = REJECT_SWING;
+      if(threeSwing && IsConfirmedSignalCandidate(confirmationIndex, rates_total, time,
+                                       open, high, low, close, requireZone,
+                                       applyStopCheck, patternIndex, patternLength,
+                                       direction, patternName, unusedShape, stopPrice))
       {
-         patternName = pinShape;
          signalPatternIndex = patternIndex;
          return true;
       }
+      direction = 0;
+      patternLength = 0;
+      patternName = "";
+      stopPrice = EMPTY_VALUE;
    }
 
-   if(!applyStopCheck || mergedPattern || patternIndex + 1 >= rates_total)
+   if(!applyStopCheck || mergedPattern || threePattern || patternIndex + 1 >= rates_total)
       return false;
 
    int recognizedDirection, recognizedLength;
@@ -1979,6 +2359,119 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
    patternName += " - " + unclassifiedShape;
    signalPatternIndex = patternIndex;
    return true;
+}
+
+// Informational only: validate the original pattern and its immediate
+// follow-through, while resolving its swing at the actual later event.
+bool FindDelayedStructuralSignal(const int releaseIndex, const int rates_total,
+                                const datetime &time[], const double &open[],
+                                const double &high[], const double &low[],
+                                const double &close[], int &direction,
+                                int &patternIndex, int &patternLength,
+                                string &patternName)
+{
+   int extreme = StructuralExtremeIndex[releaseIndex];
+   int side = StructuralDirection[releaseIndex];
+   if(side == 0 || extreme < 2)
+      return false;
+   for(int candidate = extreme; candidate >= extreme - 2; --candidate)
+   {
+      int confirmation = candidate - 1;
+      if(confirmation <= releaseIndex || confirmation < 1)
+         continue;
+      int savedDirection = StructuralDirection[confirmation];
+      int savedExtreme = StructuralExtremeIndex[confirmation];
+      StructuralDirection[confirmation] = side;
+      StructuralExtremeIndex[confirmation] = extreme;
+      datetime savedZoneConfirmation = DelayedZoneConfirmationTime;
+      datetime savedZoneRelease = DelayedZoneReleaseTime;
+      int savedReleaseOverride = StructuralReleaseOverride;
+      StructuralReleaseOverride = releaseIndex;
+      DelayedZoneConfirmationTime = time[confirmation - 1];
+      DelayedZoneReleaseTime = time[releaseIndex - 1];
+      double unusedStop;
+      bool found = FindConfirmedSignal(confirmation, rates_total, time, open,
+                                       high, low, close, true, true, true,
+                                       direction, patternIndex, patternLength,
+                                       patternName, unusedStop);
+      DelayedZoneConfirmationTime = savedZoneConfirmation;
+      DelayedZoneReleaseTime = savedZoneRelease;
+      StructuralReleaseOverride = savedReleaseOverride;
+      StructuralDirection[confirmation] = savedDirection;
+      StructuralExtremeIndex[confirmation] = savedExtreme;
+      if(found)
+         return true;
+   }
+   return false;
+}
+
+datetime LatestDelayedRelease = 0;
+datetime LatestDelayedPattern = 0;
+datetime LatestDelayedExtremeTime = 0;
+double LatestDelayedPrice = 0.0;
+int LatestDelayedDirection = 0;
+string LatestDelayedName = "";
+
+void UpdateDelayedStructuralMarker()
+{
+   string name = "SilentWolfDelayedStructureForex";
+   if(LatestDelayedRelease <= 0 || LatestDelayedExtremeTime <= 0 || LatestDelayedDirection == 0)
+   {
+      if(ObjectFind(0, name) >= 0 && !ObjectDelete(0, name))
+      {
+         Print("SilentWolf : suppression du marqueur tardif impossible : ", GetLastError());
+         SignalsDirty = true;
+      }
+      return;
+   }
+   if(ObjectFind(0, name) < 0
+      && !ObjectCreate(0, name, OBJ_ARROW, 0, LatestDelayedExtremeTime, LatestDelayedPrice))
+   {
+      Print("SilentWolf : création du marqueur tardif impossible : ", GetLastError());
+      SignalsDirty = true;
+      return;
+   }
+   bool ok = true;
+   if(!ObjectMove(0, name, 0, LatestDelayedExtremeTime, LatestDelayedPrice))
+   {
+      Print("SilentWolf : déplacement du marqueur tardif impossible : ", GetLastError());
+      ok = false;
+   }
+   if(!ObjectSetInteger(0, name, OBJPROP_ARROWCODE, LatestDelayedDirection > 0 ? 233 : 234))
+   {
+      Print("SilentWolf : code du marqueur tardif impossible à définir : ", GetLastError());
+      ok = false;
+   }
+   if(!ObjectSetInteger(0, name, OBJPROP_COLOR, clrDodgerBlue))
+   {
+      Print("SilentWolf : couleur du marqueur tardif impossible à définir : ", GetLastError());
+      ok = false;
+   }
+   if(!ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false))
+   {
+      Print("SilentWolf : sélection du marqueur tardif impossible à définir : ", GetLastError());
+      ok = false;
+   }
+   if(!ObjectSetInteger(0, name, OBJPROP_HIDDEN, true))
+   {
+      Print("SilentWolf : visibilité du marqueur tardif impossible à définir : ", GetLastError());
+      ok = false;
+   }
+   if(!ObjectSetString(0, name, OBJPROP_TOOLTIP,
+                   "Structure tardive : " + LatestDelayedName
+                   + " ; pattern " + TimeToString(LatestDelayedPattern)
+                   + " ; confirmation " + TimeToString(LatestDelayedRelease)
+                   + " ; information seulement, aucune entrée automatique"))
+   {
+      Print("SilentWolf : infobulle du marqueur tardif impossible à définir : ", GetLastError());
+      ok = false;
+   }
+   if(!ok)
+   {
+      if(!ObjectDelete(0, name))
+         Print("SilentWolf : suppression du marqueur tardif invalide impossible : ", GetLastError());
+      SignalsDirty = true;
+   }
 }
 
 
@@ -2135,27 +2628,664 @@ string TableLabelCellText(const int field)
    return "";
 }
 
+bool LiquidityPivot(const int index, const bool findHigh, const double &high[], const double &low[])
+{
+   for(int bar = index - 2; bar <= index + 2; ++bar)
+      if(!MathIsValidNumber(high[bar]) || !MathIsValidNumber(low[bar])
+         || high[bar] == EMPTY_VALUE || low[bar] == EMPTY_VALUE || high[bar] < low[bar])
+         return false;
+   double value = findHigh ? high[index] : low[index];
+   for(int offset = 1; offset <= 2; ++offset)
+   {
+      double older = findHigh ? high[index + offset] : low[index + offset];
+      double newer = findHigh ? high[index - offset] : low[index - offset];
+      if(findHigh ? value <= older || value < newer : value >= older || value > newer)
+         return false;
+   }
+   return true;
+}
+
+double LiquidityTolerance(const int index, const double &high[], const double &low[])
+{
+   double sum = 0.0;
+   for(int offset = 1; offset <= 14; ++offset)
+      sum += high[index + offset] - low[index + offset];
+   return MathMax(_Point, sum / 14.0 * 0.1);
+}
+
+union LiquidityDoubleBits
+{
+   double value;
+   ulong bits;
+};
+
+double LiquidityNextPrice(const double value, const bool upward)
+{
+   LiquidityDoubleBits bits;
+   if(value == 0.0)
+   {
+      bits.bits = 1;
+      return upward ? bits.value : -bits.value;
+   }
+   bits.value = value;
+   if((value > 0.0) == upward)
+      ++bits.bits;
+   else
+      --bits.bits;
+   return bits.value;
+}
+
+ulong LiquidityPriceKey(const double value)
+{
+   LiquidityDoubleBits bits;
+   bits.value = value;
+   const ulong sign = 0x8000000000000000;
+   return (bits.bits & sign) != 0 ? ~bits.bits : bits.bits ^ sign;
+}
+
+double LiquidityPriceFromKey(const ulong key)
+{
+   LiquidityDoubleBits bits;
+   const ulong sign = 0x8000000000000000;
+   bits.bits = (key & sign) != 0 ? key ^ sign : ~key;
+   return bits.value;
+}
+
+double LiquidityPriceBound(const double price, const double tolerance, const bool upper)
+{
+   double bound = upper ? price + tolerance : price - tolerance;
+   if(MathAbs(bound - price) > tolerance)
+      bound = LiquidityNextPrice(bound, !upper);
+   double adjacent = LiquidityNextPrice(bound, upper);
+   if(MathAbs(bound - price) <= tolerance
+      && (!MathIsValidNumber(adjacent) || MathAbs(adjacent - price) > tolerance))
+      return bound;
+   // Near zero, subtraction can round many adjacent prices to the same
+   // difference. Search ordered IEEE-754 values rather than walking them.
+   ulong left = LiquidityPriceKey(upper ? price : -DBL_MAX);
+   ulong right = LiquidityPriceKey(upper ? DBL_MAX : price);
+   while(left < right)
+   {
+      ulong mid = left + (right - left) / 2;
+      if(upper)
+         ++mid;
+      double candidate = LiquidityPriceFromKey(mid);
+      bool valid = MathAbs(candidate - price) <= tolerance;
+      if(upper)
+      {
+         if(valid) left = mid;
+         else right = mid - 1;
+      }
+      else
+      {
+         if(valid) right = mid;
+         else left = mid + 1;
+      }
+   }
+   return LiquidityPriceFromKey(left);
+}
+
+int LiquidityLowerBound(const double &values[], const int count, const double value, const bool upper)
+{
+   int left = 0, right = count;
+   while(left < right)
+   {
+      int mid = left + (right - left) / 2;
+      if(values[mid] < value || (upper && values[mid] == value))
+         left = mid + 1;
+      else
+         right = mid;
+   }
+   return left;
+}
+
+int LiquidityInsertVersion(const int oldNode, const int left, const int right, const int position,
+                           const double value, int &used, int &childrenLeft[], int &childrenRight[],
+                           double &maximum[])
+{
+   int node = ++used;
+   childrenLeft[node] = childrenLeft[oldNode];
+   childrenRight[node] = childrenRight[oldNode];
+   maximum[node] = MathMax(maximum[oldNode], value);
+   if(left < right)
+   {
+      int mid = left + (right - left) / 2;
+      if(position <= mid)
+         childrenLeft[node] = LiquidityInsertVersion(childrenLeft[oldNode], left, mid, position,
+                                                      value, used, childrenLeft, childrenRight, maximum);
+      else
+         childrenRight[node] = LiquidityInsertVersion(childrenRight[oldNode], mid + 1, right, position,
+                                                       value, used, childrenLeft, childrenRight, maximum);
+   }
+   return node;
+}
+
+double LiquidityRangeMaximum(const int node, const int left, const int right,
+                             const int first, const int last, const int &childrenLeft[],
+                             const int &childrenRight[], const double &maximum[])
+{
+   if(node == 0 || last < left || right < first)
+      return -DBL_MAX;
+   if(first <= left && right <= last)
+      return maximum[node];
+   int mid = left + (right - left) / 2;
+   return MathMax(LiquidityRangeMaximum(childrenLeft[node], left, mid, first, last,
+                                        childrenLeft, childrenRight, maximum),
+                  LiquidityRangeMaximum(childrenRight[node], mid + 1, right, first, last,
+                                        childrenLeft, childrenRight, maximum));
+}
+
+void LiquidityInsertMinimum(const int node, const int left, const int right, const int position,
+                            const double value, double &minimum[])
+{
+   minimum[node] = MathMin(minimum[node], value);
+   if(left == right)
+      return;
+   int mid = left + (right - left) / 2;
+   if(position <= mid)
+      LiquidityInsertMinimum(node * 2, left, mid, position, value, minimum);
+   else
+      LiquidityInsertMinimum(node * 2 + 1, mid + 1, right, position, value, minimum);
+}
+
+int LiquidityFindMinimum(const int node, const int left, const int right, const int first,
+                         const int last, const double limit, const bool highest,
+                         const double &minimum[])
+{
+   if(first > last || last < left || right < first || minimum[node] > limit)
+      return -1;
+   if(left == right)
+      return left;
+   int mid = left + (right - left) / 2;
+   int result;
+   if(highest)
+   {
+      result = LiquidityFindMinimum(node * 2 + 1, mid + 1, right, first, last, limit, highest, minimum);
+      if(result < 0)
+         result = LiquidityFindMinimum(node * 2, left, mid, first, last, limit, highest, minimum);
+   }
+   else
+   {
+      result = LiquidityFindMinimum(node * 2, left, mid, first, last, limit, highest, minimum);
+      if(result < 0)
+         result = LiquidityFindMinimum(node * 2 + 1, mid + 1, right, first, last, limit, highest, minimum);
+   }
+   return result;
+}
+
+bool EqualLiquiditySearchError = false;
+bool EqualLiquidityUpdateError = false;
+bool EqualLiquidityDrawn[2];
+double EqualLiquidityLevel[2];
+bool EqualLiquiditySwept[2];
+
+bool FindEqualLiquidity(const int signal, const int rates_total, const bool findHigh,
+                        const double &high[], const double &low[], const double &close[],
+                        double &level, bool &swept)
+{
+   EqualLiquiditySearchError = false;
+   level = EMPTY_VALUE;
+   swept = false;
+   int oldest = rates_total - 15;
+   if(signal < 1 || signal + 3 > oldest)
+   {
+      EqualLiquiditySearchError = true;
+      Print("SilentWolf : historique insuffisant pour EQH/EQL ; nouvelle tentative.");
+      return false;
+   }
+   for(int i = signal; i <= oldest + 14; ++i)
+   {
+      if(!MathIsValidNumber(high[i]) || !MathIsValidNumber(low[i])
+         || !MathIsValidNumber(close[i]) || high[i] == EMPTY_VALUE
+         || low[i] == EMPTY_VALUE || close[i] == EMPTY_VALUE
+         || high[i] < low[i] || close[i] > high[i] || close[i] < low[i])
+      {
+         Print("SilentWolf : données EQH/EQL invalides.");
+         EqualLiquiditySearchError = true;
+         return false;
+      }
+   }
+   int count = 0;
+   for(int pivot = signal + 3; pivot <= oldest; ++pivot)
+      if(LiquidityPivot(pivot, findHigh, high, low))
+         ++count;
+   if(count < 2)
+      return false;
+
+   double prices[], tolerances[], intervening[], sorted[], minimum[];
+   int roots[], childrenLeft[], childrenRight[];
+   int depth = 0;
+   for(long width = 1; width < count; width *= 2)
+      ++depth;
+   long capacity = (long)count * (depth + 1) + 1;
+   if(capacity > 2147483647 || (long)count * 4 + 4 > 2147483647
+      || ArrayResize(prices, count) != count || ArrayResize(tolerances, count) != count
+      || ArrayResize(intervening, count) != count || ArrayResize(sorted, count) != count
+      || ArrayResize(roots, count + 1) != count + 1
+      || ArrayResize(childrenLeft, (int)capacity) != capacity
+      || ArrayResize(childrenRight, (int)capacity) != capacity
+      || ArrayResize(minimum, count * 4 + 4) != count * 4 + 4)
+   {
+      Print("SilentWolf : mémoire insuffisante pour EQH/EQL.");
+      EqualLiquiditySearchError = true;
+      return false;
+   }
+   double maximum[];
+   if(ArrayResize(maximum, (int)capacity) != capacity)
+   {
+      Print("SilentWolf : mémoire insuffisante pour EQH/EQL.");
+      EqualLiquiditySearchError = true;
+      return false;
+   }
+   ArrayInitialize(childrenLeft, 0);
+   ArrayInitialize(childrenRight, 0);
+   ArrayInitialize(maximum, -DBL_MAX);
+   ArrayInitialize(minimum, DBL_MAX);
+   ArrayInitialize(roots, 0);
+   // Normalize lows by negating them, so both sides use the same max-based queries.
+   int index = 0;
+   double extreme = -DBL_MAX;
+   for(int pivot = signal + 3; pivot <= oldest; ++pivot)
+   {
+      int bar = pivot - 3;
+      if(bar > signal)
+         extreme = MathMax(extreme, findHigh ? high[bar] : -low[bar]);
+      if(!LiquidityPivot(pivot, findHigh, high, low))
+         continue;
+      prices[index] = findHigh ? high[pivot] : -low[pivot];
+      sorted[index] = prices[index];
+      tolerances[index] = LiquidityTolerance(pivot, high, low);
+      if(!MathIsValidNumber(tolerances[index])
+         || !MathIsValidNumber(prices[index] + tolerances[index])
+         || !MathIsValidNumber(prices[index] - tolerances[index]))
+      {
+         Print("SilentWolf : seuil EQH/EQL invalide.");
+         EqualLiquiditySearchError = true;
+         return false;
+      }
+      intervening[index] = extreme;
+      ++index;
+   }
+   if(!ArraySort(sorted))
+   {
+      Print("SilentWolf : tri EQH/EQL impossible : ", GetLastError());
+      EqualLiquiditySearchError = true;
+      return false;
+   }
+   int used = 0;
+   double target = findHigh ? close[signal] : -close[signal];
+   double best = DBL_MAX;
+   for(int i = 0; i < count; ++i)
+   {
+      double price = prices[i], tolerance = tolerances[i];
+      int position = LiquidityLowerBound(sorted, count, price, false);
+      // Earlier versions contain exactly the newer pivots whose intervening
+      // extremes do not exceed this price.
+      int prefix = LiquidityLowerBound(intervening, i, price, true);
+      int first = LiquidityLowerBound(sorted, count, LiquidityPriceBound(price, tolerance, false), false);
+      int last = LiquidityLowerBound(sorted, count, price, true) - 1;
+      if(first <= last && LiquidityRangeMaximum(roots[prefix], 0, count - 1, first, last,
+                                               childrenLeft, childrenRight, maximum) >= price
+         && MathAbs(price - target) < best)
+      {
+         best = MathAbs(price - target);
+         level = findHigh ? price : -price;
+      }
+      first = position;
+      last = LiquidityLowerBound(sorted, count, LiquidityPriceBound(price, tolerance, true), true) - 1;
+      int split = LiquidityLowerBound(sorted, count, target, true) - 1;
+      int below = LiquidityFindMinimum(1, 0, count - 1, first, MathMin(last, split),
+                                       price, true, minimum);
+      int above = LiquidityFindMinimum(1, 0, count - 1, MathMax(first, split + 1), last,
+                                       price, false, minimum);
+      if(below >= 0 && MathAbs(sorted[below] - target) < best)
+      {
+         best = MathAbs(sorted[below] - target);
+         level = findHigh ? sorted[below] : -sorted[below];
+      }
+      if(above >= 0 && MathAbs(sorted[above] - target) < best)
+      {
+         best = MathAbs(sorted[above] - target);
+         level = findHigh ? sorted[above] : -sorted[above];
+      }
+      roots[i + 1] = LiquidityInsertVersion(roots[i], 0, count - 1, position,
+                                             LiquidityPriceBound(price, tolerance, true),
+                                             used, childrenLeft, childrenRight, maximum);
+      if(price >= intervening[i])
+         LiquidityInsertMinimum(1, 0, count - 1, position,
+                                LiquidityPriceBound(price, tolerance, false), minimum);
+   }
+   if(level == EMPTY_VALUE)
+      return false;
+   swept = findHigh ? high[signal] > level && close[signal] < level
+                    : low[signal] < level && close[signal] > level;
+   return true;
+}
+
+bool FindSwingSweep(const int signal, const int rates_total, const bool findHigh,
+                    const double &high[], const double &low[], const double &close[],
+                    double &level)
+{
+   level = EMPTY_VALUE;
+   if(signal < 1 || signal + 5 >= rates_total)
+   {
+      Print("SilentWolf : historique insuffisant pour les sweeps de pivots.");
+      return false;
+   }
+   double extreme = findHigh ? -DBL_MAX : DBL_MAX;
+   for(int bar = signal; bar < rates_total; ++bar)
+   {
+      if(!MathIsValidNumber(high[bar]) || !MathIsValidNumber(low[bar])
+         || high[bar] == EMPTY_VALUE || low[bar] == EMPTY_VALUE || high[bar] < low[bar])
+      {
+         Print("SilentWolf : historique invalide pour les sweeps de pivots, barre ", bar, ".");
+         return false;
+      }
+      if(bar == signal && (!MathIsValidNumber(close[bar]) || close[bar] == EMPTY_VALUE
+                           || close[bar] > high[bar] || close[bar] < low[bar]))
+      {
+         Print("SilentWolf : clôture invalide pour les sweeps de pivots, barre ", bar, ".");
+         return false;
+      }
+   }
+   for(int pivot = signal + 3; pivot + 2 < rates_total; ++pivot)
+   {
+      int bar = pivot - 3;
+      if(bar > signal)
+         extreme = findHigh ? MathMax(extreme, high[bar]) : MathMin(extreme, low[bar]);
+      if(!LiquidityPivot(pivot, findHigh, high, low))
+         continue;
+      double price = findHigh ? high[pivot] : low[pivot];
+      bool consumed = findHigh ? extreme > price : extreme < price;
+      bool swept = findHigh ? high[signal] > price && close[signal] < price
+                            : low[signal] < price && close[signal] > price;
+      if(!consumed && swept && (level == EMPTY_VALUE
+                                || MathAbs(price - close[signal]) < MathAbs(level - close[signal])))
+         level = price;
+   }
+   return level != EMPTY_VALUE;
+}
+
+void UpdateSwingSweepMarkers(const int rates_total, const datetime &time[],
+                             const double &high[], const double &low[], const double &close[])
+{
+   string prefix = "SilentWolfSwingSweepForex_";
+   if(ObjectsDeleteAll(0, prefix) < 0)
+      Print("SilentWolf : impossible d'effacer les points de sweep : ", GetLastError());
+   if(rates_total < 6 || time[1] <= 0)
+   {
+      Print("SilentWolf : historique ou horodatage insuffisant pour les sweeps de pivots.");
+      return;
+   }
+   for(int side = 0; side < 2; ++side)
+   {
+      bool findHigh = side == 0;
+      double level;
+      if(!FindSwingSweep(1, rates_total, findHigh, high, low, close, level))
+         continue;
+      string name = prefix + (findHigh ? "H" : "L");
+      double price = findHigh ? high[1] + InpArrowOffsetPoints * _Point
+                              : low[1] - InpArrowOffsetPoints * _Point;
+      if(!ObjectCreate(0, name, OBJ_ARROW, 0, time[1], price))
+      {
+         Print("SilentWolf : impossible de créer ", name, " : ", GetLastError());
+         continue;
+      }
+      bool ok = ObjectSetInteger(0, name, OBJPROP_ARROWCODE, 159);
+      ok = ObjectSetInteger(0, name, OBJPROP_COLOR, clrBlue) && ok;
+      ok = ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false) && ok;
+      ok = ObjectSetInteger(0, name, OBJPROP_HIDDEN, true) && ok;
+      ok = ObjectSetString(0, name, OBJPROP_TOOLTIP,
+                           (findHigh ? "Sweep swing haut : " : "Sweep swing bas : ") + DoubleToString(level, _Digits)) && ok;
+      if(!ok)
+      {
+         Print("SilentWolf : impossible d'actualiser ", name, " : ", GetLastError());
+         ObjectDelete(0, name);
+      }
+   }
+}
+
+void UpdateEqualLiquidityLines(const int signal, const int rates_total, const datetime &time[],
+                               const double &high[], const double &low[], const double &close[])
+{
+   string prefix = "SilentWolfLiquidityForex_";
+   EqualLiquidityUpdateError = false;
+   ArrayInitialize(EqualLiquidityDrawn, false);
+   if(ObjectsDeleteAll(0, prefix) < 0)
+   {
+      Print("SilentWolf : suppression des lignes EQH/EQL impossible : ", GetLastError());
+      EqualLiquidityUpdateError = true;
+      return;
+   }
+   if(signal < 1)
+      return;
+   if(signal >= rates_total || time[signal] <= 0 || time[rates_total - 1] <= 0
+      || PeriodSeconds(_Period) <= 0
+      || SignalBarEndTime(time[signal], signal, 5) <= time[signal])
+   {
+      Print("SilentWolf : temps du signal EQH/EQL invalide.");
+      EqualLiquidityUpdateError = true;
+      return;
+   }
+   for(int side = 0; side < 2; ++side)
+   {
+      bool findHigh = side == 0, swept = false;
+      double level;
+      if(!FindEqualLiquidity(signal, rates_total, findHigh, high, low, close, level, swept))
+      {
+         if(EqualLiquiditySearchError)
+            EqualLiquidityUpdateError = true;
+         continue;
+      }
+      string name = prefix + (findHigh ? "EQH" : "EQL");
+      datetime end = SignalBarEndTime(time[signal], signal, 5);
+      if(!ObjectCreate(0, name, OBJ_TREND, 0, time[signal], level, end, level))
+      {
+         Print("SilentWolf : impossible de créer ", name, " : ", GetLastError());
+         EqualLiquidityUpdateError = true;
+         continue;
+      }
+      bool ok = ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, false);
+      ok = ObjectSetInteger(0, name, OBJPROP_COLOR, swept ? clrBlue : clrRed) && ok;
+      ok = ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_DOT) && ok;
+      ok = ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false) && ok;
+      ok = ObjectSetInteger(0, name, OBJPROP_HIDDEN, true) && ok;
+      bool crossed = findHigh ? high[signal] > level : low[signal] < level;
+      string state = swept ? " : prise" : crossed ? " : cassure sans réintégration" : " : non prise";
+      ok = ObjectSetString(0, name, OBJPROP_TOOLTIP, (findHigh ? "EQH" : "EQL") + state) && ok;
+      if(!ok)
+      {
+         Print("SilentWolf : impossible d'actualiser ", name, " : ", GetLastError());
+         EqualLiquidityUpdateError = true;
+         if(!ObjectDelete(0, name))
+            Print("SilentWolf : suppression de la ligne EQH/EQL invalide impossible : ", GetLastError());
+      }
+      else
+      {
+         EqualLiquidityDrawn[side] = true;
+         EqualLiquidityLevel[side] = level;
+         EqualLiquiditySwept[side] = swept;
+      }
+   }
+}
+
+bool EqualLiquidityCacheValid = false;
+bool EqualLiquidityVisualCheck = false;
+bool EqualLiquidityObjectReadError = false;
+datetime EqualLiquiditySignalTime = 0, EqualLiquidityOldestTime = 0, EqualLiquidityEnd = 0;
+int EqualLiquidityHistoryBars = 0;
+double EqualLiquidityHigh = 0.0, EqualLiquidityLow = 0.0, EqualLiquidityClose = 0.0;
+ulong EqualLiquidityRetryAt = 0;
+
+bool EqualLiquidityObjectsIntact()
+{
+   EqualLiquidityObjectReadError = false;
+   for(int side = 0; side < 2; ++side)
+   {
+      bool findHigh = side == 0;
+      string name = "SilentWolfLiquidityForex_" + (findHigh ? "EQH" : "EQL");
+      ResetLastError();
+      bool exists = ObjectFind(0, name) >= 0;
+      int findError = GetLastError();
+      if(!exists && findError != 0 && findError != ERR_OBJECT_NOT_FOUND)
+      {
+         Print("SilentWolf : recherche des lignes EQH/EQL impossible : ", findError);
+         EqualLiquidityObjectReadError = true;
+         return false;
+      }
+      if(exists != EqualLiquidityDrawn[side])
+         return false;
+      if(!exists)
+         continue;
+      long type, start, end, colour, style, ray, selectable, hidden;
+      double firstPrice, secondPrice;
+      string tooltip;
+      bool crossed = findHigh ? EqualLiquidityHigh > EqualLiquidityLevel[side]
+                              : EqualLiquidityLow < EqualLiquidityLevel[side];
+      string state = EqualLiquiditySwept[side] ? " : prise"
+                     : crossed ? " : cassure sans réintégration" : " : non prise";
+      if(!ObjectGetInteger(0, name, OBJPROP_TYPE, 0, type)
+         || !ObjectGetInteger(0, name, OBJPROP_TIME, 0, start)
+         || !ObjectGetInteger(0, name, OBJPROP_TIME, 1, end)
+         || !ObjectGetDouble(0, name, OBJPROP_PRICE, 0, firstPrice)
+         || !ObjectGetDouble(0, name, OBJPROP_PRICE, 1, secondPrice)
+         || !ObjectGetInteger(0, name, OBJPROP_COLOR, 0, colour)
+         || !ObjectGetInteger(0, name, OBJPROP_STYLE, 0, style)
+         || !ObjectGetInteger(0, name, OBJPROP_RAY_RIGHT, 0, ray)
+         || !ObjectGetInteger(0, name, OBJPROP_SELECTABLE, 0, selectable)
+         || !ObjectGetInteger(0, name, OBJPROP_HIDDEN, 0, hidden)
+         || !ObjectGetString(0, name, OBJPROP_TOOLTIP, 0, tooltip))
+      {
+         Print("SilentWolf : vérification des lignes EQH/EQL impossible : ", GetLastError());
+         EqualLiquidityObjectReadError = true;
+         return false;
+      }
+      if(type != OBJ_TREND || start != (long)EqualLiquiditySignalTime
+         || end != (long)EqualLiquidityEnd || firstPrice != EqualLiquidityLevel[side]
+         || secondPrice != EqualLiquidityLevel[side]
+         || colour != (EqualLiquiditySwept[side] ? clrBlue : clrRed)
+         || style != STYLE_DOT || ray != 0 || selectable != 0 || hidden != 1
+         || tooltip != (findHigh ? "EQH" : "EQL") + state)
+         return false;
+   }
+   return true;
+}
+
+void UpdateEqualLiquidityLinesCached(const int signal, const int rates_total, const datetime &time[],
+                                     const double &high[], const double &low[], const double &close[])
+{
+   bool hasSignal = signal >= 1 && signal < rates_total;
+   datetime signalTime = hasSignal ? time[signal] : 0;
+   datetime oldestTime = hasSignal ? time[rates_total - 1] : 0;
+   datetime end = hasSignal ? SignalBarEndTime(signalTime, signal, 5) : 0;
+   int historyBars = hasSignal ? rates_total - signal : 0;
+   double signalHigh = hasSignal ? high[signal] : 0.0;
+   double signalLow = hasSignal ? low[signal] : 0.0;
+   double signalClose = hasSignal ? close[signal] : 0.0;
+   bool sameKey = signalTime == EqualLiquiditySignalTime && oldestTime == EqualLiquidityOldestTime
+                  && end == EqualLiquidityEnd && historyBars == EqualLiquidityHistoryBars
+                  && signalHigh == EqualLiquidityHigh && signalLow == EqualLiquidityLow
+                  && signalClose == EqualLiquidityClose;
+   if(sameKey && EqualLiquidityCacheValid)
+   {
+      if(EqualLiquidityObjectsIntact())
+      {
+         EqualLiquidityVisualCheck = false;
+         return;
+      }
+      if(EqualLiquidityObjectReadError)
+      {
+         EqualLiquidityCacheValid = false;
+         EqualLiquidityRetryAt = GetTickCount64() + 5000;
+         return;
+      }
+   }
+   ulong now = GetTickCount64();
+   if(sameKey && !EqualLiquidityCacheValid && now < EqualLiquidityRetryAt)
+      return;
+   EqualLiquidityCacheValid = false;
+   EqualLiquiditySignalTime = signalTime;
+   EqualLiquidityOldestTime = oldestTime;
+   EqualLiquidityEnd = end;
+   EqualLiquidityHistoryBars = historyBars;
+   EqualLiquidityHigh = signalHigh;
+   EqualLiquidityLow = signalLow;
+   EqualLiquidityClose = signalClose;
+   UpdateEqualLiquidityLines(signal, rates_total, time, high, low, close);
+   EqualLiquidityVisualCheck = false;
+   if(!EqualLiquidityUpdateError && !EqualLiquidityObjectsIntact())
+   {
+      Print("SilentWolf : tracé EQH/EQL non confirmé ; nouvelle tentative.");
+      EqualLiquidityUpdateError = true;
+   }
+   if(EqualLiquidityUpdateError)
+      EqualLiquidityRetryAt = now + 5000;
+   else
+   {
+      EqualLiquidityCacheValid = true;
+      EqualLiquidityRetryAt = 0;
+   }
+}
+
+void UpdatePatternArrow(const int signal, const int length, const int direction, const int rates_total,
+                        const datetime &time[], const double &high[], const double &low[])
+{
+   string name = "SilentWolfPatternArrowForex";
+   if(signal < 1 || length < 1 || signal + length >= rates_total || direction == 0)
+   {
+      ObjectDelete(0, name);
+      return;
+   }
+   int extremum = signal + 1;
+   for(int i = extremum + 1; i <= signal + length; ++i)
+      if(direction > 0 ? low[i] < low[extremum] : high[i] > high[extremum])
+         extremum = i;
+   double price = direction > 0 ? low[extremum] - InpArrowOffsetPoints * _Point
+                                : high[extremum] + InpArrowOffsetPoints * _Point;
+   if(ObjectFind(0, name) < 0 && !ObjectCreate(0, name, OBJ_ARROW, 0, time[extremum], price))
+   {
+      Print("SilentWolf : impossible de créer la flèche du pattern : ", GetLastError());
+      return;
+   }
+   bool ok = ObjectMove(0, name, 0, time[extremum], price);
+   ok = ObjectSetInteger(0, name, OBJPROP_ARROWCODE, direction > 0 ? 233 : 234) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_COLOR, direction > 0 ? clrLimeGreen : clrTomato) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_HIDDEN, true) && ok;
+   if(!ok)
+      Print("SilentWolf : impossible d'actualiser la flèche du pattern : ", GetLastError());
+}
+
 string SweepFromBars(const MqlRates &bars[], const datetime start, const datetime end,
                      const double previousHigh, const double previousLow)
 {
    int count = ArraySize(bars);
-   if(count <= 0 || bars[count - 1].time + PeriodSeconds(PERIOD_M5) != end)
+   int barSeconds = PeriodSeconds(PERIOD_M5);
+   if(count <= 0 || barSeconds <= 0)
       return "n/d";
    bool highSwept = false, lowSwept = false;
+   datetime lastCompleteEnd = 0;
    for(int i = 0; i < count; ++i)
    {
-      if(bars[i].time < start || bars[i].time + PeriodSeconds(PERIOD_M5) > end
-         || !MathIsValidNumber(bars[i].high) || !MathIsValidNumber(bars[i].low)
+      if(bars[i].time < start || bars[i].time >= end)
+         return "n/d";
+      datetime barEnd = bars[i].time + barSeconds;
+      if(barEnd > end)
+         continue;
+      if(!MathIsValidNumber(bars[i].high) || !MathIsValidNumber(bars[i].low)
          || !MathIsValidNumber(bars[i].close) || bars[i].high == EMPTY_VALUE
          || bars[i].low == EMPTY_VALUE || bars[i].close == EMPTY_VALUE
          || bars[i].high < bars[i].low || bars[i].close > bars[i].high
          || bars[i].close < bars[i].low)
          return "n/d";
+      lastCompleteEnd = barEnd;
       if(bars[i].high > previousHigh && bars[i].close < previousHigh)
          highSwept = true;
       if(bars[i].low < previousLow && bars[i].close > previousLow)
          lowSwept = true;
    }
+   if(lastCompleteEnd <= 0 || lastCompleteEnd > end || end - lastCompleteEnd >= barSeconds)
+      return "n/d";
    return StringFormat("H=%d | L=%d", highSwept ? 1 : 0, lowSwept ? 1 : 0);
 }
 
@@ -2177,7 +3307,9 @@ string SweepAtSignal(const ENUM_TIMEFRAMES period, const datetime signalTime)
       || previous[0].high < previous[0].low)
       return "n/d";
 
-   datetime end = signalTime + PeriodSeconds(_Period);
+   datetime end = SignalBarEndTime(signalTime, signalShift, 1);
+   if(end <= signalTime)
+      return "n/d";
    long firstDate = 0, synchronized = 0;
    if(end <= signalTime || !SeriesInfoInteger(_Symbol, PERIOD_M5, SERIES_SYNCHRONIZED, synchronized)
       || synchronized == 0
@@ -2417,7 +3549,7 @@ int DisplayedSignalIndex(const int latestIndex, const int previousShift, const i
    return latestIndex;
 }
 
-string TableCellText(const int section, const int row, const int column)
+string TableCellText(const int row, const int column)
 {
    if(row == 0)
       return column == 0 ? "SIGNAL" : "DERNIER";
@@ -2437,19 +3569,6 @@ string TableCellText(const int section, const int row, const int column)
    if(field == 9) return SwLatestDivergence;
    if(field == 12) return LatestSignalStatus;
    return "";
-}
-
-void RemoveObsoleteWideTableCells()
-{
-   for(int section = 0; section < 2; ++section)
-      for(int row = 0; row < 3; ++row)
-         for(int column = 2; column < 7; ++column)
-         {
-            string cellName = TableCellPrefix + IntegerToString(section) + "_"
-               + IntegerToString(row) + "_" + IntegerToString(column);
-            ObjectDelete(0, cellName + "_bg");
-            ObjectDelete(0, cellName + "_text");
-         }
 }
 
 // P6 : suppression des objets d'une section. Bornes maximales volontaires
@@ -2686,7 +3805,7 @@ void UpdateSignalTable()
             ObjectSetInteger(0, cellName, OBJPROP_HIDDEN, true);
             ObjectSetInteger(0, cellName, OBJPROP_ZORDER, 1);
             SetTableCell(section, row, column,
-                         TableCellText(section, row, column),
+                         TableCellText(row, column),
                          row == 0 ? foregroundColor : backgroundColor,
                          row == 0 ? backgroundColor : foregroundColor);
          }
@@ -2752,10 +3871,6 @@ int OnInit()
       return INIT_PARAMETERS_INCORRECT;
    }
    if(InpWickBodyRatio <= 0.0 || InpArrowOffsetPoints < 0
-      || InpSwingLookbackBars < 1
-      || InpPinSwingLookbackBars < 1 || InpPinSwingLookbackM5 < 1
-      || InpPinSwingLookbackM15 < 1 || InpPinSwingLookbackM30 < 1
-      || InpPinSwingLookbackH1 < 1
       || InpStopBufferPoints < 0.0
       || InpAtrPeriod < 1 || InpAtrMultiplier < 0.0
       || InpMinRangeAtr < 0.0 || InpMaxSignalAgeBars < 0
@@ -2766,7 +3881,6 @@ int OnInit()
       || InpMinWickRangeRatio < 0.0 || InpMinWickRangeRatio > 1.0
       || InpMaxOppositeWickRatio < 0.0 || InpMaxOppositeWickRatio > 1.0
       || InpHaramiCrossMaxBodyRatio < 0.0 || InpHaramiCrossMaxBodyRatio > 1.0
-      || InpZeroBodyFloorRangeFraction < 0.0
       // A1 : validation des nouveaux inputs, même mécanisme que les autres.
        || InpInsideBarMaxRatio <= 0.0
        || InpZoneHistoryKey == "" || StringLen(InpZoneHistoryKey) > 48
@@ -2779,7 +3893,6 @@ int OnInit()
       MeasureTableMetrics();
       long chartWidth = ChartGetInteger(0, CHART_WIDTH_IN_PIXELS);
       long chartHeight = ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS);
-      RemoveObsoleteWideTableCells();
       TableX = (int)chartWidth - TableTotalWidth() - 12;
       if(TableX < 8)
          TableX = 8;
@@ -2839,6 +3952,8 @@ int OnInit()
    ArraySetAsSeries(SignalReadyBuffer, true);
    PlotIndexSetInteger(0, PLOT_ARROW, 233);
    PlotIndexSetInteger(1, PLOT_ARROW, 234);
+   PlotIndexSetInteger(0, PLOT_DRAW_TYPE, DRAW_NONE);
+   PlotIndexSetInteger(1, PLOT_DRAW_TYPE, DRAW_NONE);
    PlotIndexSetDouble(0, PLOT_EMPTY_VALUE, EMPTY_VALUE);
    PlotIndexSetDouble(1, PLOT_EMPTY_VALUE, EMPTY_VALUE);
    IndicatorSetInteger(INDICATOR_DIGITS, _Digits);
@@ -2882,6 +3997,11 @@ int OnInit()
    if(ChartGetInteger(0, CHART_EVENT_OBJECT_DELETE) == 0)
       ChartEventDeleteForced = ChartSetInteger(0, CHART_EVENT_OBJECT_DELETE,
                                                true);
+   if(ChartGetInteger(0, CHART_EVENT_OBJECT_CREATE) != 0
+      && ChartGetInteger(0, CHART_EVENT_OBJECT_DELETE) != 0)
+      DelayedObservationStart = TimeTradeServer();
+   if(DelayedObservationStart <= 0)
+      Print("SilentWolf : événements de zones indisponibles ; marqueurs tardifs désactivés.");
    int drawingResult = DrawingInit();
    if(drawingResult != INIT_SUCCEEDED)
       return drawingResult;
@@ -2910,6 +4030,12 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    ArraySetAsSeries(low, true);
    ArraySetAsSeries(close, true);
 
+   if(prev_calculated == 0)
+   {
+      EqualLiquidityCacheValid = false;
+      EqualLiquidityRetryAt = 0;
+   }
+
    if(!SwSupportsSignals())
    {
       if(prev_calculated == 0)
@@ -2937,6 +4063,8 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       if(prev_calculated == 0 || LastBarTime != time[0])
       {
          LastBarTime = time[0];
+         if(!InpInternalBufferOnly)
+            UpdateSwingSweepMarkers(rates_total, time, high, low, close);
          SwRefreshInfo();
          if(InpShowTable && !InpInternalBufferOnly) UpdateSignalTable();
       }
@@ -2960,8 +4088,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
                      previousBarShift - 1);
       }
       PendingNewBarAlert = true;
-      // P3 (b) : le compteur de relances est réarmé à chaque nouvelle barre.
-      DataRetryCount = 0;
+      NextDataRetryMs = 0;
    }
    if(InpInternalBufferOnly && newBar)
    {
@@ -2975,6 +4102,8 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       if(zonesChanged)
          SignalsDirty = true;
    }
+   if(IndicatorRetryDue())
+      SignalsDirty = true;
    bool fullRecalculation = prev_calculated == 0 || SignalsDirty || missedBars;
    bool recalculateSignals = fullRecalculation || newBar || PendingNewBarAlert;
    if(!recalculateSignals && LatestSignalTime > 0)
@@ -3000,7 +4129,22 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       }
    }
    if(!recalculateSignals)
+   {
+      if(!InpInternalBufferOnly && (!EqualLiquidityCacheValid || EqualLiquidityVisualCheck))
+      {
+         int liquidityShift = LatestSignalTime > 0
+                              ? iBarShift(_Symbol, _Period, LatestSignalTime, true) : -1;
+         UpdateEqualLiquidityLinesCached(liquidityShift, rates_total, time, high, low, close);
+      }
       return rates_total;
+   }
+
+   if(!BuildStructuralSwings(rates_total, time, high, low, close))
+   {
+      SignalsDirty = true;
+      SignalReadyBuffer[1] = 0.0;
+      return 0;
+   }
 
    // C-R1 : l'alerte d'ENTRÉE est armée UNIQUEMENT à l'ouverture d'une
    // nouvelle barre (newBar, ou premier calcul pour un chargement à chaud).
@@ -3021,6 +4165,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    datetime previousTime = LatestSignalTime;
    int previousDirection = LatestSignalDirection;
    string previousName = LatestSignalName;
+   int previousPatternLength = LatestPatternLength;
    double previousEntry = LatestEntry1Price;
    double previousRisk = LatestEntry1Risk;
    double previousStop = LatestStopPrice;
@@ -3038,6 +4183,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
          return 0;
       }
       ResetZoneHistoryReplay();
+      ResetPatternZoneCaches();
       ArrayInitialize(BullishBuffer, EMPTY_VALUE);
       ArrayInitialize(BearishBuffer, EMPTY_VALUE);
       ArrayInitialize(SignalEntryBuffer, EMPTY_VALUE);
@@ -3093,6 +4239,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    LatestEntry1Risk = EMPTY_VALUE;
    LatestSignalDirection = 0;
    LatestSignalName = "";
+   LatestPatternLength = 0;
    LatestStopPrice = EMPTY_VALUE;
    LatestTakeProfit1 = EMPTY_VALUE;
    LatestTakeProfit2 = EMPTY_VALUE;
@@ -3101,14 +4248,14 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    {
       ArrayInitialize(RejectedByReason, 0);
       FoundPatternCount = 0;
-      DuplicateSignalCount = 0;
       AcceptedSignalCount = 0;
       UnclassifiedRejectionCount = 0;
+      if(!InpInternalBufferOnly)
+      {
+         LatestDelayedRelease = 0;
+         LatestDelayedDirection = 0;
+      }
    }
-   bool bullishSwingSignalUsed = false;
-   bool bearishSwingSignalUsed = false;
-   datetime lastBullishSignalTime = 0;
-   datetime lastBearishSignalTime = 0;
    bool currentBarEntrySignal = false;
    int currentBarEntryDirection = 0;
    string currentBarEntryName = "";
@@ -3119,24 +4266,9 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    int latestActiveDirection = 0;
 
    int searchOldestIndex = OldestZoneSignalIndex(oldestSignalIndex, time);
-   // Rejouer tout l'historique uniquement à l'initialisation ou après une
-   // modification des zones. Sur une nouvelle bougie normale, l'état de
-   // déduplication mis en cache suffit pour traiter la seule bougie clôturée.
+   // La structure est reconstruite sur tout l'historique ; les zones ne sont
+   // rejouées en entier qu'au calcul complet.
    int scanOldestIndex = fullRecalculation ? searchOldestIndex : 1;
-   if(fullRecalculation)
-   {
-      bullishSwingSignalUsed = false;
-      bearishSwingSignalUsed = false;
-      lastBullishSignalTime = 0;
-      lastBearishSignalTime = 0;
-   }
-   else
-   {
-      bullishSwingSignalUsed = CachedBullishSwingSignalUsed;
-      bearishSwingSignalUsed = CachedBearishSwingSignalUsed;
-      lastBullishSignalTime = CachedLastBullishSignalTime;
-      lastBearishSignalTime = CachedLastBearishSignalTime;
-   }
    for(int i = scanOldestIndex; i >= 1; --i)
    {
       datetime confirmationCloseTime = time[i - 1];
@@ -3146,16 +4278,25 @@ int OnCalculate(const int rates_total, const int prev_calculated,
          SignalReadyBuffer[1] = 0.0;
          return 0;
       }
-      int pivotIndex = i + InpSwingLookbackBars;
-      if(bullishSwingSignalUsed
-         && IsConfirmedSwingPivot(pivotIndex, true, rates_total, high, low)
-         && time[pivotIndex] > lastBullishSignalTime)
-         bullishSwingSignalUsed = false;
-      if(bearishSwingSignalUsed
-         && IsConfirmedSwingPivot(pivotIndex, false, rates_total, high, low)
-         && time[pivotIndex] > lastBearishSignalTime)
-         bearishSwingSignalUsed = false;
-
+      if(!InpInternalBufferOnly && StructuralDirection[i] != 0)
+      {
+         int delayedDirection, delayedPatternIndex, delayedLength;
+         string delayedName;
+         if(FindDelayedStructuralSignal(i, rates_total, time, open, high, low,
+                                        close, delayedDirection, delayedPatternIndex,
+                                        delayedLength, delayedName))
+         {
+            LatestDelayedRelease = confirmationCloseTime;
+            LatestDelayedPattern = time[delayedPatternIndex];
+            int delayedExtreme = StructuralExtremeIndex[i];
+            LatestDelayedExtremeTime = time[delayedExtreme];
+            LatestDelayedPrice = delayedDirection > 0
+                                 ? low[delayedExtreme] - InpArrowOffsetPoints * _Point
+                                 : high[delayedExtreme] + InpArrowOffsetPoints * _Point;
+            LatestDelayedDirection = delayedDirection;
+            LatestDelayedName = delayedName;
+         }
+      }
       int direction, patternIndex, patternLength;
       string patternName;
       double signalStopPrice;
@@ -3178,27 +4319,8 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       if(!accepted)
          continue;
 
-      if((direction > 0 && bullishSwingSignalUsed)
-         || (direction < 0 && bearishSwingSignalUsed))
-      {
-         if(fullRecalculation)
-            ++DuplicateSignalCount;
-         continue;
-      }
-
       if(fullRecalculation)
          ++AcceptedSignalCount;
-
-      if(direction > 0)
-      {
-         bullishSwingSignalUsed = true;
-         lastBullishSignalTime = time[i];
-      }
-      else
-      {
-         bearishSwingSignalUsed = true;
-         lastBearishSignalTime = time[i];
-      }
 
       if(i == 1)
       {
@@ -3246,13 +4368,10 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       LatestEntry1Risk = entry1Risk;
       LatestSignalDirection = direction;
       LatestSignalName = patternName;
+      LatestPatternLength = patternLength;
       LatestStopPrice = stopPrice;
    }
 
-   CachedBullishSwingSignalUsed = bullishSwingSignalUsed;
-   CachedBearishSwingSignalUsed = bearishSwingSignalUsed;
-   CachedLastBullishSignalTime = lastBullishSignalTime;
-   CachedLastBearishSignalTime = lastBearishSignalTime;
 
     int displayedIndex = DisplayedSignalIndex(latestSignalIndex, previousShift, scanOldestIndex);
    if(displayedIndex != latestSignalIndex)
@@ -3261,6 +4380,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       LatestSignalTime = previousTime;
       LatestSignalDirection = previousDirection;
       LatestSignalName = previousName;
+      LatestPatternLength = previousPatternLength;
       LatestEntry1Price = previousEntry;
       LatestEntry1Risk = previousRisk;
       LatestStopPrice = previousStop;
@@ -3289,8 +4409,8 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    }
 
    if(fullRecalculation)
-      PrintFormat("SilentWolf : patterns=%d acceptes=%d doublons=%d non classes=%d swing=%d zone=%d confirmation=%d stop=%d geometrie=%d donnees=%d range=%d",
-                  FoundPatternCount, AcceptedSignalCount, DuplicateSignalCount,
+      PrintFormat("SilentWolf : patterns=%d acceptes=%d non classes=%d swing=%d zone=%d confirmation=%d stop=%d geometrie=%d donnees=%d range=%d",
+                  FoundPatternCount, AcceptedSignalCount,
                   UnclassifiedRejectionCount, RejectedByReason[REJECT_SWING],
                   RejectedByReason[REJECT_ZONE], RejectedByReason[REJECT_CONFIRMATION],
                   RejectedByReason[REJECT_STOP], RejectedByReason[REJECT_GEOMETRY],
@@ -3314,6 +4434,11 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    if(!InpInternalBufferOnly)
    {
       UpdateSweepLines();
+      UpdateEqualLiquidityLinesCached(latestSignalIndex, rates_total, time, high, low, close);
+      UpdateSwingSweepMarkers(rates_total, time, high, low, close);
+      UpdatePatternArrow(latestSignalIndex, LatestPatternLength, LatestSignalDirection,
+                         rates_total, time, high, low);
+      UpdateDelayedStructuralMarker();
       UpdateSignalTable();
    }
 
@@ -3413,30 +4538,15 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    // C-R1 : consommation de l'armement quand la passe s'achève sans alerte
    // émise (pas de signal, ou signal déjà alerté). IndicatorDataPending est
    // faux quand toutes les données sont exploitables ; s'il reste vrai,
-   // l'armement persiste et la relance au tick suivant pourra émettre
+   // l'armement persiste et la prochaine relance pourra émettre
    // l'alerte en rattrapage.
    if(EntryAlertArmedBarTime == time[confirmationIndex] && !IndicatorDataPending)
       EntryAlertArmedBarTime = 0;
 
-   // C10 : une donnée d'indicateur manquante déclenche une nouvelle tentative
-   // au tick suivant, bornée à MaxDataRetries pour éviter une boucle infinie
-   // de recalculs complets.
    if(IndicatorDataPending)
-   {
-      if(DataRetryCount < MaxDataRetries)
-      {
-         ++DataRetryCount;
-         SignalsDirty = true;
-      }
-      else if(DataRetryCount == MaxDataRetries)
-      {
-         ++DataRetryCount;
-         Print("Abandon des nouvelles tentatives apres ", MaxDataRetries,
-               " essais : donnees RSI/ATR toujours indisponibles.");
-      }
-   }
+      NextDataRetryMs = GetTickCount64() + 5000;
    else
-      DataRetryCount = 0;
+      NextDataRetryMs = 0;
 
    SignalReadyBuffer[1] = IndicatorDataPending ? 0.0 : 1.0;
    return rates_total;
@@ -3445,6 +4555,10 @@ int OnCalculate(const int rates_total, const int prev_calculated,
 void OnChartEvent(const int id, const long &lparam,
                   const double &dparam, const string &sparam)
 {
+   if(!InpInternalBufferOnly && StringFind(sparam, "SilentWolfLiquidityForex_") == 0
+      && (id == CHARTEVENT_OBJECT_CREATE || id == CHARTEVENT_OBJECT_DELETE
+          || id == CHARTEVENT_OBJECT_CHANGE || id == CHARTEVENT_OBJECT_DRAG))
+      EqualLiquidityVisualCheck = true;
    if(!InpInternalBufferOnly)
       DrawingChartEvent(id, lparam, dparam, sparam);
    if(!InpInternalBufferOnly && id == CHARTEVENT_OBJECT_DRAG && sparam == TableHandleName)
@@ -3524,6 +4638,20 @@ void OnChartEvent(const int id, const long &lparam,
          || StringFind(sparam, InpBearishZonePrefix) == 0)
       {
          SignalsDirty = true;
+         if(!InpInternalBufferOnly && !ZoneHistoryObservationFailed)
+         {
+            ChartZone barrier;
+            ZeroMemory(barrier);
+            barrier.id = sparam == "" ? 1 : ZoneObjectId(sparam);
+            int kind = sparam == "" ? ZONE_HISTORY_RESET : ZONE_HISTORY_DELETE;
+            if(!ReloadZoneHistoryIfChanged() || !AppendZoneHistoryRecord(kind, barrier))
+            {
+               ZoneHistoryObservationFailed = true;
+               SignalReadyBuffer[1] = 0.0;
+               Print("SilentWolf : événement de zone non archivé ; signaux bloqués.");
+               return;
+            }
+         }
          bool zonesChanged = false;
          if(!RefreshZonesIfChanged(zonesChanged))
             SignalsDirty = true;
@@ -3542,6 +4670,10 @@ void OnDeinit(const int reason)
       return;
    }
    ObjectsDeleteAll(0, SessionObjectPrefix);
+   ObjectsDeleteAll(0, "SilentWolfLiquidityForex_");
+   ObjectsDeleteAll(0, "SilentWolfSwingSweepForex_");
+   ObjectDelete(0, "SilentWolfPatternArrowForex");
+   ObjectDelete(0, "SilentWolfDelayedStructureForex");
    DeleteSweepLines();
    DrawingDeinit();
    // P5 : on ne restaure QUE ce que cet indicateur a lui-même forcé dans
@@ -4001,6 +5133,58 @@ color ToolColor(const int index)
 }
 
 datetime LastSessionDrawBar = 0;
+datetime NextSessionRetry = 0;
+
+bool PruneTradingSessions()
+{
+   datetime now = TimeCurrent();
+   datetime base = now - (now % 86400);
+   bool ok = true;
+   for(int i = ObjectsTotal(0, 0, -1) - 1; i >= 0; --i)
+   {
+      string name = ObjectName(0, i, 0, -1);
+      int startHour;
+      bool enabled;
+      if(StringFind(name, SessionObjectPrefix + "Asie_") == 0)
+      {
+         startHour = AsiaStart;
+         enabled = ShowAsia;
+      }
+      else if(StringFind(name, SessionObjectPrefix + "Francfort_") == 0)
+      {
+         startHour = FrankfurtStart;
+         enabled = ShowFrankfurt;
+      }
+      else if(StringFind(name, SessionObjectPrefix + "Londres_") == 0)
+      {
+         startHour = LondonStart;
+         enabled = ShowLondon;
+      }
+      else if(StringFind(name, SessionObjectPrefix + "New York_") == 0)
+      {
+         startHour = NewYorkStart;
+         enabled = ShowNewYork;
+      }
+      else
+         continue;
+      long startTime = 0;
+      if(!ObjectGetInteger(0, name, OBJPROP_TIME, 0, startTime))
+      {
+         Print("Lecture de la date de session impossible : ", name, " : ", GetLastError());
+         ok = false;
+         continue;
+      }
+      datetime oldest = base - (datetime)(DaysToShow - 1) * 86400
+                        + (datetime)(startHour + BrokerGMTOffset) * 3600;
+      if((!enabled || DaysToShow <= 0 || (datetime)startTime < oldest)
+         && !ObjectDelete(0, name))
+      {
+         Print("Suppression de la session impossible : ", name, " : ", GetLastError());
+         ok = false;
+      }
+   }
+   return ok;
+}
 
 void OnTimer()
 {
@@ -4008,38 +5192,53 @@ void OnTimer()
    bool zonesChanged = false;
    if(!RefreshZonesIfChanged(zonesChanged) || zonesChanged)
       SignalsDirty = true;
-   // Les sessions ne changent qu'avec une nouvelle bougie M5 : inutile de
-   // relire cinq jours d'historique M5 toutes les 5 secondes.
+   // Limiter les lectures récurrentes aux sessions récentes entre deux bougies M5.
    datetime m5Bar = iTime(_Symbol, PERIOD_M5, 0);
-   if(m5Bar > 0 && m5Bar != LastSessionDrawBar)
+   if(m5Bar > 0 && m5Bar != LastSessionDrawBar && TimeLocal() >= NextSessionRetry)
    {
-      DrawTradingSessions();
-      LastSessionDrawBar = m5Bar;
+      if(DrawTradingSessions())
+      {
+         LastSessionDrawBar = m5Bar;
+         NextSessionRetry = 0;
+      }
+      else
+         NextSessionRetry = TimeLocal() + 30;
+   }
+   else if(m5Bar > 0 && m5Bar == LastSessionDrawBar
+           && TimeLocal() >= NextSessionRetry && !DrawTradingSessions(true))
+   {
+      LastSessionDrawBar = 0;
+      NextSessionRetry = TimeLocal() + 30;
    }
    SwRefreshInfo();
    UpdateSweepLines();
    if(InpShowTable) UpdateSignalTable();
 }
 
-void DrawTradingSessions()
+bool DrawTradingSessions(const bool currentOnly = false)
 {
+   int days = currentOnly ? MathMin(DaysToShow, 2) : DaysToShow;
+   bool ok = currentOnly || PruneTradingSessions();
    if(ShowAsia)
-      DrawTradingSession("Asie", AsiaStart, AsiaEnd, AsiaColor);
+      ok = DrawTradingSession("Asie", AsiaStart, AsiaEnd, AsiaColor, days) && ok;
    if(ShowFrankfurt)
-      DrawTradingSession("Francfort", FrankfurtStart, FrankfurtEnd, FrankfurtColor);
+      ok = DrawTradingSession("Francfort", FrankfurtStart, FrankfurtEnd, FrankfurtColor, days) && ok;
    if(ShowLondon)
-      DrawTradingSession("Londres", LondonStart, LondonEnd, LondonColor);
+      ok = DrawTradingSession("Londres", LondonStart, LondonEnd, LondonColor, days) && ok;
    if(ShowNewYork)
-      DrawTradingSession("New York", NewYorkStart, NewYorkEnd, NewYorkColor);
+      ok = DrawTradingSession("New York", NewYorkStart, NewYorkEnd, NewYorkColor, days) && ok;
    ChartRedraw();
+   return ok;
 }
 
-void DrawTradingSession(const string name, const int startH, const int endH, const color sessionColor)
+bool DrawTradingSession(const string name, const int startH, const int endH,
+                        const color sessionColor, const int days)
 {
    datetime now = TimeCurrent();
    datetime base = now - (now % 86400);
+   bool ok = true;
 
-   for(int d = 0; d < DaysToShow; d++)
+   for(int d = 0; d < days; d++)
    {
       datetime day = base - (datetime)d * 86400;
       datetime t1 = day + (datetime)((startH + BrokerGMTOffset) * 3600);
@@ -4057,8 +5256,12 @@ void DrawTradingSession(const string name, const int startH, const int endH, con
       datetime t2c = (t2 > now) ? now : t2;
       double hi[], lo[];
       int n = CopyHigh(_Symbol, PERIOD_M5, t1, t2c, hi);
-      if(n <= 0 || CopyLow(_Symbol, PERIOD_M5, t1, t2c, lo) <= 0)
+      if(n <= 0 || CopyLow(_Symbol, PERIOD_M5, t1, t2c, lo) != n)
+      {
+         Print("Historique M5 indisponible pour la session ", name, " : ", GetLastError());
+         ok = false;
          continue;
+      }
 
       double top = hi[ArrayMaximum(hi)];
       double bot = lo[ArrayMinimum(lo)];
@@ -4066,17 +5269,19 @@ void DrawTradingSession(const string name, const int startH, const int endH, con
       if(ObjectFind(0, id) < 0 && !ObjectCreate(0, id, OBJ_RECTANGLE, 0, t1, top, t2, bot))
       {
          Print("Impossible de créer le rectangle de session ", id, ": erreur ", GetLastError());
+         ok = false;
          continue;
       }
-      ObjectSetInteger(0, id, OBJPROP_TIME, 0, t1);
-      ObjectSetDouble(0, id, OBJPROP_PRICE, 0, top);
-      ObjectSetInteger(0, id, OBJPROP_TIME, 1, t2);
-      ObjectSetDouble(0, id, OBJPROP_PRICE, 1, bot);
-      ObjectSetInteger(0, id, OBJPROP_COLOR, sessionColor);
-      ObjectSetInteger(0, id, OBJPROP_FILL, FillRectangles);
-      ObjectSetInteger(0, id, OBJPROP_BACK, true);
-      ObjectSetInteger(0, id, OBJPROP_SELECTABLE, false);
-      ObjectSetString(0, id, OBJPROP_TOOLTIP, name);
+      bool configured = true;
+      configured = ObjectSetInteger(0, id, OBJPROP_TIME, 0, t1) && configured;
+      configured = ObjectSetDouble(0, id, OBJPROP_PRICE, 0, top) && configured;
+      configured = ObjectSetInteger(0, id, OBJPROP_TIME, 1, t2) && configured;
+      configured = ObjectSetDouble(0, id, OBJPROP_PRICE, 1, bot) && configured;
+      configured = ObjectSetInteger(0, id, OBJPROP_COLOR, sessionColor) && configured;
+      configured = ObjectSetInteger(0, id, OBJPROP_FILL, FillRectangles) && configured;
+      configured = ObjectSetInteger(0, id, OBJPROP_BACK, true) && configured;
+      configured = ObjectSetInteger(0, id, OBJPROP_SELECTABLE, false) && configured;
+      configured = ObjectSetString(0, id, OBJPROP_TOOLTIP, name) && configured;
 
       if(ShowLabels)
       {
@@ -4085,15 +5290,22 @@ void DrawTradingSession(const string name, const int startH, const int endH, con
          {
             Print("Impossible de créer l'étiquette de session ", labelId,
                   ": erreur ", GetLastError());
+            ok = false;
             continue;
          }
-         ObjectSetInteger(0, labelId, OBJPROP_TIME, 0, t1);
-         ObjectSetDouble(0, labelId, OBJPROP_PRICE, 0, top);
-         ObjectSetString(0, labelId, OBJPROP_TEXT, name);
-         ObjectSetInteger(0, labelId, OBJPROP_COLOR, sessionColor);
-         ObjectSetInteger(0, labelId, OBJPROP_FONTSIZE, 8);
-         ObjectSetInteger(0, labelId, OBJPROP_ANCHOR, ANCHOR_LEFT_LOWER);
-         ObjectSetInteger(0, labelId, OBJPROP_SELECTABLE, false);
+         configured = ObjectSetInteger(0, labelId, OBJPROP_TIME, 0, t1) && configured;
+         configured = ObjectSetDouble(0, labelId, OBJPROP_PRICE, 0, top) && configured;
+         configured = ObjectSetString(0, labelId, OBJPROP_TEXT, name) && configured;
+         configured = ObjectSetInteger(0, labelId, OBJPROP_COLOR, sessionColor) && configured;
+         configured = ObjectSetInteger(0, labelId, OBJPROP_FONTSIZE, 8) && configured;
+         configured = ObjectSetInteger(0, labelId, OBJPROP_ANCHOR, ANCHOR_LEFT_LOWER) && configured;
+         configured = ObjectSetInteger(0, labelId, OBJPROP_SELECTABLE, false) && configured;
+      }
+      if(!configured)
+      {
+         Print("Mise à jour de la session impossible : ", id, " : ", GetLastError());
+         ok = false;
       }
    }
+   return ok;
 }

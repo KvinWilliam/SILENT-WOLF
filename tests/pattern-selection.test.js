@@ -25,12 +25,17 @@ for (const path of [
   let code = extract(source, "FindConfirmedSignal");
   const substitutions = [
     [/bool FindConfirmedSignal\([\s\S]*?\)\n\{/, "function FindConfirmedSignal(confirmationIndex, rates_total, time, open, high, low, close, requireZone, applyStopCheck, allowInsideBar, direction, signalPatternIndex, patternLength, patternName, stopPrice)\n{"],
-    [/FindPattern\(patternIndex, rates_total, open, high, low,\s*close, allowInsideBar,\s*direction, patternLength, patternName\)/, '((direction = 1, patternLength = 2, patternName = "merged"), cfg.merged)'],
+    [/FindPattern\(patternIndex, rates_total, open, high, low,\s*close, allowInsideBar,\s*direction, patternLength, patternName\)/, '((direction = cfg.mergedName === "Inside bar" ? 0 : 1, patternLength = 2, patternName = cfg.mergedName || "merged"), cfg.merged)'],
     [/FindPatternSwingDirection\(patternIndex, patternLength, rates_total,\s*high, low, patternSwingDirection\)/, "((patternSwingDirection = 1), cfg.swingOk)"],
     [/FindSinglePinBar\(patternIndex, rates_total, open, high, low, close,\s*direction, patternName\)/, '((direction = 1, patternName = "single"), cfg.single)'],
     [/FindPattern\(patternIndex, rates_total, open, high, low, close, true,\s*recognizedDirection, recognizedLength, recognizedName\)/, "cfg.recognized"],
     [/FindPatternSwingDirection\(patternIndex, patternLength, rates_total,\s*high, low, direction\)/, "((direction = 1), cfg.swingOk)"],
-    [/IsConfirmedSignalCandidate\(confirmationIndex, rates_total, time,\s*open, high, low, close, requireZone,\s*applyStopCheck, patternIndex,\s*patternLength,\s*direction, patternName,\s*(?:fusedShape|pinShape|unclassifiedShape), stopPrice\)/g, "candidate(patternName, patternLength)"],
+    [/FindThreeContinuation\(patternIndex, rates_total, open, close,\s*direction, patternName\)/,
+      '((direction = 1, patternName = "Trois soldats blancs"), cfg.three)'],
+    [/FindPatternSwingDirection\(patternIndex, patternLength,\s*rates_total, high, low, threeSwingDirection\)/,
+      "((threeSwingDirection = 1), cfg.swingOk)"],
+    [/IsConfirmedSignalCandidate\(confirmationIndex, rates_total, time,\s*open, high, low, close, requireZone,\s*applyStopCheck, patternIndex,\s*patternLength,\s*direction, patternName,\s*(?:fusedShape|pinShape|unclassifiedShape|unusedShape), stopPrice\)/g, "candidate(patternName, patternLength)"],
+    [/IsConfirmedSignalCandidate\(confirmationIndex, rates_total, time,\s*open, high, low, close, requireZone,\s*applyStopCheck, patternIndex,\s*patternLength, direction, "Inside bar continuation",\s*continuationShape, stopPrice\)/g, 'candidate("Inside bar continuation", patternLength)'],
   ];
   for (const [pattern, replacement] of substitutions) {
     assert(pattern.test(code), `substitution missing: ${pattern}`);
@@ -62,19 +67,36 @@ for (const path of [
   assert.equal(run({ merged: true, accepted: ["merged"] }), true);
   assert.deepEqual(context.calls, [["merged", 2]]);
   assert.equal(run({ merged: true, single: true, accepted: ["single"] }), true);
-  assert.deepEqual(context.calls, [["merged", 2], ["single", 1]]);
+  assert.deepEqual(context.calls, [["single", 1]]);
+  assert.equal(run({ merged: true, single: true, accepted: ["merged"] }), true);
+  assert.deepEqual(context.calls, [["single", 1], ["merged", 2]]);
   assert.equal(run({ accepted: ["Fusion sans pattern"] }), true);
   assert.deepEqual(context.calls, [["Fusion sans pattern", 2]]);
   assert.equal(run({ recognized: true, accepted: ["Fusion sans pattern"] }), false);
   assert.equal(run({ accepted: ["Fusion sans pattern"] }, false), false);
   assert.equal(run({ accepted: ["Fusion sans pattern"] }, true, 3), false);
   assert.equal(run({ inside: true, merged: true, single: true,
-    accepted: ["merged", "single"] }, false), false);
-  assert.deepEqual(context.calls, []);
+    accepted: ["merged", "single"] }, false), true);
+  assert.deepEqual(context.calls, [["single", 1]]);
   assert.equal(run({ inside: true, merged: true, accepted: ["merged"] }), true);
   assert.deepEqual(context.calls, [["merged", 2]]);
-  assert.equal(run({ inside: true, merged: true, single: true, accepted: ["single"] }), false);
-  assert.deepEqual(context.calls, [["merged", 2]]);
+  assert.equal(run({ inside: true, merged: true, single: true, accepted: ["single"] }), true);
+  assert.deepEqual(context.calls, [["single", 1]]);
+  assert.equal(run({ inside: true, merged: true, mergedName: "Inside bar", accepted: ["Inside bar"] }), true);
+  assert.deepEqual(context.calls, [["Inside bar", 2]], "reversal inside remains the first candidate");
+  assert.equal(run({ inside: true, merged: true, mergedName: "Inside bar",
+    accepted: ["Inside bar continuation"] }), true);
+  assert.deepEqual(context.calls, [["Inside bar", 2], ["Inside bar continuation", 2]],
+    "continuation is tested separately after the reversal candidate");
+  assert.equal(run({ inside: true, merged: true, mergedName: "Inside bar", accepted: [] }), false);
+  assert.equal(run({ three: true, accepted: ["Trois soldats blancs"] }), true);
+  assert.deepEqual(context.calls, [["Trois soldats blancs", 3]]);
+  assert.equal(run({ merged: true, three: true, accepted: ["merged", "Trois soldats blancs"] }), true);
+  assert.deepEqual(context.calls, [["merged", 2]], "two candles precede three");
+  assert.equal(run({ three: true, accepted: ["Fusion sans pattern"] }), false,
+    "recognized three-candle patterns do not fall through to unclassified fusion");
+  assert.equal(run({ three: true, accepted: ["Trois soldats blancs"] }, false), false,
+    "continuations are not exits");
 
   let patternCode = extract(source, "FindPattern")
     .replace(/bool FindPattern\([\s\S]*?\)\n\{/,
@@ -96,7 +118,7 @@ for (const path of [
     .replace(/\b(?:bool|int|string|double)\s+/g, "let ");
   assert(!pinCode.includes("PatternExtremes("));
   Object.assign(context, {
-    InpAllowZeroBody: false, InpWickBodyRatio: 2,
+    InpWickBodyRatio: 2, EffectiveBody: body => body > 0 ? body : 0.1,
     MathAbs: Math.abs, MathMin: Math.min, MathMax: Math.max,
     PassesWickGeometry: () => true,
   });
@@ -107,8 +129,59 @@ for (const path of [
     [0, 0.5, 0.4], [0, 8, 10], [0, 0.2, 0], [0, 0.5, 0.2]), true);
   assert.equal(context.IsConfirmedPinBar(1, 2, 1, "",
     [0, 5, 5], [0, 8, 10], [0, 2, 0], [0, 6, 8]), false);
+  assert.equal(context.IsConfirmedPinBar(1, 1, 1, "",
+    [0, 9], [0, 10], [0, 0], [0, 9]), true, "zero-body pin bar");
+  assert.equal(context.IsConfirmedPinBar(1, 1, 1, "",
+    [0, 5], [0, 10], [0, 0], [0, 5]), false, "zero-body doji without a dominant wick");
+  let singleCode = extract(source, "FindSinglePinBar")
+    .replace(/bool FindSinglePinBar\([\s\S]*?\)\n\{/,
+      "function FindSinglePinBar(i, rates_total, open, high, low, close)\n{ let direction, patternName;")
+    .replace(/FindPatternSwingDirection\(i, 1, rates_total, high, low,\s*patternSwingDirection\)/,
+      "((patternSwingDirection = 1), true)")
+    .replace(/\b(?:bool|int|string|double)\s+/g, "let ");
+  Object.assign(context, {
+    CandleBody: (i, o, c) => Math.abs(o[i] - c[i]),
+    CandleRange: (i, h, l) => h[i] - l[i],
+    UpperWick: (i, o, c, h) => h[i] - Math.max(o[i], c[i]),
+    LowerWick: (i, o, c, l) => Math.min(o[i], c[i]) - l[i],
+  });
+  vm.runInContext(singleCode, context);
+  assert.equal(context.FindSinglePinBar(1, 3, [0, 9], [0, 10], [0, 0], [0, 9]), true);
+  assert.equal(context.FindSinglePinBar(1, 3, [0, 5], [0, 10], [0, 0], [0, 5]), false);
+  assert.doesNotMatch(source, /\b(?:InpAllowZeroBody|InpZeroBodyFloorRangeFraction|InpZoneRequireRejection)\b/);
+  let stopCode = extract(source, "CalculateStopPrice")
+    .replace(/bool CalculateStopPrice\([\s\S]*?\)\n\{/,
+      "function CalculateStopPrice(confirmationIndex, pinBarIndex, patternLength, direction, ratesTotal, high, low)\n{ let stopPrice, spreadPrice;")
+    .replace("int spread[1];", "let spread = [0];")
+    .replace("double patternHigh, patternLow;", "let patternHigh, patternLow;")
+    .replace("PatternExtremes(pinBarIndex, first, high, low, patternHigh, patternLow);",
+      "patternHigh = Math.max(...high.slice(pinBarIndex, first + 1)); patternLow = Math.min(...low.slice(pinBarIndex, first + 1));")
+    .replace(/\b(?:int|double)\s+/g, "let ")
+    .replace("return true;", "return [stopPrice, spreadPrice];");
+  Object.assign(context, {
+    _Point: 0.1, _Symbol: "X", _Period: 5, InpStopBufferPoints: 2,
+    InpStopBufferMode: 0, STOP_BUFFER_ATR: 1, spread: 3, spreadCalls: [],
+    ResetLastError: () => {},
+    CopySpread: (symbol, period, bar, count, values) => {
+      context.spreadCalls.push(bar);
+      if (context.spread === null) return -1;
+      values[0] = context.spread;
+      return 1;
+    },
+    ReportDataIssue: () => { context.issue = true; },
+  });
+  vm.runInContext(stopCode, context);
+  const stop = direction => context.CalculateStopPrice(1, 2, 2, direction, 5, [0, 0, 10, 11], [0, 0, 8, 7]);
+  assert.deepEqual(Array.from(stop(1)), [6.8, 0]);
+  assert.deepEqual(Array.from(stop(-1)), [11.5, 0.30000000000000004]);
+  assert.deepEqual(context.spreadCalls, [1], "uses the confirmation bar spread, not a future quote");
+  context.spread = 0;
+  assert.deepEqual(Array.from(stop(-1)), [11.2, 0]);
+  context.spread = null;
+  assert.equal(stop(-1), false, "unavailable spread blocks stop calculation");
+  assert.equal(context.issue, true);
   const candidateCode = extract(source, "IsConfirmedSignalCandidate");
-  assert.match(candidateCode, /if\s*\(\s*!IsConfirmedPinBar\(/);
+  assert.match(candidateCode, /if\s*\(\s*!continuation\s*&&\s*!IsConfirmedPinBar\(/);
   assert(!candidateCode.includes("IsInsideBarName("));
   console.log(path + ": pattern selection cases passed");
 }

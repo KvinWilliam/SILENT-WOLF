@@ -111,5 +111,302 @@ for (const path of [
   assert.equal(reloadCtx.ReloadZoneHistoryIfChanged(), false);
   assert.equal(reloadCtx.ZoneHistoryLoaded, false, "file size errors must block signals");
   assert.match(extract(source, "bool", "AppendZoneHistoryRecord"), /if\(!ApplyZoneHistoryRecord\(record, ZoneHistoryCurrentZones\)\)/);
+  const historicalMatch = extract(source, "bool", "IsPatternInAnyZone")
+    .replace(/bool IsPatternInAnyZone\([\s\S]*?\)\n\{/,
+      "function IsPatternInAnyZone(pinBarIndex, patternLength, direction, time, open, high, low, close)\n{")
+    .replace("ChartZone historicalZones[];", "let historicalZones = [];")
+    .replace("double fusedHigh, fusedLow;", "let fusedHigh, fusedLow;")
+    .replace("PatternExtremes(pinBarIndex, first, high, low, fusedHigh, fusedLow);",
+      "fusedHigh = Math.max(...high.slice(pinBarIndex, first + 1)); fusedLow = Math.min(...low.slice(pinBarIndex, first + 1));")
+    .replace(/\b(?:int|double|datetime|bool)\s+/g, "let ");
+  Object.assign(ctx, {
+    MathMin: Math.min, MathMax: Math.max,
+    SignalBarEndTime: t => t + 10,
+    PriceRangesOverlap: (a, b, c, d) => a <= d && c <= b,
+    InpExtendZonesRight: true, InpZoneMatchMode: 2,
+    ZONE_DIRECTIONAL_WICK_OVERLAP: 1, ZONE_BODY_OR_WICK_OVERLAP: 2,
+    ZONE_BODY_OVERLAP: 3, ZONE_WICK_OVERLAP: 4, ZONE_BODY_AND_WICK_OVERLAP: 5,
+    ReportDataIssue: () => { ctx.failed = true; },
+    DelayedZoneConfirmationTime: 0, DelayedZoneReleaseTime: 0,
+    DelayedObservationStart: 1, StructuralReleaseOverride: -1,
+    PatternZoneCache1: [], PatternZoneCache2: [], PatternZoneCache3: [],
+    DelayedPatternZoneCache1: [], DelayedPatternZoneCache2: [], DelayedPatternZoneCache3: [],
+    patternStates: [{ cursor: 0, lastTime: 0 }, { cursor: 0, lastTime: 0 },
+      { cursor: 0, lastTime: 0 }],
+    delayedStates: [{ cursor: 0, lastTime: 0 }, { cursor: 0, lastTime: 0 },
+      { cursor: 0, lastTime: 0 }],
+    ArrayCopy: (dest, src) => { dest.splice(0, dest.length, ...src.map(z => ({ ...z }))); return src.length; },
+  });
+  const advance = extract(source, "bool", "AdvancePatternZoneCache")
+    .replace(/bool AdvancePatternZoneCache\([\s\S]*?\)\n\{/,
+      "function AdvancePatternZoneCache(snapshotTime, zones, state)\n{")
+    .replace(/\bcursor\b/g, "state.cursor").replace(/\blastTime\b/g, "state.lastTime");
+  let zonesAt = extract(source, "bool", "PatternZonesAt")
+    .replace(/bool PatternZonesAt\([\s\S]*?\)\n\{/,
+      "function PatternZonesAt(length, snapshotTime, result)\n{")
+    .replace("int cursor = 0;\n      datetime lastTime = 0;", "let delayedState = { cursor: 0, lastTime: 0 };")
+    .replace("result, cursor, lastTime", "result, delayedState")
+    .replace(/DelayedPatternZoneCursor([123]), DelayedPatternZoneTime[123]/g,
+      (_, n) => `delayedStates[${Number(n) - 1}]`)
+    .replace(/PatternZoneCursor([123]), PatternZoneTime[123]/g,
+      (_, n) => `patternStates[${Number(n) - 1}]`)
+    .replace(/\bint\s+/g, "let ");
+  vm.runInContext(advance + "\n" + zonesAt, ctx);
+  const unchanged = extract(source, "bool", "ZoneUnchangedThroughRelease")
+    .replace(/bool ZoneUnchangedThroughRelease\([\s\S]*?\)\n\{/,
+      "function ZoneUnchangedThroughRelease(zoneId, patternStart, releaseTime)\n{")
+    .replace("(last - first) / 2", "Math.floor((last - first) / 2)")
+    .replace(/\bint\s+/g, "let ");
+  vm.runInContext(unchanged, ctx);
+  vm.runInContext(historicalMatch, ctx);
+  const resetCaches = () => {
+    ctx.PatternZoneCache1.length = ctx.PatternZoneCache2.length = ctx.PatternZoneCache3.length = 0;
+    ctx.DelayedPatternZoneCache1.length = ctx.DelayedPatternZoneCache2.length = ctx.DelayedPatternZoneCache3.length = 0;
+    for (const state of ctx.patternStates) Object.assign(state, { cursor: 0, lastTime: 0 });
+    for (const state of ctx.delayedStates) Object.assign(state, { cursor: 0, lastTime: 0 });
+  };
+  const match = length => { resetCaches(); return ctx.IsPatternInAnyZone(2, length, 1, [140, 130, 120, 110],
+    [0, 0, 11, 11], [0, 0, 12, 12], [0, 0, 10, 10], [0, 0, 11, 11]);
+  };
+  ctx.ZoneHistoryEvents = [{ ...record, eventTime: 121 }];
+  assert.equal(match(1), false, "zone created during or after the pattern cannot validate it");
+  ctx.ZoneHistoryEvents = [{ ...record, eventTime: 100, low: 20, high: 22 },
+    { ...record, eventTime: 115 }];
+  assert.equal(match(1), true, "modification before the pattern is visible");
+  assert.equal(match(2), false, "later modification cannot validate the older candle of a pair");
+  ctx.ZoneHistoryEvents = [{ ...record, eventTime: 100 },
+    { ...record, kind: 2, eventTime: 115 }];
+  assert.equal(match(1), false, "deletion before the pattern removes the zone");
+  assert.equal(match(2), true, "deletion after the pattern starts does not rewrite its history");
+  ctx.resizeFails = true;
+  assert.equal(match(2), false);
+  assert.equal(ctx.failed, true, "history allocation failure blocks matching");
+  ctx.resizeFails = false;
+  const delayed = extract(source, "bool", "FindDelayedStructuralSignal")
+    .replace(/bool FindDelayedStructuralSignal\([\s\S]*?\)\n\{/,
+      "function FindDelayedStructuralSignal(releaseIndex, rates_total, time, open, high, low, close)\n{ let direction, patternIndex, patternLength, patternName;")
+    .replace(/\b(?:int|datetime|double|bool)\s+/g, "let ");
+  ctx.StructuralDirection = [0, 1, 0, 0, 0, 0];
+  ctx.StructuralExtremeIndex = [-1, 4, -1, -1, -1, -1];
+  ctx.FindConfirmedSignal = (confirmation, rates, time, open, high, low, close) =>
+    confirmation === 3 && ctx.IsPatternInAnyZone(4, 1, 1, time, open, high, low, close);
+  vm.runInContext(delayed, ctx);
+  const bars = [160, 150, 140, 130, 120, 110];
+  const o = [11, 11, 11, 11, 11, 11];
+  const h = [12, 12, 12, 12, 12, 12], l = [10, 10, 10, 10, 10, 10];
+  const delayedMarker = events => {
+    ctx.ZoneHistoryEvents = events;
+    resetCaches();
+    return ctx.FindDelayedStructuralSignal(1, bars.length, bars, o, h, l, o);
+  };
+  const stable = { ...record, eventTime: 100 };
+  const modified = { ...record, eventTime: 145, high: 13 };
+  assert.equal(delayedMarker([stable]), true, "stable zone produces the marker at release");
+  ctx.DelayedObservationStart = 120;
+  assert.equal(delayedMarker([stable]), false, "same-second or older unobserved patterns are blocked");
+  ctx.DelayedObservationStart = 1;
+  assert.equal(delayedMarker([{ ...record, eventTime: 145 }]), false,
+    "creation between confirmations cannot produce a marker");
+  assert.equal(delayedMarker([stable, { ...record, eventTime: 125 }]), false,
+    "modification after the pattern but before initial confirmation cannot produce a marker");
+  assert.equal(delayedMarker([stable, modified]), false, "modified zone cannot produce a marker");
+  assert.equal(delayedMarker([stable, { ...record, kind: 2, eventTime: 145 }]), false,
+    "deleted zone cannot produce a marker");
+  assert.equal(delayedMarker([stable, { ...record, kind: 2, eventTime: 145 },
+    { ...record, eventTime: 145 }]), false, "same-second recreation cannot restore identity");
+  assert.equal(delayedMarker([stable, { ...record, eventTime: 160 }]), false,
+    "an event in the release second is ambiguous");
+  assert.equal(delayedMarker([{ ...record, eventTime: 120 }]), false,
+    "an event in the pattern-start second is ambiguous");
+  assert.equal(delayedMarker([stable, { ...record, eventTime: 140 }]), false,
+    "an event in the initial-confirmation second is ambiguous");
+  assert.equal(delayedMarker([stable, { ...record, kind: 3, id: 0, eventTime: 145 }]), false,
+    "a reset destroys continuity");
+  assert.equal(delayedMarker([stable, { ...record, id: 2, eventTime: 145 }]), true,
+    "a different zone can change without invalidating the stable matched zone");
+  assert.equal(ctx.DelayedZoneConfirmationTime, 0);
+  assert.equal(ctx.DelayedZoneReleaseTime, 0, "delayed snapshot context is restored");
+  resetCaches();
+  ctx.ZoneHistoryEvents = [{ ...record, eventTime: 100 },
+    { ...record, eventTime: 110, low: 20, high: 22 }];
+  const replayApply = ctx.ApplyZoneHistoryRecord;
+  let applied = 0;
+  ctx.ApplyZoneHistoryRecord = (...args) => { applied++; return replayApply(...args); };
+  let snapshot = [];
+  assert.equal(ctx.PatternZonesAt(1, 105, snapshot), true);
+  assert.equal(snapshot[0].low, 10);
+  snapshot = [];
+  assert.equal(ctx.PatternZonesAt(1, 110, snapshot), true);
+  assert.equal(snapshot[0].low, 10, "same-second event remains excluded");
+  snapshot = [];
+  assert.equal(ctx.PatternZonesAt(1, 111, snapshot), true);
+  assert.equal(snapshot[0].low, 20);
+  for (let t = 112; t < 300; t++) assert.equal(ctx.PatternZonesAt(1, t, []), true);
+  assert.equal(applied, 2, "chronological snapshots apply each archived event only once");
+  snapshot = [];
+  assert.equal(ctx.PatternZonesAt(1, 105, snapshot), true);
+  assert.equal(snapshot[0].low, 10, "backward queries safely restart their cache");
+  ctx.DelayedZoneConfirmationTime = 1;
+  snapshot = [];
+  assert.equal(ctx.PatternZonesAt(1, 105, snapshot), true);
+  assert.equal(snapshot[0].low, 10, "delayed queries do not reuse a newer ordinary snapshot");
+  ctx.DelayedZoneConfirmationTime = 0;
+  resetCaches();
+  ctx.ZoneHistoryEvents.push({ ...record, id: 2, eventTime: 120 });
+  ctx.ApplyZoneHistoryRecord = (event, zones) =>
+    event.eventTime === 120 ? false : replayApply(event, zones);
+  assert.equal(ctx.PatternZonesAt(1, 150, []), false);
+  snapshot = [];
+  assert.equal(ctx.PatternZonesAt(1, 105, snapshot), true);
+  assert.equal(snapshot[0].low, 10, "failed partial replay cannot leak a later event into a backward query");
+  ctx.ApplyZoneHistoryRecord = replayApply;
+  const bruteSnapshot = (events, time) => {
+    const zones = new Map();
+    for (const event of events) {
+      if (event.eventTime >= time) break;
+      if (event.kind === 3) zones.clear();
+      else if (event.kind === 2) zones.delete(event.id);
+      else zones.set(event.id, {
+        id: event.id, start: event.start, end: event.end, low: event.low,
+        high: event.high, direction: event.direction,
+      });
+    }
+    return [...zones.values()].sort((a, b) => a.id - b.id);
+  };
+  const normalize = zones => JSON.parse(JSON.stringify(zones)).sort((a, b) => a.id - b.id);
+  const makeEvents = n => Array.from({ length: n }, (_, i) => ({
+    ...record, eventTime: 1000 + Math.floor(i / 2), id: 1 + (i % 17),
+    kind: i % 53 === 0 ? 3 : (i % 7 === 0 ? 2 : 1),
+    low: 10 + (i % 5), high: 20 + (i % 5), direction: i % 2 ? 1 : -1,
+  }));
+  const measured = [];
+  for (const n of [128, 256, 512]) {
+    resetCaches();
+    ctx.ZoneHistoryEvents = makeEvents(n);
+    ctx.DelayedZoneConfirmationTime = 1;
+    let cachedApplications = 0, bruteApplications = 0;
+    ctx.ApplyZoneHistoryRecord = (...args) => { cachedApplications++; return replayApply(...args); };
+    for (let step = 1; step <= n; step++) {
+      const time = 1000 + step;
+      for (let length = 1; length <= 3; length++) {
+        const out = [];
+        assert.equal(ctx.PatternZonesAt(length, time, out), true);
+        assert.deepEqual(normalize(out), bruteSnapshot(ctx.ZoneHistoryEvents, time),
+          `delayed replay equals brute force at length ${length}, time ${time}`);
+        bruteApplications += ctx.ZoneHistoryEvents.filter(event => event.eventTime < time).length;
+      }
+    }
+    assert.equal(cachedApplications, 3 * n, "each delayed cache processes each event once");
+    measured.push({ n, cachedApplications, bruteApplications });
+  }
+  assert.equal(measured[2].cachedApplications, 4 * measured[0].cachedApplications);
+  assert(measured[2].bruteApplications > 15 * measured[0].bruteApplications,
+    "brute-force replay grows quadratically while cached replay grows linearly");
+  console.log(`${path}: events ${measured.map(x => `${x.n}:${x.cachedApplications}/${x.bruteApplications}`).join(" ")} (cache/brute)`);
+  resetCaches();
+  ctx.ZoneHistoryEvents = makeEvents(150);
+  let seed = 0x12345678;
+  for (let i = 0; i < 600; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const time = 990 + (seed % 100);
+    const length = 1 + ((seed >>> 9) % 3);
+    ctx.DelayedZoneConfirmationTime = (seed & 0x1000) ? 1 : 0;
+    const out = [{ id: 999 }];
+    assert.equal(ctx.PatternZonesAt(length, time, out), true);
+    assert.deepEqual(normalize(out), bruteSnapshot(ctx.ZoneHistoryEvents, time),
+      "mixed forward/backward ordinary and delayed snapshots match brute force");
+  }
+  ctx.DelayedZoneConfirmationTime = 1;
+  resetCaches();
+  ctx.ZoneHistoryEvents = [{ ...record, eventTime: 100 },
+    { ...record, eventTime: 110, low: 20, high: 22 },
+    { ...record, id: 2, eventTime: 120 }];
+  ctx.ApplyZoneHistoryRecord = (event, zones) =>
+    event.eventTime === 120 ? false : replayApply(event, zones);
+  assert.equal(ctx.PatternZonesAt(2, 150, []), false);
+  snapshot = [];
+  assert.equal(ctx.PatternZonesAt(2, 105, snapshot), true);
+  assert.equal(snapshot[0].low, 10, "a failed late replay cannot leak future state on rewind");
+  ctx.ApplyZoneHistoryRecord = replayApply;
+  const realCopy = ctx.ArrayCopy;
+  ctx.ArrayCopy = () => -1;
+  assert.equal(ctx.PatternZonesAt(2, 115, []), false, "copy failure fails closed");
+  ctx.ArrayCopy = realCopy;
+  snapshot = [];
+  assert.equal(ctx.PatternZonesAt(2, 115, snapshot), true);
+  assert.equal(snapshot[0].low, 20, "copy failure leaves a retryable cache");
+  ctx.DelayedZoneConfirmationTime = 0;
+  const cacheReset = extract(source, "void", "ResetPatternZoneCaches");
+  for (const length of [1, 2, 3]) {
+    assert(cacheReset.includes(`ArrayResize(DelayedPatternZoneCache${length}, 0)`));
+    assert(cacheReset.includes(`DelayedPatternZoneCursor${length} = 0`));
+    assert(cacheReset.includes(`DelayedPatternZoneTime${length} = 0`));
+  }
+  const calculate = extract(source, "int", "OnCalculate");
+  assert.match(calculate, /ResetZoneHistoryReplay\(\);\s*ResetPatternZoneCaches\(\);/,
+    "a full replay clears ordinary and delayed caches after archive refresh");
+  assert.match(calculate, /if\(FindDelayedStructuralSignal\([\s\S]*?\)\)\s*\{\s*LatestDelayedRelease = confirmationCloseTime;/,
+    "the marker state is set only after delayed validation succeeds");
+  assert.match(extract(source, "void", "OnChartEvent"), /AppendZoneHistoryRecord\(kind, barrier\)/,
+    "observed zone events must be journaled even if the rectangle is recreated unchanged");
+  const marker = extract(source, "void", "UpdateDelayedStructuralMarker");
+  assert.match(marker, /if\(!ObjectMove[\s\S]*?Print\(/);
+  assert.match(marker, /if\(!ObjectSetString[\s\S]*?Print\(/);
+  assert.match(marker, /!ObjectCreate[\s\S]*?Print\(/);
+  const markerJs = marker.replace("void UpdateDelayedStructuralMarker()", "function UpdateDelayedStructuralMarker()")
+    .replace(/\b(?:string|bool)\s+/g, "let ");
+  const gui = {
+    LatestDelayedRelease: 160, LatestDelayedExtremeTime: 110, LatestDelayedDirection: 1, LatestDelayedPrice: 11,
+    LatestDelayedName: "pattern", LatestDelayedPattern: 120, SignalsDirty: false,
+    OBJ_ARROW: 1, OBJPROP_ARROWCODE: 2, OBJPROP_COLOR: 3, OBJPROP_SELECTABLE: 4,
+    OBJPROP_HIDDEN: 5, OBJPROP_TOOLTIP: 6, clrDodgerBlue: 7,
+    TimeToString: String, GetLastError: () => 99, logs: [], present: false, fail: "",
+    Print: (...args) => gui.logs.push(args.join("")),
+    ObjectFind: () => gui.present ? 0 : -1,
+    ObjectCreate: (chart, name, type, window, time, price) => { if (gui.fail === "create") return false; gui.present = true; gui.position = [time, price]; return true; },
+    ObjectMove: (chart, name, point, time, price) => { if (gui.fail === "move") return false; gui.position = [time, price]; return true; },
+    ObjectSetInteger: (chart, name, prop) => gui.fail !== `integer-${prop}`,
+    ObjectSetString: (chart, name, prop, text) => { gui.tooltip = text; return gui.fail !== "tooltip"; },
+    ObjectDelete: () => { if (gui.fail === "delete") return false; gui.present = false; return true; },
+  };
+  vm.createContext(gui);
+  vm.runInContext(markerJs, gui);
+  gui.UpdateDelayedStructuralMarker();
+  assert.deepEqual(gui.position, [110, 11], "marker is anchored at the structural extreme");
+  assert.match(gui.tooltip, /confirmation 160/, "actual release time remains visible");
+  assert.match(calculate, /int delayedExtreme = StructuralExtremeIndex\[i\];[\s\S]*?LatestDelayedExtremeTime = time\[delayedExtreme\];[\s\S]*?low\[delayedExtreme\] - InpArrowOffsetPoints \* _Point[\s\S]*?high\[delayedExtreme\] \+ InpArrowOffsetPoints \* _Point/);
+  const assignStart = calculate.indexOf("LatestDelayedRelease = confirmationCloseTime;");
+  const assignEnd = calculate.indexOf("LatestDelayedName = delayedName;", assignStart)
+    + "LatestDelayedName = delayedName;".length;
+  const assignCode = calculate.slice(assignStart, assignEnd).replace(/\bint\s+/g, "let ");
+  const delayedAssignment = {
+    confirmationCloseTime: 160, delayedPatternIndex: 2, i: 1,
+    StructuralExtremeIndex: [0, 3], time: [180, 140, 120, 110],
+    high: [0, 0, 12, 14], low: [0, 0, 8, 6],
+    InpArrowOffsetPoints: 2, _Point: 0.1, delayedName: "pattern", delayedDirection: 1,
+    LatestDelayedRelease: 0, LatestDelayedPattern: 0, LatestDelayedExtremeTime: 0,
+    LatestDelayedPrice: 0, LatestDelayedDirection: 0, LatestDelayedName: "",
+  };
+  vm.createContext(delayedAssignment);
+  vm.runInContext(assignCode, delayedAssignment);
+  assert.equal(delayedAssignment.LatestDelayedExtremeTime, 110);
+  assert.equal(delayedAssignment.LatestDelayedPrice, 5.8, "buy marks structural low with offset");
+  assert.equal(delayedAssignment.LatestDelayedRelease, 160);
+  delayedAssignment.delayedDirection = -1;
+  vm.runInContext(assignCode.replace("let delayedExtreme", "delayedExtreme"), delayedAssignment);
+  assert.equal(delayedAssignment.LatestDelayedPrice, 14.2, "sell marks structural high with offset");
+  assert.doesNotMatch(assignCode, /Buffer|Trade\./, "informational marker does not publish an order");
+  for (const fail of ["create", "move", "integer-2", "integer-3", "integer-4", "integer-5", "tooltip"]) {
+    Object.assign(gui, { fail, present: false, SignalsDirty: false, logs: [] });
+    gui.UpdateDelayedStructuralMarker();
+    assert.equal(gui.present, false, `${fail}: no partially updated marker remains`);
+    assert.equal(gui.SignalsDirty, true, `${fail}: update is retried`);
+    assert(gui.logs.length > 0, `${fail}: failure is reported`);
+  }
+  Object.assign(gui, { fail: "delete", present: true, LatestDelayedRelease: 0,
+    SignalsDirty: false, logs: [] });
+  gui.UpdateDelayedStructuralMarker();
+  assert.equal(gui.SignalsDirty, true);
+  assert(gui.logs.length > 0, "marker deletion failure is reported and retried");
   console.log(`${path}: zone history cases passed`);
 }
