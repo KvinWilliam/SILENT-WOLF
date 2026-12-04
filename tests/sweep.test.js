@@ -22,7 +22,7 @@ for (const path of [
   const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
   const algorithm = extract(source, "SweepFromBars")
     .replace(/string SweepFromBars\([\s\S]*?\)\s*\{/, "function SweepFromBars(bars, start, end, previousHigh, previousLow) {")
-    .replace(/\b(?:int|bool)\s+/g, "let ");
+    .replace(/\b(?:int|bool|datetime)\s+/g, "let ");
   const load = extract(source, "SweepAtSignal")
     .replace("string SweepAtSignal(const ENUM_TIMEFRAMES period, const datetime signalTime)",
       "function SweepAtSignal(period, signalTime)")
@@ -37,12 +37,52 @@ for (const path of [
     signalShift: 1, periodShift: 0, synchronized: 1, firstDate: 1000,
     current: { time: 1000 }, previous: { time: 500, high: 110, low: 90 },
     bars: [{ time: 1000, high: 105, low: 85, close: 95 }],
-    expectedCount: 1, lastRange: null,
+    expectedCount: 1, lastRange: null, endTime: 1300,
   };
+  const barEndCode = extract(source, "SignalBarEndTime", "datetime")
+    .replace("datetime SignalBarEndTime(const datetime barOpen, const int shift, const int barCount)",
+      "function SignalBarEndTime(barOpen, shift, barCount)")
+    .replace("MqlDateTime parts;", "let parts = {};")
+    .replace("MqlDateTime nextParts;", "let nextParts = {};")
+    .replace(/\(double\)/g, "")
+    .replace(/\(datetime\)/g, "")
+    .replace(/\b(?:datetime|int)\s+/g, "let ");
+  const endTime = {
+    PERIOD_MN1: 43200, PERIOD_D1: 1440, PERIOD_W1: 10080,
+    _Period: 43200, _Symbol: "TEST",
+    PeriodSeconds: period => period === 43200 ? 2592000 : period === 1440 ? 86400 : 604800,
+    TimeToStruct: (value, result) => Object.assign(result, {
+      year: new Date(value * 1000).getUTCFullYear(),
+      mon: new Date(value * 1000).getUTCMonth() + 1,
+      day: new Date(value * 1000).getUTCDate(),
+      hour: new Date(value * 1000).getUTCHours(),
+      min: new Date(value * 1000).getUTCMinutes(),
+      sec: new Date(value * 1000).getUTCSeconds(),
+    }) && true,
+    StructToTime: parts => Date.UTC(parts.year, parts.mon - 1, parts.day,
+      parts.hour, parts.min, parts.sec) / 1000,
+    iTime: () => 0, MathAbs: Math.abs,
+  };
+  vm.createContext(endTime);
+  vm.runInContext(barEndCode, endTime);
+  const monthOpen = Date.UTC(2024, 0, 1) / 1000;
+  assert.equal(endTime.SignalBarEndTime(monthOpen, 1, 1),
+    Date.UTC(2024, 1, 1) / 1000, "indicator MN1 boundary uses the calendar month");
+  assert.equal(endTime.SignalBarEndTime(monthOpen, 1, 5),
+    Date.UTC(2024, 5, 1) / 1000, "monthly EQH line spans five calendar months");
+  endTime._Period = endTime.PERIOD_D1;
+  endTime.iTime = () => monthOpen + 23 * 3600;
+  assert.equal(endTime.SignalBarEndTime(monthOpen, 1, 1), monthOpen + 23 * 3600,
+    "indicator respects an adjacent broker D1 boundary");
+  endTime.iTime = () => monthOpen + 3 * 86400;
+  assert.equal(endTime.SignalBarEndTime(monthOpen, 1, 1), monthOpen + 86400,
+    "indicator does not stretch a Friday D1 candle across the weekend");
+
   const context = {
     state, _Symbol: "TEST", _Period: 5, PERIOD_M5: 5, EMPTY_VALUE: Number.MAX_VALUE,
     iBarShift: (_, period) => period === 5 ? state.signalShift : state.periodShift,
     PeriodSeconds: () => 300, ArraySize: value => value.length,
+    SignalBarEndTime: (barOpen, shift, count) => state.endTime,
     MathIsValidNumber: Number.isFinite,
     StringFormat: (_, high, low) => `H=${high} | L=${low}`,
     CopyRates: (_, period, start, endOrCount, result) => {
@@ -69,6 +109,20 @@ for (const path of [
   assert.equal(context.SweepAtSignal(1440, 1000), "H=1 | L=1");
   state.bars[0] = { time: 1000, high: 110, low: 90, close: 100 };
   assert.equal(context.SweepAtSignal(1440, 1000), "H=0 | L=0", "touch is not a sweep");
+  state.endTime = 1420;
+  state.bars = [
+    { time: 1000, high: 105, low: 95, close: 100 },
+    { time: 1300, high: 111, low: 95, close: 109 },
+  ];
+  state.expectedCount = 2;
+  assert.equal(context.SweepAtSignal(1440, 1000), "H=0 | L=0",
+    "ignore an M5 candle that is still open at an M1-M4 signal close");
+  state.bars[0] = { time: 1000, high: 111, low: 95, close: 109 };
+  assert.equal(context.SweepAtSignal(1440, 1000), "H=1 | L=0",
+    "include completed M5 candles before an unaligned signal close");
+  state.endTime = 1300;
+  state.bars = [{ time: 1000, high: 105, low: 85, close: 95 }];
+  state.expectedCount = 1;
   state.bars[0] = { time: 1000, high: 111, low: 95, close: 110 };
   assert.equal(context.SweepAtSignal(1440, 1000), "H=0 | L=0", "strict reclaim required");
   state.bars[0] = { time: 1000, high: 111, low: 95, close: Number.MAX_VALUE };

@@ -479,58 +479,131 @@ bool ParseSignalComment(const string comment, datetime &signalTime,
    return true;
 }
 
-bool SignalAlreadySubmitted(const datetime signalTime, const ENUM_TIMEFRAMES timeframe)
+enum ENUM_SW_SUBMISSION_CHECK
 {
+   SW_SUBMISSION_UNKNOWN,
+   SW_SUBMISSION_ABSENT,
+   SW_SUBMISSION_PRESENT
+};
+
+ENUM_SW_SUBMISSION_CHECK SignalAlreadySubmitted(const datetime signalTime, const ENUM_TIMEFRAMES timeframe)
+{
+   datetime now = TimeCurrent();
+   if(signalTime <= 0 || now <= 0 || now < signalTime)
+   {
+      Print("SWRobots : heure invalide pour la vérification anti-doublon ; signal reporté.");
+      return SW_SUBMISSION_UNKNOWN;
+   }
+   ResetLastError();
+   if(!HistorySelect(signalTime, now))
+   {
+      Print("SWRobots : historique inaccessible pour la vérification anti-doublon ; signal reporté. Erreur: ", GetLastError());
+      return SW_SUBMISSION_UNKNOWN;
+   }
    string comment = SignalComment(signalTime, timeframe);
    string path = SignalJournalPath(signalTime, timeframe);
-   if(FileIsExist(path))
+   ResetLastError();
+   bool journalExists = FileIsExist(path);
+   int existenceError = GetLastError();
+   if(!journalExists && existenceError != 0 && existenceError != SW_ERROR_FILE_NOT_FOUND)
+   {
+      Print("SWRobots : existence du journal anti-doublon inconnue ; signal reporté. Erreur: ", existenceError);
+      return SW_SUBMISSION_UNKNOWN;
+   }
+   if(journalExists)
    {
       SwJournalRecord record;
-      if(ReadSignalJournal(path, record) && record.positionId > 0)
-         return true;
+      if(!ReadSignalJournal(path, record))
+      {
+         Print("SWRobots : journal anti-doublon illisible ; signal reporté.");
+         return SW_SUBMISSION_UNKNOWN;
+      }
+      if(record.signalTime != (long)signalTime || record.timeframe != (int)timeframe)
+      {
+         Print("SWRobots : identité du journal anti-doublon incohérente ; signal reporté.");
+         return SW_SUBMISSION_UNKNOWN;
+      }
+      if(record.positionId > 0)
+         return SW_SUBMISSION_PRESENT;
    }
    for(int i = OrdersTotal() - 1; i >= 0; --i)
    {
       ulong ticket = OrderGetTicket(i);
       long magic;
       string symbol, orderComment;
-      if(ticket > 0 && OrderGetInteger(ORDER_MAGIC, magic)
-         && OrderGetString(ORDER_SYMBOL, symbol)
-         && OrderGetString(ORDER_COMMENT, orderComment)
-         && (ulong)magic == InpMagicNumber && symbol == _Symbol
-         && orderComment == comment)
-         return true;
+      if(ticket == 0 || !OrderGetInteger(ORDER_MAGIC, magic)
+         || !OrderGetString(ORDER_SYMBOL, symbol))
+      {
+         Print("SWRobots : ordre actif illisible pour la vérification anti-doublon ; signal reporté. Erreur: ", GetLastError());
+         return SW_SUBMISSION_UNKNOWN;
+      }
+      if((ulong)magic != InpMagicNumber || symbol != _Symbol)
+         continue;
+      if(!OrderGetString(ORDER_COMMENT, orderComment))
+      {
+         Print("SWRobots : commentaire d'ordre actif illisible pour la vérification anti-doublon ; signal reporté. Erreur: ", GetLastError());
+         return SW_SUBMISSION_UNKNOWN;
+      }
+      if(orderComment == comment)
+         return SW_SUBMISSION_PRESENT;
    }
-   datetime now = TimeCurrent();
-   if(now < signalTime || !HistorySelect(signalTime, now))
-      return false;
    for(int i = HistoryOrdersTotal() - 1; i >= 0; --i)
    {
       ulong order = HistoryOrderGetTicket(i);
       long magic, state;
       string symbol, orderComment;
-      if(order > 0 && HistoryOrderGetInteger(order, ORDER_MAGIC, magic)
-         && HistoryOrderGetInteger(order, ORDER_STATE, state)
-         && HistoryOrderGetString(order, ORDER_SYMBOL, symbol)
-         && HistoryOrderGetString(order, ORDER_COMMENT, orderComment)
-         && (ulong)magic == InpMagicNumber && symbol == _Symbol
-         && orderComment == comment && state != ORDER_STATE_REJECTED)
-         return true;
+      if(order == 0 || !HistoryOrderGetInteger(order, ORDER_MAGIC, magic)
+         || !HistoryOrderGetString(order, ORDER_SYMBOL, symbol))
+      {
+         Print("SWRobots : ordre historique illisible pour la vérification anti-doublon ; signal reporté. Erreur: ", GetLastError());
+         return SW_SUBMISSION_UNKNOWN;
+      }
+      if((ulong)magic != InpMagicNumber || symbol != _Symbol)
+         continue;
+      if(!HistoryOrderGetString(order, ORDER_COMMENT, orderComment))
+      {
+         Print("SWRobots : commentaire d'ordre historique illisible pour la vérification anti-doublon ; signal reporté. Erreur: ", GetLastError());
+         return SW_SUBMISSION_UNKNOWN;
+      }
+      if(orderComment != comment)
+         continue;
+      if(!HistoryOrderGetInteger(order, ORDER_STATE, state))
+      {
+         Print("SWRobots : état d'ordre historique illisible pour la vérification anti-doublon ; signal reporté. Erreur: ", GetLastError());
+         return SW_SUBMISSION_UNKNOWN;
+      }
+      if(state != ORDER_STATE_REJECTED)
+         return SW_SUBMISSION_PRESENT;
    }
    for(int i = HistoryDealsTotal() - 1; i >= 0; --i)
    {
       ulong deal = HistoryDealGetTicket(i);
       long magic, entry;
       string symbol, dealComment;
-      if(deal > 0 && HistoryDealGetInteger(deal, DEAL_MAGIC, magic)
-         && HistoryDealGetInteger(deal, DEAL_ENTRY, entry)
-         && HistoryDealGetString(deal, DEAL_SYMBOL, symbol)
-         && HistoryDealGetString(deal, DEAL_COMMENT, dealComment)
-         && (ulong)magic == InpMagicNumber && symbol == _Symbol
-         && dealComment == comment && entry == DEAL_ENTRY_IN)
-         return true;
+      if(deal == 0 || !HistoryDealGetInteger(deal, DEAL_MAGIC, magic)
+         || !HistoryDealGetString(deal, DEAL_SYMBOL, symbol))
+      {
+         Print("SWRobots : deal historique illisible pour la vérification anti-doublon ; signal reporté. Erreur: ", GetLastError());
+         return SW_SUBMISSION_UNKNOWN;
+      }
+      if((ulong)magic != InpMagicNumber || symbol != _Symbol)
+         continue;
+      if(!HistoryDealGetString(deal, DEAL_COMMENT, dealComment))
+      {
+         Print("SWRobots : commentaire de deal historique illisible pour la vérification anti-doublon ; signal reporté. Erreur: ", GetLastError());
+         return SW_SUBMISSION_UNKNOWN;
+      }
+      if(dealComment != comment)
+         continue;
+      if(!HistoryDealGetInteger(deal, DEAL_ENTRY, entry))
+      {
+         Print("SWRobots : type de deal historique illisible pour la vérification anti-doublon ; signal reporté. Erreur: ", GetLastError());
+         return SW_SUBMISSION_UNKNOWN;
+      }
+      if(entry == DEAL_ENTRY_IN)
+         return SW_SUBMISSION_PRESENT;
    }
-   return false;
+   return SW_SUBMISSION_ABSENT;
 }
 
 bool ParseTimeframeName(string name, ENUM_TIMEFRAMES &timeframe)
@@ -565,9 +638,62 @@ bool ParseTimeframeName(string name, ENUM_TIMEFRAMES &timeframe)
 
 bool SupportsSignalTimeframe(const ENUM_TIMEFRAMES timeframe)
 {
-   return timeframe == PERIOD_M5 || timeframe == PERIOD_M15
-          || timeframe == PERIOD_M30 || timeframe == PERIOD_H1
-          || timeframe == PERIOD_H4;
+   return timeframe == PERIOD_M1 || timeframe == PERIOD_M2 || timeframe == PERIOD_M3
+          || timeframe == PERIOD_M4 || timeframe == PERIOD_M5 || timeframe == PERIOD_M6
+          || timeframe == PERIOD_M10 || timeframe == PERIOD_M12 || timeframe == PERIOD_M15
+          || timeframe == PERIOD_M20 || timeframe == PERIOD_M30 || timeframe == PERIOD_H1
+          || timeframe == PERIOD_H2 || timeframe == PERIOD_H3 || timeframe == PERIOD_H4
+          || timeframe == PERIOD_H6 || timeframe == PERIOD_H8 || timeframe == PERIOD_H12
+          || timeframe == PERIOD_D1 || timeframe == PERIOD_W1 || timeframe == PERIOD_MN1;
+}
+
+datetime TimeframeBarEndTime(const ENUM_TIMEFRAMES timeframe, const datetime barOpen)
+{
+   int seconds = PeriodSeconds(timeframe);
+   if(barOpen <= 0 || seconds <= 0)
+      return 0;
+
+   if(timeframe == PERIOD_MN1)
+   {
+      MqlDateTime parts;
+      if(!TimeToStruct(barOpen, parts))
+         return 0;
+      if(parts.mon == 12)
+      {
+         parts.mon = 1;
+         ++parts.year;
+      }
+      else
+         ++parts.mon;
+      parts.day = 1;
+      parts.hour = 0;
+      parts.min = 0;
+      parts.sec = 0;
+      datetime calendarEnd = StructToTime(parts);
+      int shift = iBarShift(_Symbol, timeframe, barOpen, true);
+      if(shift > 0)
+      {
+         datetime nextOpen = iTime(_Symbol, timeframe, shift - 1);
+         MqlDateTime nextParts;
+         if(nextOpen > barOpen && TimeToStruct(nextOpen, nextParts)
+            && nextParts.year == parts.year && nextParts.mon == parts.mon)
+            return nextOpen;
+      }
+      return calendarEnd;
+   }
+
+   datetime end = barOpen + seconds;
+   if(timeframe == PERIOD_D1 || timeframe == PERIOD_W1)
+   {
+      int shift = iBarShift(_Symbol, timeframe, barOpen, true);
+      if(shift > 0)
+      {
+         datetime nextOpen = iTime(_Symbol, timeframe, shift - 1);
+         if(nextOpen > barOpen && MathAbs((double)(nextOpen - end)) <= 3600.0)
+            return nextOpen;
+      }
+   }
+   return end;
 }
 
 bool InitializeTimeframes()
@@ -592,7 +718,7 @@ bool InitializeTimeframes()
       if(!SupportsSignalTimeframe(timeframe))
       {
          Print("SWRobots : timeframe non pris en charge par l’indicateur : ", names[i],
-               ". Choisissez M5, M15, M30, H1 ou H4.");
+               ". Choisissez un timeframe standard MT5 (M1 à MN1).");
          return false;
       }
       bool duplicate = false;
@@ -678,16 +804,16 @@ bool RefreshIndicatorConfiguration()
    int parameterCount = IndicatorParameters(visualHandle, kind, parameters);
    IndicatorRelease(visualHandle);
    ENUM_DATATYPE types[] = {
-      TYPE_BOOL, TYPE_LONG, TYPE_DOUBLE, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT,
-      TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_STRING, TYPE_STRING, TYPE_BOOL,
-      TYPE_INT, TYPE_INT, TYPE_DOUBLE, TYPE_INT, TYPE_DOUBLE, TYPE_DOUBLE, TYPE_DOUBLE,
-      TYPE_DOUBLE, TYPE_DOUBLE, TYPE_BOOL, TYPE_BOOL, TYPE_STRING, TYPE_BOOL, TYPE_BOOL,
-      TYPE_BOOL, TYPE_DOUBLE, TYPE_BOOL, TYPE_BOOL, TYPE_BOOL, TYPE_BOOL, TYPE_DOUBLE,
-      TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_BOOL, TYPE_DOUBLE, TYPE_BOOL,
-      TYPE_DOUBLE, TYPE_BOOL, TYPE_BOOL, TYPE_STRING
+      TYPE_BOOL, TYPE_LONG, TYPE_DOUBLE, TYPE_INT, TYPE_STRING, TYPE_STRING,
+      TYPE_BOOL, TYPE_INT, TYPE_INT, TYPE_DOUBLE, TYPE_INT, TYPE_DOUBLE, TYPE_DOUBLE,
+      TYPE_DOUBLE, TYPE_DOUBLE, TYPE_DOUBLE, TYPE_BOOL, TYPE_STRING, TYPE_BOOL,
+      TYPE_BOOL, TYPE_BOOL, TYPE_DOUBLE, TYPE_BOOL, TYPE_BOOL, TYPE_BOOL,
+      TYPE_DOUBLE, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_BOOL,
+      TYPE_BOOL, TYPE_DOUBLE, TYPE_BOOL, TYPE_BOOL, TYPE_STRING
    };
-   bool compatible = kind == IND_CUSTOM && parameterCount >= 48
-                     && ArraySize(parameters) >= 48 && parameters[0].type == TYPE_STRING;
+   int expectedCount = ArraySize(types) + 1;
+   bool compatible = kind == IND_CUSTOM && parameterCount >= expectedCount
+                     && ArraySize(parameters) >= expectedCount && parameters[0].type == TYPE_STRING;
    for(int i = 0; compatible && i < ArraySize(types); ++i)
       compatible = parameters[i + 1].type == types[i];
    if(!compatible || parameters[1].integer_value != 0)
@@ -707,7 +833,7 @@ bool RefreshIndicatorConfiguration()
    parameters[0].string_value = path;
    parameters[1].integer_value = 1;
    parameters[2].integer_value = ChartID();
-   if(ArrayResize(parameters, 48) != 48)
+   if(ArrayResize(parameters, expectedCount) != expectedCount)
    {
       ReleaseIndicatorHandles();
       ArrayResize(IndicatorConfig, 0);
@@ -883,12 +1009,6 @@ bool MarkSignalProcessed(const int stateIndex, const datetime closedBar)
    return saved;
 }
 
-bool MarkCurrentBarProcessed(const int stateIndex)
-{
-   return MarkSignalProcessed(stateIndex,
-                              iTime(_Symbol, TimeframeStates[stateIndex].timeframe, 1));
-}
-
 bool ConnectedAndReady()
 {
    if(!TerminalInfoInteger(TERMINAL_CONNECTED))
@@ -928,23 +1048,29 @@ bool IsMarketSessionOpen()
    if(!TimeToStruct(TimeCurrent(), current))
       return false;
    int nowSeconds = current.hour * 3600 + current.min * 60 + current.sec;
-   for(uint session = 0; session < 32; ++session)
+   for(int dayOffset = 0; dayOffset <= 1; ++dayOffset)
    {
-      datetime from, to;
-      if(!SymbolInfoSessionTrade(_Symbol, (ENUM_DAY_OF_WEEK)current.day_of_week,
-                                 session, from, to))
-         break;
-      MqlDateTime startParts, endParts;
-      if(!TimeToStruct(from, startParts) || !TimeToStruct(to, endParts))
-         continue;
-      int startSeconds = startParts.hour * 3600 + startParts.min * 60 + startParts.sec;
-      int endSeconds = endParts.hour * 3600 + endParts.min * 60 + endParts.sec;
-      if(startSeconds == endSeconds)
-         return true;
-      if(startSeconds < endSeconds && nowSeconds >= startSeconds && nowSeconds < endSeconds)
-         return true;
-      if(startSeconds > endSeconds && (nowSeconds >= startSeconds || nowSeconds < endSeconds))
-         return true;
+      ENUM_DAY_OF_WEEK day = (ENUM_DAY_OF_WEEK)((current.day_of_week + 7 - dayOffset) % 7);
+      for(uint session = 0; session < 32; ++session)
+      {
+         datetime from, to;
+         if(!SymbolInfoSessionTrade(_Symbol, day, session, from, to))
+            break;
+         MqlDateTime startParts, endParts;
+         if(!TimeToStruct(from, startParts) || !TimeToStruct(to, endParts))
+            continue;
+         int startSeconds = startParts.hour * 3600 + startParts.min * 60 + startParts.sec;
+         int endSeconds = endParts.hour * 3600 + endParts.min * 60 + endParts.sec;
+         if(dayOffset == 0)
+         {
+            if(startSeconds == endSeconds
+               || (startSeconds < endSeconds && nowSeconds >= startSeconds && nowSeconds < endSeconds)
+               || (startSeconds > endSeconds && nowSeconds >= startSeconds))
+               return true;
+         }
+         else if(startSeconds > endSeconds && nowSeconds < endSeconds)
+            return true;
+      }
    }
    return false;
 }
@@ -1816,6 +1942,17 @@ void CaptureMissedSignalHistory(const bool force = false)
       int cutoffShift = iBarShift(_Symbol, timeframe, cutoff, true);
       if(cutoffShift < 0)
          cutoffShift = iBarShift(_Symbol, timeframe, cutoff, false);
+      if(cutoffShift < 0)
+      {
+         static ulong nextHistoryWarningMs = 0;
+         if(nowMs >= nextHistoryWarningMs)
+         {
+            Print("SWRobots : historique des signaux manqués indisponible sur ",
+                  EnumToString(timeframe), " ; nouvelle tentative.");
+            nextHistoryWarningMs = nowMs + 60000;
+         }
+         continue;
+      }
       if(cutoffShift <= 2)
       {
          TimeframeStates[stateIndex].missedScanEnabled = false;
@@ -1861,7 +1998,13 @@ void CaptureMissedSignalHistory(const bool force = false)
          if(!MathIsValidNumber(entryPrice) || entryPrice <= 0.0
             || entryPrice == EMPTY_VALUE)
             continue;
-         if(SignalAlreadySubmitted(signalTime, timeframe))
+         ENUM_SW_SUBMISSION_CHECK submission = SignalAlreadySubmitted(signalTime, timeframe);
+         if(submission == SW_SUBMISSION_UNKNOWN)
+         {
+            retryRead = true;
+            break;
+         }
+         if(submission == SW_SUBMISSION_PRESENT)
             continue;
          if(!SaveMissedSignalState(signalTime, timeframe, direction, entryPrice))
          {
@@ -1980,7 +2123,13 @@ bool PlaceSignalOrderLocked(const datetime signalTime, const ENUM_TIMEFRAMES tim
                       bool &retryable)
 {
    retryable = false;
-   if(SignalAlreadySubmitted(signalTime, timeframe))
+   ENUM_SW_SUBMISSION_CHECK submission = SignalAlreadySubmitted(signalTime, timeframe);
+   if(submission == SW_SUBMISSION_UNKNOWN)
+   {
+      retryable = true;
+      return false;
+   }
+   if(submission == SW_SUBMISSION_PRESENT)
    {
       Print("SWRobots : signal déjà présent chez le broker ; aucune seconde entrée.");
       return true;
@@ -2123,9 +2272,39 @@ void ProcessPendingSignal(const int stateIndex)
    datetime pendingBarTime = TimeframeStates[stateIndex].pendingSignalBarTime;
    if(pendingBarTime <= 0)
       return;
-   int periodSeconds = PeriodSeconds(timeframe);
-   datetime signalClose = periodSeconds > 0 ? pendingBarTime + periodSeconds : pendingBarTime;
-   if(ServerDayStart(signalClose) < ServerDayStart(TimeTradeServer()))
+   if(GetTickCount64() < TimeframeStates[stateIndex].nextSignalReadAttemptMs)
+      return;
+   ENUM_SW_SUBMISSION_CHECK submission = SignalAlreadySubmitted(pendingBarTime, timeframe);
+   if(submission == SW_SUBMISSION_UNKNOWN)
+   {
+      SchedulePendingSignalRetry(stateIndex, "vérification anti-doublon indisponible");
+      return;
+   }
+   datetime serverNow = TimeTradeServer();
+   if(serverNow <= 0 || serverNow < pendingBarTime)
+   {
+      Print("SWRobots : heure serveur invalide ; signal reporté.");
+      SchedulePendingSignalRetry(stateIndex, "heure serveur indisponible");
+      return;
+   }
+   if(submission == SW_SUBMISSION_PRESENT)
+   {
+      Print("SWRobots : signal déjà présent chez le broker ; aucune seconde entrée.");
+      MarkSignalProcessed(stateIndex, pendingBarTime);
+      return;
+   }
+   datetime signalClose = TimeframeBarEndTime(timeframe, pendingBarTime);
+   if(signalClose <= pendingBarTime)
+      signalClose = pendingBarTime;
+   datetime signalDay = ServerDayStart(signalClose);
+   datetime serverDay = ServerDayStart(serverNow);
+   if(signalDay <= 0 || serverDay <= 0)
+   {
+      Print("SWRobots : jour serveur invalide ; signal reporté.");
+      SchedulePendingSignalRetry(stateIndex, "jour serveur indisponible");
+      return;
+   }
+   if(signalDay < serverDay)
    {
       SkipSignal(pendingBarTime, timeframe, "signal en attente expiré depuis la fin du jour broker");
       MarkSignalProcessed(stateIndex, pendingBarTime);
@@ -2153,8 +2332,6 @@ void ProcessPendingSignal(const int stateIndex)
          return;
       }
    }
-   if(GetTickCount64() < TimeframeStates[stateIndex].nextSignalReadAttemptMs)
-      return;
    if(!TimeframeStates[stateIndex].pendingSignalPrepared
       && !EnsureIndicatorHandle(stateIndex))
    {
@@ -2620,11 +2797,25 @@ int OnInit()
       string lastKey = InstanceKey(timeframe) + ".LAST";
       bool hasSavedState = GlobalVariableCheck(lastKey);
       if(hasSavedState)
+      {
          TimeframeStates[i].lastProcessedSignalTime =
             (datetime)GlobalVariableGet(lastKey);
+         if(TimeframeStates[i].lastProcessedSignalTime <= 0)
+         {
+            Print("SWRobots : dernière bougie enregistrée invalide sur ",
+                  EnumToString(timeframe), " ; initialisation refusée.");
+            return INIT_FAILED;
+         }
+      }
       else
       {
          TimeframeStates[i].lastProcessedSignalTime = iTime(_Symbol, timeframe, 1);
+         if(TimeframeStates[i].lastProcessedSignalTime <= 0)
+         {
+            Print("SWRobots : dernière bougie indisponible sur ", EnumToString(timeframe),
+                  " ; initialisation refusée pour éviter une entrée sur un ancien signal.");
+            return INIT_FAILED;
+         }
          if(!SaveLastProcessedSignalTime(i))
             return INIT_FAILED;
       }

@@ -48,6 +48,7 @@ for (const path of [
     ChartZones: [], ArraySize: values => values.length,
     ZoneHistoryFirstUpsertTime: 0,
     _Period: 5, PeriodSeconds: () => 10,
+    SignalBarEndTime: (barOpen, shift, bars) => barOpen + 10 * bars,
   };
   vm.createContext(bound);
   vm.runInContext(boundCode, bound);
@@ -59,6 +60,49 @@ for (const path of [
   assert.equal(bound.OldestZoneSignalIndex(4, times), 3);
   bound.ZoneHistoryFirstUpsertTime = 120;
   assert.equal(bound.OldestZoneSignalIndex(4, times), 0);
+
+  const handlesCode = extract(source, "SwInitHandles")
+    .replace("bool SwInitHandles()", "function SwInitHandles()")
+    .replace(/\bint\s+/g, "let ");
+  const handles = {
+    INVALID_HANDLE: -1, SwRsi7: [-1], SwRsi14: [-1], SwEma: [-1, -1, -1],
+    SwNextHandleRetry: 0, _Symbol: "EURUSD", _Period: 5, PRICE_CLOSE: 0, MODE_EMA: 0,
+    fail: true, calls: [],
+    iRSI: (_s, _tf, period) => {
+      handles.calls.push(`RSI${period}`);
+      return period === 7 && handles.fail ? -1 : period;
+    },
+    iMA: (_s, _tf, period) => { handles.calls.push(`EMA${period}`); return period; },
+    TimeLocal: () => 100, Print: () => {}, SwTimeframeName: () => "M5",
+    GetLastError: () => 0,
+  };
+  vm.createContext(handles);
+  vm.runInContext(handlesCode, handles);
+  handles.SwInitHandles();
+  assert.equal(handles.SwNextHandleRetry, 160);
+  assert.equal(handles.SwRsi7[0], -1);
+  handles.calls.length = 0;
+  handles.fail = false;
+  handles.SwInitHandles();
+  assert.deepEqual(handles.calls, ["RSI7"], "retry must not recreate healthy handles");
+  assert.equal(handles.SwRsi7[0], 7);
+  assert.match(extract(source, "SwRefreshInfo", "void"), /TimeLocal\(\) >= SwNextHandleRetry/);
+
+  const retryCode = extract(source, "IndicatorRetryDue")
+    .replace("bool IndicatorRetryDue()", "function IndicatorRetryDue()");
+  const retry = { IndicatorDataPending: true, NextDataRetryMs: 5000,
+    now: 4999, GetTickCount64: () => retry.now };
+  vm.createContext(retry);
+  vm.runInContext(retryCode, retry);
+  assert.equal(retry.IndicatorRetryDue(), false);
+  retry.now = 5000;
+  assert.equal(retry.IndicatorRetryDue(), true);
+  retry.now = 100000;
+  assert.equal(retry.IndicatorRetryDue(), true, "failed retries must not expire");
+  retry.IndicatorDataPending = false;
+  assert.equal(retry.IndicatorRetryDue(), false);
+  assert.match(calculate, /if\(IndicatorRetryDue\(\)\)\s+SignalsDirty = true;/);
+  assert.match(calculate, /NextDataRetryMs = GetTickCount64\(\) \+ 5000;/);
 
   let buttonCode = extract(source, "CreateToolButton")
     .replace("bool CreateToolButton(const int index)", "function CreateToolButton(index)")
@@ -89,14 +133,116 @@ for (const path of [
   button.type = 99;
   assert.equal(button.CreateToolButton(0), false);
   if (path.includes("Forex")) {
-    const sessions = extract(source, "DrawTradingSession", "void");
+    const sessions = extract(source, "DrawTradingSession");
     assert.match(sessions, /CopyHigh\(_Symbol, PERIOD_M5, t1, t2c, hi\)/);
-    assert.match(sessions, /CopyLow\(_Symbol, PERIOD_M5, t1, t2c, lo\)/);
+    assert.match(sessions, /CopyLow\(_Symbol, PERIOD_M5, t1, t2c, lo\) != n/);
+    const timerCode = extract(source, "OnTimer", "void")
+      .replace("void OnTimer()", "function OnTimer()")
+      .replace(/\b(?:bool|datetime)\s+/g, "let ");
+    const timer = {
+      LastSessionDrawBar: 0, NextSessionRetry: 0, SignalsDirty: false, m5: 100, now: 100,
+      success: true, draws: [], TimeLocal: () => timer.now,
+      RefreshZonesIfChanged: () => true,
+      iTime: () => timer.m5, _Symbol: "EURUSD", PERIOD_M5: 5,
+      DrawTradingSessions: currentOnly => { timer.draws.push(Boolean(currentOnly)); return timer.success; },
+      SwRefreshInfo: () => {}, UpdateSweepLines: () => {}, InpShowTable: false,
+    };
+    vm.createContext(timer);
+    vm.runInContext(timerCode, timer);
+    timer.OnTimer();
+    timer.OnTimer();
+    timer.m5 = 105;
+    timer.OnTimer();
+    assert.deepEqual(timer.draws, [false, true, false]);
+    timer.m5 = 110;
+    timer.success = false;
+    timer.OnTimer();
+    assert.equal(timer.NextSessionRetry, 130);
+    timer.success = true;
+    const callsBeforeRetry = timer.draws.length;
+    timer.OnTimer();
+    assert.equal(timer.draws.length, callsBeforeRetry, "failures must not retry or log every timer tick");
+    timer.now = 130;
+    timer.OnTimer();
+    assert.equal(timer.draws.at(-1), false, "full history must be retried after failure");
+    assert.equal(timer.LastSessionDrawBar, 110);
+
+    let pruneCode = extract(source, "PruneTradingSessions")
+      .replace("bool PruneTradingSessions()", "function PruneTradingSessions()")
+      .replace(/\((?:datetime)\)/g, "")
+      .replace(/\b(?:datetime|bool|long|int|string)\s+/g, "let ")
+      .replace(/ObjectGetInteger\(0, name, OBJPROP_TIME, 0, startTime\)/g,
+        "(startTime = objectTime(name), startTime !== null)");
+    const objects = new Map([
+      ["TS_Asie_old", 86400], ["TS_Asie_old_lbl", 86400],
+      ["TS_Asie_current", 3 * 86400], ["unrelated", 0],
+    ]);
+    const prune = {
+      TimeCurrent: () => 4 * 86400, DaysToShow: 2, BrokerGMTOffset: 0,
+      SessionObjectPrefix: "TS_", AsiaStart: 0, FrankfurtStart: 7, LondonStart: 8,
+      NewYorkStart: 13, ShowAsia: true, ShowFrankfurt: true, ShowLondon: true,
+      ShowNewYork: true, StringFind: (s, part) => s.indexOf(part),
+      ObjectsTotal: () => objects.size, ObjectName: (_c, i) => [...objects.keys()][i],
+      objectTime: name => objects.get(name) ?? null,
+      ObjectDelete: (_c, name) => objects.delete(name), Print: () => {}, GetLastError: () => 0,
+    };
+    vm.createContext(prune);
+    vm.runInContext(pruneCode, prune);
+    assert.equal(prune.PruneTradingSessions(), true);
+    assert.deepEqual([...objects.keys()], ["TS_Asie_current", "unrelated"]);
+    prune.ShowAsia = false;
+    assert.equal(prune.PruneTradingSessions(), true);
+    assert.deepEqual([...objects.keys()], ["unrelated"]);
+    objects.set("TS_Asie_unreadable", null);
+    assert.equal(prune.PruneTradingSessions(), false);
+    assert.equal(objects.has("TS_Asie_unreadable"), true);
+    objects.set("TS_Asie_unreadable", 86400);
+    prune.ObjectDelete = () => false;
+    assert.equal(prune.PruneTradingSessions(), false);
+    assert.equal(objects.has("TS_Asie_unreadable"), true);
   }
   console.log(path + ": runtime cases passed");
 }
 
 const robot = fs.readFileSync("MQL5/Experts/SWRobots.mq5", "utf8").replace(/\r\n/g, "\n");
+const sessionCode = extract(robot, "IsMarketSessionOpen")
+  .replace("bool IsMarketSessionOpen()", "function IsMarketSessionOpen()")
+  .replace("MqlDateTime current;", "let current = {};")
+  .replace("datetime from, to;", "let from, to;")
+  .replace("MqlDateTime startParts, endParts;", "let startParts = {}, endParts = {};")
+  .replace(/\(ENUM_DAY_OF_WEEK\)/g, "")
+  .replace(/\b(?:int|uint|ENUM_DAY_OF_WEEK)\s+/g, "let ")
+  .replace(/SymbolInfoSessionTrade\(_Symbol, day, session, from, to\)/g,
+    "readSession(day, session, (a, b) => { from = a; to = b; })");
+const sessionContext = {
+  _Symbol: "EURUSD", day: 2, seconds: 3600, sessions: {},
+  IsDirectionAllowed: () => true, TimeCurrent: () => -1,
+  TimeToStruct: (value, output) => {
+    const seconds = value === -1 ? sessionContext.seconds : value;
+    output.day_of_week = sessionContext.day;
+    output.hour = Math.floor(seconds / 3600);
+    output.min = Math.floor(seconds / 60) % 60;
+    output.sec = seconds % 60;
+    return true;
+  },
+  readSession: (day, index, assign) => {
+    const row = (sessionContext.sessions[day] || [])[index];
+    if (!row) return false;
+    assign(...row); return true;
+  },
+};
+vm.createContext(sessionContext);
+vm.runInContext(sessionCode, sessionContext);
+sessionContext.sessions = { 1: [[22 * 3600, 2 * 3600]] };
+assert.equal(sessionContext.IsMarketSessionOpen(), true, "previous day's overnight session");
+sessionContext.sessions = { 2: [[22 * 3600, 2 * 3600]] };
+assert.equal(sessionContext.IsMarketSessionOpen(), false, "today's overnight session has not started");
+sessionContext.seconds = 23 * 3600;
+assert.equal(sessionContext.IsMarketSessionOpen(), true);
+sessionContext.seconds = 2 * 3600;
+sessionContext.sessions = { 1: [[22 * 3600, 2 * 3600]] };
+assert.equal(sessionContext.IsMarketSessionOpen(), false, "session end is exclusive");
+
 const sourceContext = {
   MQL_TESTER: 1, SW_SOURCE_AUTO: 0, SW_SOURCE_FOREX: 1, SW_SOURCE_INDICES: 2,
   tester: true, InpIndicatorSource: 0, messages: [],
@@ -152,16 +298,62 @@ const timeframeCode = extract(robot, "SupportsSignalTimeframe")
   .replace("bool SupportsSignalTimeframe(const ENUM_TIMEFRAMES timeframe)",
     "function SupportsSignalTimeframe(timeframe)");
 const timeframe = {
-  PERIOD_M5: 5, PERIOD_M15: 15, PERIOD_M30: 30, PERIOD_H1: 60, PERIOD_H4: 240,
-  PERIOD_M1: 1, PERIOD_D1: 1440, PERIOD_W1: 10080, PERIOD_MN1: 43200,
+  PERIOD_M1: 1, PERIOD_M2: 2, PERIOD_M3: 3, PERIOD_M4: 4, PERIOD_M5: 5,
+  PERIOD_M6: 6, PERIOD_M10: 10, PERIOD_M12: 12, PERIOD_M15: 15,
+  PERIOD_M20: 20, PERIOD_M30: 30, PERIOD_H1: 101, PERIOD_H2: 102,
+  PERIOD_H3: 103, PERIOD_H4: 104, PERIOD_H6: 106, PERIOD_H8: 108,
+  PERIOD_H12: 112, PERIOD_D1: 201, PERIOD_W1: 202, PERIOD_MN1: 203,
 };
 vm.createContext(timeframe);
 vm.runInContext(timeframeCode, timeframe);
 assert.match(extract(robot, "InitializeTimeframes"), /SupportsSignalTimeframe\(timeframe\)/);
-for (const supported of [5, 15, 30, 60, 240])
+assert.match(robot, /#define SW_MAX_TIMEFRAMES 21/);
+for (const name of ["M1", "M2", "M3", "M4", "M5", "M6", "M10", "M12", "M15",
+  "M20", "M30", "H1", "H2", "H3", "H4", "H6", "H8", "H12", "D1", "W1", "MN1"])
+  assert.match(extract(robot, "ParseTimeframeName"), new RegExp(`name == "${name}"`));
+for (const supported of [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30,
+  101, 102, 103, 104, 106, 108, 112, 201, 202, 203])
   assert.equal(timeframe.SupportsSignalTimeframe(supported), true);
-for (const unsupported of [1, 1440, 10080, 43200])
+for (const unsupported of [0, 7, 11, 13, 1440, 10080, 43200])
   assert.equal(timeframe.SupportsSignalTimeframe(unsupported), false);
+assert.match(extract(robot, "ParseTimeframeName"), /name == "MN1" \|\| name == "MN"/);
+const barEndCode = extract(robot, "TimeframeBarEndTime", "datetime")
+  .replace("datetime TimeframeBarEndTime(const ENUM_TIMEFRAMES timeframe, const datetime barOpen)",
+    "function TimeframeBarEndTime(timeframe, barOpen)")
+  .replace("MqlDateTime parts;", "let parts = {};")
+  .replace("MqlDateTime nextParts;", "let nextParts = {};")
+  .replace(/\(double\)/g, "")
+  .replace(/\b(?:datetime|int)\s+/g, "let ");
+const calendarTime = {
+  PERIOD_MN1: 203, PERIOD_D1: 201, PERIOD_W1: 202,
+  PeriodSeconds: timeframe => timeframe === 203 ? 2592000 : timeframe === 201 ? 86400 : 604800,
+  TimeToStruct: (value, result) => Object.assign(result, {
+    year: new Date(value * 1000).getUTCFullYear(),
+    mon: new Date(value * 1000).getUTCMonth() + 1,
+    day: new Date(value * 1000).getUTCDate(),
+    hour: new Date(value * 1000).getUTCHours(),
+    min: new Date(value * 1000).getUTCMinutes(),
+    sec: new Date(value * 1000).getUTCSeconds(),
+  }) && true,
+  StructToTime: parts => Date.UTC(parts.year, parts.mon - 1, parts.day,
+    parts.hour, parts.min, parts.sec) / 1000,
+  iBarShift: () => 1,
+  iTime: () => 0,
+  MathAbs: Math.abs,
+  _Symbol: "TEST",
+};
+vm.createContext(calendarTime);
+vm.runInContext(barEndCode, calendarTime);
+const februaryOpen = Date.UTC(2024, 1, 1) / 1000;
+assert.equal(calendarTime.TimeframeBarEndTime(203, februaryOpen),
+  Date.UTC(2024, 2, 1) / 1000, "MN1 ends at the next calendar month, not after 30 days");
+const dstAdjustedDailyEnd = februaryOpen + 23 * 3600;
+calendarTime.iTime = () => dstAdjustedDailyEnd;
+assert.equal(calendarTime.TimeframeBarEndTime(201, februaryOpen), dstAdjustedDailyEnd,
+  "use the adjacent broker D1 bar boundary across DST");
+calendarTime.iTime = () => februaryOpen + 3 * 86400;
+assert.equal(calendarTime.TimeframeBarEndTime(201, februaryOpen), februaryOpen + 86400,
+  "do not extend a Friday D1 candle across a weekend gap");
 
 let handleCode = extract(robot, "EnsureIndicatorHandle")
   .replace("bool EnsureIndicatorHandle(const int stateIndex)", "function EnsureIndicatorHandle(stateIndex)")
@@ -200,11 +392,11 @@ console.log("SWRobots: indicator handle cases passed");
 
 const schema = [...fs.readFileSync("MQL5/Indicators/Forex/silentwolfforex.mq5", "utf8")
   .matchAll(/^input\s+(?!group)(\w+)\s+(\w+)/gm)]
-  .slice(0, 47)
+  .slice(0, 37)
   .map(([, type]) => type.startsWith("ENUM_") ? "TYPE_INT" : `TYPE_${type.toUpperCase()}`);
 const indexSchema = [...fs.readFileSync("MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5", "utf8")
   .matchAll(/^input\s+(?!group)(\w+)\s+(\w+)/gm)]
-  .slice(0, 47)
+  .slice(0, 37)
   .map(([, type]) => type.startsWith("ENUM_") ? "TYPE_INT" : `TYPE_${type.toUpperCase()}`);
 assert.deepEqual(indexSchema, schema);
 let configCode = extract(robot, "RefreshIndicatorConfiguration")
@@ -219,7 +411,7 @@ const makeParam = type => ({ type, integer_value: 0, double_value: 0, string_val
 const visualParams = [makeParam("TYPE_STRING"), ...schema.map(makeParam)];
 visualParams[0].string_value = "Indicators\\Forex\\silentwolfforex.ex5";
 visualParams[3].double_value = 4;
-visualParams[12].string_value = "custom-buy-prefix";
+visualParams[5].string_value = "custom-buy-prefix";
 const config = {
   SW_SOURCE_AUTO: 0, SW_SOURCE_FOREX: 1, SW_SOURCE_INDICES: 2, InpIndicatorSource: 0,
   INVALID_HANDLE: -1, IND_CUSTOM: 3, IndicatorConfig: [], LastIndicatorWarningTime: 0,
@@ -246,13 +438,20 @@ assert.equal(config.IndicatorConfig[0].string_value, "Forex\\silentwolfforex.ex5
 assert.equal(config.IndicatorConfig[1].integer_value, 1);
 assert.equal(config.IndicatorConfig[2].integer_value, 123);
 assert.equal(config.IndicatorConfig[3].double_value, 4);
-assert.equal(config.IndicatorConfig[12].string_value, "custom-buy-prefix");
-assert.equal(config.releases, 1);
+assert.equal(config.IndicatorConfig[5].string_value, "custom-buy-prefix");
+const newParams = config.visualParams;
+const legacyParams = newParams.map(value => ({ ...value }));
+legacyParams.splice(5, 0, ...Array.from({ length: 6 }, () => makeParam("TYPE_INT")));
+config.visualParams = legacyParams;
+assert.equal(config.RefreshIndicatorConfiguration(), false, "legacy positional inputs are rejected");
+config.visualParams = newParams;
 assert.equal(config.RefreshIndicatorConfiguration(), true);
-assert.equal(config.releases, 1, "unchanged parameters retain handles");
+assert.equal(config.releases, 3);
+assert.equal(config.RefreshIndicatorConfiguration(), true);
+assert.equal(config.releases, 3, "unchanged parameters retain handles");
 config.visualParams[3].double_value = 5;
 assert.equal(config.RefreshIndicatorConfiguration(), true);
-assert.equal(config.releases, 2, "changed parameters invalidate handles");
+assert.equal(config.releases, 4, "changed parameters invalidate handles");
 assert.equal(config.IndicatorConfig[3].double_value, 5);
 config.visualParams[3].type = "TYPE_INT";
 assert.equal(config.RefreshIndicatorConfiguration(), false);
