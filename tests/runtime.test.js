@@ -143,6 +143,7 @@ for (const path of [
       LastSessionDrawBar: 0, NextSessionRetry: 0, SignalsDirty: false, m5: 100, now: 100,
       success: true, draws: [], TimeLocal: () => timer.now,
       RefreshZonesIfChanged: () => true,
+      ZoneHistoryObservationFailed: false, UpdateMultiAlerts: () => {}, ReleaseMultiAlerts: () => {},
       iTime: () => timer.m5, _Symbol: "EURUSD", PERIOD_M5: 5,
       DrawTradingSessions: currentOnly => { timer.draws.push(Boolean(currentOnly)); return timer.success; },
       SwRefreshInfo: () => {}, UpdateSweepLines: () => {}, InpShowTable: false,

@@ -57,7 +57,7 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     .replace(/\b(?:ENUM_INDICATOR_READ|datetime|bool|string|int|double)\s+/g, "let ");
   const context = {
     candidates, statuses, exits, EMPTY_VALUE: Infinity, target1: 110, target2: 130,
-    InpInternalBufferOnly: true,
+    InpInternalBufferOnly: true, InpInternalVisualAlerts: false,
     ChartZones: hasZones ? [{}] : [], ArraySize: values => values.length,
     ApplyZoneHistoryUntil: () => true,
     time: Array.from({ length: 20 }, (_, i) => 100 - i),
@@ -270,14 +270,29 @@ for (const path of paths) {
     { index: -1, time: 0, direction: 0, status: "--" });
   assert.deepEqual(runSelection(source, { 1: recent }, { 1: "ACTIF" }, -1, {}, false),
     { index: -1, time: 0, direction: 0, status: "--" });
-  assert.deepEqual(Array.from({ length: 12 }, (_, i) => context.TableFieldForRow(i + 1)),
-    [0, 1, 2, 12, 10, 3, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(Array.from({ length: 13 }, (_, i) => context.TableFieldForRow(i + 1)),
+    [0, 1, 2, 12, 10, 11, 3, 4, 5, 6, 7, 8, 9]);
   context.SwRefreshInfo();
-  assert.equal(context.TableLabelCellText(11), "");
+  assert.equal(context.TableLabelCellText(11), "LIQUIDITE");
   assert.equal(context.SwLatestSignalStrength, "n/d");
   context.LatestSignalTime = 0;
   assert.equal(context.TableCellText(5, 1), "50: HAUSS - 100: HAUSS - 200: HAUSS");
   assert.equal(context.TableCellText(1, 1), "--");
+  assert.equal(context.TableCellText(8, 1), "--");
+  assert.equal(context.TableCellText(10, 1), "--");
+  Object.assign(context, {
+    LatestSignalTime: 123, LatestStopPrice: 117267.10, LatestSignalDirection: -1,
+    LatestLiquidityStop: "Swing H 117695.31", LatestLiquidityTarget: "Jour L 116898.25",
+    TakeProfitText: index => index === 1 ? "115400.91 (6.26 R)" : "115399.17 (6.27 R)",
+  });
+  assert.equal(context.TableCellText(8, 1), "117267.1 | Zone SL > Swing H 117695.31");
+  assert.equal(context.TableCellText(10, 1), "115400.91 (6.26 R) | Zone TP Jour L 116898.25");
+  assert.equal(context.TableCellText(11, 1), "115399.17 (6.27 R)");
+  context.LatestSignalDirection = 1;
+  context.LatestLiquidityStop = "Swing L 100.00";
+  assert.equal(context.TableCellText(8, 1), "117267.1 | Zone SL < Swing L 100.00");
+  context.LatestLiquidityStop = "n/d";
+  assert.equal(context.TableCellText(8, 1), "117267.1 | Zone SL n/d");
   assert(!/VWAP|Vwap|vwap/.test(source));
   assert.equal((source.match(/BullishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
   assert.equal((source.match(/BearishBuffer\[latestSignalIndex\] =/g) || []).length, 1);

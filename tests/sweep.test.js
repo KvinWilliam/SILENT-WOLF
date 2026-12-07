@@ -177,8 +177,8 @@ for (const path of [
     .replace("void DeleteSweepLines()", "function DeleteSweepLines()")
     .replace(/\bint\s+/g, "let ");
   const setLine = extract(source, "SetSweepLine", "void")
-    .replace("void SetSweepLine(const string name, const double price, const bool swept, const string label)",
-      "function SetSweepLine(name, price, swept, label)")
+    .replace(/void SetSweepLine\(const string name, const double price, const bool swept, const string label,\s*const bool broken\)/,
+      "function SetSweepLine(name, price, swept, label, broken)")
     .replace(/\bbool\s+/g, "let ");
   const updateLines = extract(source, "UpdateSweepLines", "void")
     .replace("void UpdateSweepLines()", "function UpdateSweepLines()")
@@ -196,6 +196,7 @@ for (const path of [
     OBJPROP_TOOLTIP: "tooltip", clrBlue: "blue", clrRed: "red", STYLE_DOT: "dot",
     EMPTY_VALUE: Number.MAX_VALUE, IntegerToString: String, MathIsValidNumber: Number.isFinite,
     state: ["H=0 | L=1", "H=1 | L=0", "n/d"],
+    AutoLiquidityPeriodTime: 1000, AutoLiquidityPeriodStates: [2, 1, 1, 0, 0, 0],
     missingPeriod: 0, dayHigh: 110,
     SweepTableText: field => lineContext.state[field - 13],
     iBarShift: () => 0,
@@ -228,7 +229,7 @@ for (const path of [
   assert.equal(dayLow.price, 90);
   assert.equal(dayLow.color, "blue");
   assert.equal(objects.get(lineContext.SweepLineName(1, true)).color, "blue");
-  assert.equal(objects.get(lineContext.SweepLineName(1, false)).color, "red");
+  assert.equal(objects.get(lineContext.SweepLineName(1, false)).color, "blue");
   assert.equal(objects.has(lineContext.SweepLineName(2, true)), false, "unknown data must not be red");
   lineContext.dayHigh = 115;
   lineContext.state[0] = "H=1 | L=1";

@@ -129,6 +129,7 @@ for (const path of [
     ReportDataIssue: () => { ctx.failed = true; },
     DelayedZoneConfirmationTime: 0, DelayedZoneReleaseTime: 0,
     DelayedObservationStart: 1, StructuralReleaseOverride: -1,
+    InpInternalBufferOnly: true, InpInternalVisualAlerts: false, LiveChartZones: [],
     PatternZoneCache1: [], PatternZoneCache2: [], PatternZoneCache3: [],
     DelayedPatternZoneCache1: [], DelayedPatternZoneCache2: [], DelayedPatternZoneCache3: [],
     patternStates: [{ cursor: 0, lastTime: 0 }, { cursor: 0, lastTime: 0 },
@@ -178,6 +179,23 @@ for (const path of [
     { ...record, kind: 2, eventTime: 115 }];
   assert.equal(match(1), false, "deletion before the pattern removes the zone");
   assert.equal(match(2), true, "deletion after the pattern starts does not rewrite its history");
+  ctx.InpInternalBufferOnly = false;
+  assert.equal(match(2), false, "a deleted rectangle no longer validates the visible signal");
+  ctx.LiveChartZones = [{ ...record }];
+  assert.equal(match(2), true, "a matching live rectangle preserves the visible signal");
+  ctx.LiveChartZones = [{ ...record, id: 2 }];
+  assert.equal(match(2), false, "an unrelated rectangle must not revive the signal");
+  ctx.LiveChartZones = [{ ...record, low: 20, high: 22 }];
+  assert.equal(match(2), false, "a moved rectangle cannot validate the original pattern");
+  ctx.InpInternalBufferOnly = true;
+  ctx.LiveChartZones = [];
+  assert.equal(match(2), true, "internal robot historical replay remains unchanged");
+  ctx.InpInternalVisualAlerts = true;
+  assert.equal(match(2), false, "internal alert reader respects current visual zones");
+  ctx.InpInternalVisualAlerts = false;
+  assert.match(extract(source, "int", "OnCalculate"),
+    /DisplayedSignalIndex\(latestSignalIndex,\s*fullRecalculation && \(!InpInternalBufferOnly \|\| InpInternalVisualAlerts\) \? -1 : previousShift,\s*scanOldestIndex\)/,
+    "graphical recalculation must not restore a stale signal; robot fallback remains unchanged");
   ctx.resizeFails = true;
   assert.equal(match(2), false);
   assert.equal(ctx.failed, true, "history allocation failure blocks matching");
