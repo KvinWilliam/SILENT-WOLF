@@ -130,6 +130,8 @@ input bool   InpAutoCompactTable        = true;  // Adapter le nombre de lignes 
 // (comportement P3 antérieur).
 input bool   InpAlertOnZoneChange       = false; // C-R1 : alerter aussi en cours de barre
 input string InpZoneHistoryKey          = "main"; // Identifiant stable du jeu de zones archivé
+input string InpAlertTimeframes         = "M5,M15,M30,H1,H4"; // TF surveillés pour les alertes
+input bool   InpInternalVisualAlerts    = false; // Réservé aux instances internes d'alerte
 
 double BullishBuffer[];
 double BearishBuffer[];
@@ -193,7 +195,16 @@ bool ChartEventCreateForced = false;       // P5
 bool ChartEventDeleteForced = false;       // P5
 
 // C12: field indexes determine panel rows and colorization.
-const int FieldCount     = 12;
+const int FieldCount     = 13;
+string LatestSignalLiquidity = "--";
+string LatestLiquidityStop = "--", LatestLiquidityTarget = "--";
+bool SignalLiquidityCached = false;
+datetime SignalLiquidityTime = 0;
+double SignalLiquidityHigh = 0, SignalLiquidityLow = 0, SignalLiquidityClose = 0;
+double SignalLiquidityEntry = 0, SignalLiquidityEqualLevels[2] = {0, 0};
+int SignalLiquidityDirection = 0;
+bool SignalLiquidityEqualDrawn[2] = {false, false};
+bool SignalLiquidityEqualHigh = false, SignalLiquidityEqualLow = false;
 datetime SweepCacheSignalTime = 0;
 string SweepCache[3] = {"", "", ""};
 double LatestTakeProfit1 = EMPTY_VALUE;
@@ -1770,6 +1781,16 @@ bool IsPatternInAnyZone(const int pinBarIndex, const int patternLength,
    {
       if(historicalZones[index].direction != direction)
          continue;
+      if(!InpInternalBufferOnly || InpInternalVisualAlerts)
+      {
+         int live = FindZoneById(LiveChartZones, historicalZones[index].id);
+         if(live < 0 || LiveChartZones[live].direction != historicalZones[index].direction
+            || LiveChartZones[live].start != historicalZones[index].start
+            || LiveChartZones[live].end != historicalZones[index].end
+            || LiveChartZones[live].low != historicalZones[index].low
+            || LiveChartZones[live].high != historicalZones[index].high)
+            continue;
+      }
       if(DelayedZoneConfirmationTime > 0
          && !ZoneUnchangedThroughRelease(historicalZones[index].id, patternStart,
                                          DelayedZoneReleaseTime))
@@ -2519,7 +2540,8 @@ int TableFieldForRow(const int row)
 {
    if(row == 4) return 12;
    if(row == 5) return 10;
-   return row > 5 ? row - 3 : row - 1;
+   if(row == 6) return 11;
+   return row > 6 ? row - 4 : row - 1;
 }
 
 int TableColumnWidth(const int section, const int column)
@@ -2601,6 +2623,7 @@ string TableLabelCellText(const int field)
    if(field == 8) return "RSI " + SwTimeframeName();
    if(field == 9) return "DIVERGENCE RSI";
    if(field == 10) return "TENDANCE EMA";
+   if(field == 11) return "LIQUIDITE";
    if(field == 12) return "ETAT THEORIQUE";
    return "";
 }
@@ -2983,6 +3006,152 @@ bool FindSwingSweep(const int signal, const int rates_total, const bool findHigh
    return level != EMPTY_VALUE;
 }
 
+const string AutoLiquidityPrefix = "SilentWolfAutoLiquidityIndices_";
+#include "..\\SilentWolfLiquidity.mqh"
+
+void UpdateSignalLiquidity(const int signal, const int rates_total, const datetime &time[],
+                           const double &high[], const double &low[], const double &close[])
+{
+   if(signal < 1)
+   {
+      LatestSignalLiquidity = "--";
+      LatestLiquidityStop = "--";
+      LatestLiquidityTarget = "--";
+      SignalLiquidityCached = false;
+      AutoLiquidityPeriodPending = false;
+      return;
+   }
+   if(signal + 5 >= rates_total || !EqualLiquidityCacheValid)
+   {
+      LatestSignalLiquidity = "n/d";
+      LatestLiquidityStop = "n/d";
+      LatestLiquidityTarget = "n/d";
+      SignalLiquidityCached = false;
+      return;
+   }
+   bool equalHigh = EqualLiquidityDrawn[0] && EqualLiquiditySwept[0];
+   bool equalLow = EqualLiquidityDrawn[1] && EqualLiquiditySwept[1];
+   if(SignalLiquidityCached && SignalLiquidityTime == LatestSignalTime
+      && SignalLiquidityHigh == high[signal] && SignalLiquidityLow == low[signal]
+      && SignalLiquidityClose == close[signal]
+      && SignalLiquidityEntry == LatestEntry1Price && SignalLiquidityDirection == LatestSignalDirection
+      && SignalLiquidityEqualDrawn[0] == EqualLiquidityDrawn[0]
+      && SignalLiquidityEqualDrawn[1] == EqualLiquidityDrawn[1]
+      && (!EqualLiquidityDrawn[0] || SignalLiquidityEqualLevels[0] == EqualLiquidityLevel[0])
+      && (!EqualLiquidityDrawn[1] || SignalLiquidityEqualLevels[1] == EqualLiquidityLevel[1])
+      && SignalLiquidityEqualHigh == equalHigh && SignalLiquidityEqualLow == equalLow)
+      return;
+   SignalLiquidityCached = false;
+   LatestLiquidityStop = "n/d";
+   LatestLiquidityTarget = "n/d";
+   for(int bar = signal; bar < rates_total; ++bar)
+      if(!MathIsValidNumber(high[bar]) || !MathIsValidNumber(low[bar])
+         || high[bar] == EMPTY_VALUE || low[bar] == EMPTY_VALUE || high[bar] < low[bar])
+      {
+         LatestSignalLiquidity = "n/d";
+         return;
+      }
+   if(!MathIsValidNumber(close[signal]) || close[signal] == EMPTY_VALUE
+      || close[signal] < low[signal] || close[signal] > high[signal])
+   {
+      LatestSignalLiquidity = "n/d";
+      return;
+   }
+   string result = "";
+   double level;
+   if(FindSwingSweep(signal, rates_total, true, high, low, close, level))
+      result = "Swing H";
+   if(FindSwingSweep(signal, rates_total, false, high, low, close, level))
+      result += (result == "" ? "" : " / ") + "Swing L";
+   if(EqualLiquidityDrawn[0] && EqualLiquiditySwept[0])
+      result += (result == "" ? "" : " / ") + "EQH";
+   if(EqualLiquidityDrawn[1] && EqualLiquiditySwept[1])
+      result += (result == "" ? "" : " / ") + "EQL";
+   if(AutoLiquidityDataValid(signal, rates_total, time, high, low, close))
+   {
+      AutoLiquidityLine trend;
+      bool highSweep = false, lowSweep = false;
+      if(signal == 1)
+      {
+         if(AutoLiquidityTrendEventTime != time[signal])
+         {
+            LatestSignalLiquidity = "n/d";
+            return;
+         }
+         highSweep = AutoLiquidityTrendEventStates[0] == 1;
+         lowSweep = AutoLiquidityTrendEventStates[1] == 1;
+         AutoLiquiditySignalTrendTime = time[signal];
+         for(int side = 0; side < 2; ++side)
+         {
+            AutoLiquiditySignalTrendFound[side] = AutoLiquidityTrendEventFound[side];
+            AutoLiquiditySignalTrendStates[side] = AutoLiquidityTrendEventStates[side];
+            AutoLiquiditySignalTrendLevels[side] = AutoLiquidityTrendEventLevels[side];
+         }
+      }
+      else if(AutoLiquiditySignalTrendTime == time[signal])
+      {
+         highSweep = AutoLiquiditySignalTrendStates[0] == 1;
+         lowSweep = AutoLiquiditySignalTrendStates[1] == 1;
+      }
+      else
+      {
+         int signalTrend = AutoLiquidityEmaTrend(signal);
+         int priorTrend = AutoLiquidityEmaTrend(signal + 1);
+         if(signalTrend == 2 || priorTrend == 2)
+         {
+            LatestSignalLiquidity = "n/d";
+            return;
+         }
+         if(signalTrend != 0 && signalTrend == priorTrend)
+         {
+            highSweep = FindAutoLiquidityTrend(signal, rates_total, true, time, high, low, close, trend)
+                        && trend.state == 1;
+            lowSweep = FindAutoLiquidityTrend(signal, rates_total, false, time, high, low, close, trend)
+                       && trend.state == 1;
+         }
+      }
+      if(highSweep)
+         result += (result == "" ? "" : " / ") + "Trend H";
+      if(lowSweep)
+         result += (result == "" ? "" : " / ") + "Trend L";
+   }
+   else
+   {
+      LatestSignalLiquidity = "n/d";
+      return;
+   }
+   LatestSignalLiquidity = result == "" ? "Aucun sweep" : result;
+   if((LatestSignalDirection == 1 || LatestSignalDirection == -1)
+      && MathIsValidNumber(LatestEntry1Price) && LatestEntry1Price != EMPTY_VALUE
+      && LatestEntry1Price > 0)
+   {
+      bool periodsReady = RefreshAutoLiquidityPeriods(signal, time);
+      if(periodsReady)
+         UpdateSweepLines();
+      LatestLiquidityStop = AutoLiquidityReference(signal, rates_total, LatestSignalDirection < 0,
+                                                    LatestEntry1Price, time, high, low, close);
+      LatestLiquidityTarget = AutoLiquidityReference(signal, rates_total, LatestSignalDirection > 0,
+                                                      LatestEntry1Price, time, high, low, close);
+      if(!periodsReady)
+         LatestSignalLiquidity += " | Periodes: n/d";
+   }
+   SignalLiquidityTime = LatestSignalTime;
+   SignalLiquidityHigh = high[signal];
+   SignalLiquidityLow = low[signal];
+   SignalLiquidityClose = close[signal];
+   SignalLiquidityEntry = LatestEntry1Price;
+   SignalLiquidityDirection = LatestSignalDirection;
+   for(int side = 0; side < 2; ++side)
+   {
+      SignalLiquidityEqualDrawn[side] = EqualLiquidityDrawn[side];
+      SignalLiquidityEqualLevels[side] = EqualLiquidityLevel[side];
+   }
+   SignalLiquidityEqualHigh = equalHigh;
+   SignalLiquidityEqualLow = equalLow;
+   SignalLiquidityCached = AutoLiquidityPeriodTime == time[signal]
+                           || LatestSignalDirection == 0 || LatestEntry1Price <= 0;
+}
+
 void UpdateSwingSweepMarkers(const int rates_total, const datetime &time[],
                              const double &high[], const double &low[], const double &close[])
 {
@@ -3063,7 +3232,9 @@ void UpdateEqualLiquidityLines(const int signal, const int rates_total, const da
          continue;
       }
       bool ok = ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, false);
-      ok = ObjectSetInteger(0, name, OBJPROP_COLOR, swept ? clrBlue : clrRed) && ok;
+      bool broken = findHigh ? close[signal] > level && high[signal] > level
+                             : close[signal] < level && low[signal] < level;
+      ok = ObjectSetInteger(0, name, OBJPROP_COLOR, broken ? clrRed : clrBlue) && ok;
       ok = ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_DOT) && ok;
       ok = ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false) && ok;
       ok = ObjectSetInteger(0, name, OBJPROP_HIDDEN, true) && ok;
@@ -3140,7 +3311,8 @@ bool EqualLiquidityObjectsIntact()
       if(type != OBJ_TREND || start != (long)EqualLiquiditySignalTime
          || end != (long)EqualLiquidityEnd || firstPrice != EqualLiquidityLevel[side]
          || secondPrice != EqualLiquidityLevel[side]
-         || colour != (EqualLiquiditySwept[side] ? clrBlue : clrRed)
+         || colour != ((findHigh ? EqualLiquidityClose > EqualLiquidityLevel[side]
+                                 : EqualLiquidityClose < EqualLiquidityLevel[side]) && crossed ? clrRed : clrBlue)
          || style != STYLE_DOT || ray != 0 || selectable != 0 || hidden != 1
          || tooltip != (findHigh ? "EQH" : "EQL") + state)
          return false;
@@ -3334,7 +3506,8 @@ void DeleteSweepLines()
    }
 }
 
-void SetSweepLine(const string name, const double price, const bool swept, const string label)
+void SetSweepLine(const string name, const double price, const bool swept, const string label,
+                  const bool broken)
 {
    if(ObjectFind(0, name) < 0 && !ObjectCreate(0, name, OBJ_HLINE, 0, 0, price))
    {
@@ -3342,7 +3515,7 @@ void SetSweepLine(const string name, const double price, const bool swept, const
       return;
    }
    bool ok = ObjectSetDouble(0, name, OBJPROP_PRICE, price);
-   ok = ObjectSetInteger(0, name, OBJPROP_COLOR, swept ? clrBlue : clrRed) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_COLOR, broken ? clrRed : clrBlue) && ok;
    ok = ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_DOT) && ok;
    ok = ObjectSetInteger(0, name, OBJPROP_WIDTH, 1) && ok;
    ok = ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false) && ok;
@@ -3378,9 +3551,11 @@ void UpdateSweepLines()
          continue;
       }
       SetSweepLine(SweepLineName(i, true), previous[0].high,
-                   StringFind(state, "H=1") == 0, labels[i] + " H");
+                   StringFind(state, "H=1") == 0, labels[i] + " H",
+                   AutoLiquidityPeriodTime == LatestSignalTime && AutoLiquidityPeriodStates[2 * i] == 2);
       SetSweepLine(SweepLineName(i, false), previous[0].low,
-                   StringFind(state, "L=1") >= 0, labels[i] + " L");
+                   StringFind(state, "L=1") >= 0, labels[i] + " L",
+                   AutoLiquidityPeriodTime == LatestSignalTime && AutoLiquidityPeriodStates[2 * i + 1] == 2);
    }
 }
 
@@ -3538,12 +3713,16 @@ string TableCellText(const int row, const int column)
    if(field == 1) return ShortPatternName(LatestSignalName);
    if(field == 2) return LatestSignalDirection > 0 ? "Achat" : "Vente";
    if(field == 3) return PriceText(LatestEntry1Price);
-   if(field == 4) return PriceText(LatestStopPrice);
+   if(field == 4)
+      return PriceText(LatestStopPrice) + " | Zone SL "
+             + (LatestLiquidityStop == "n/d" || LatestLiquidityStop == "--" ? ""
+                : LatestSignalDirection > 0 ? "< " : "> ") + LatestLiquidityStop;
    if(field == 5) return RiskText(LatestEntry1Risk);
-   if(field == 6) return TakeProfitText(1);
+   if(field == 6) return TakeProfitText(1) + " | Zone TP " + LatestLiquidityTarget;
    if(field == 7) return TakeProfitText(2);
    if(field == 8) return SwLatestRsi;
    if(field == 9) return SwLatestDivergence;
+   if(field == 11) return LatestSignalLiquidity;
    if(field == 12) return LatestSignalStatus;
    return "";
 }
@@ -3604,6 +3783,12 @@ void MeasureTableMetrics()
    for(int index = 0; index < 6; ++index)
       if(TextGetSize(samples[index], width, height) && (int)width > valueWidth)
          valueWidth = (int)width;
+   if(TextGetSize(LatestSignalLiquidity, width, height) && (int)width > valueWidth)
+      valueWidth = (int)width;
+   if(TextGetSize(TableCellText(8, 1), width, height) && (int)width > valueWidth)
+      valueWidth = (int)width;
+   if(TextGetSize(TableCellText(10, 1), width, height) && (int)width > valueWidth)
+      valueWidth = (int)width;
    if(labelWidth > 0) TableLabelColumnWidth = labelWidth + 2 * TableTextPaddingX;
    if(valueWidth > 0) TableValueColumnWidth = valueWidth + 2 * TableTextPaddingX;
    TableHeaderRowHeight = TableTextHeight + 10;
@@ -3690,6 +3875,13 @@ void UpdateSignalTable()
       ChartRedraw(0);
       return;
    }
+   MeasureTableMetrics();
+   long chartWidth = ChartGetInteger(0, CHART_WIDTH_IN_PIXELS);
+   if(chartWidth > 0)
+      TableX = (int)MathMax(0, MathMin(TableX, chartWidth - TableTotalWidth()));
+   long chartHeight = ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS);
+   if(chartHeight > 0)
+      TableY = (int)MathMax(0, MathMin(TableY, chartHeight - TableTotalHeight()));
 
    // P6/B4 : les sections masquées (input ou auto-compaction) sont nettoyées
    // avant le tracé.
@@ -3838,6 +4030,8 @@ void RaiseAlert(const string message)
    }
 }
 
+#include "..\\SilentWolfMultiAlerts.mqh"
+
 int OnInit()
 {
    if(InpBullishZonePrefix == "" || InpBearishZonePrefix == ""
@@ -3937,6 +4131,13 @@ int OnInit()
    IndicatorSetString(INDICATOR_SHORTNAME, "silentwolfindices");
    if(InpInternalBufferOnly)
       return INIT_SUCCEEDED;
+   if(InpInternalVisualAlerts)
+   {
+      Print("SilentWolf : InpInternalVisualAlerts est réservé aux instances internes.");
+      return INIT_PARAMETERS_INCORRECT;
+   }
+   if(!InitMultiAlerts())
+      return INIT_PARAMETERS_INCORRECT;
    Print("PinBarFusion : seuls les signaux couverts par l'archive chronologique des zones "
          "sont calculés ; l'historique antérieur n'est pas reconstitué.");
 
@@ -4006,10 +4207,37 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    ArraySetAsSeries(low, true);
    ArraySetAsSeries(close, true);
 
+   bool autoLiquidityUpdated = false;
    if(prev_calculated == 0)
    {
+      SignalLiquidityCached = false;
+      AutoLiquidityLastBar = 0;
+      AutoLiquidityTrendEventTime = 0;
       EqualLiquidityCacheValid = false;
       EqualLiquidityRetryAt = 0;
+   }
+
+   if(!InpInternalBufferOnly)
+   {
+      if(AutoLiquiditySeenBar != time[0])
+      {
+         AutoLiquidityPendingNotification = AutoLiquiditySeenBar > 0;
+         AutoLiquiditySeenBar = time[0];
+         AutoLiquidityRetryAt = 0;
+      }
+      if(AutoLiquidityLastBar != time[0] && GetTickCount64() >= AutoLiquidityRetryAt)
+      {
+         if(UpdateAutoLiquidity(rates_total, time, high, low, close, AutoLiquidityPendingNotification))
+         {
+            AutoLiquidityLastBar = time[0];
+            AutoLiquidityPendingNotification = false;
+            if(LatestSignalTime == time[1])
+               SignalLiquidityCached = false;
+            autoLiquidityUpdated = true;
+         }
+         else
+            AutoLiquidityRetryAt = GetTickCount64() + 5000;
+      }
    }
 
    if(!SwSupportsSignals())
@@ -4106,11 +4334,15 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    }
    if(!recalculateSignals)
    {
-      if(!InpInternalBufferOnly && (!EqualLiquidityCacheValid || EqualLiquidityVisualCheck))
+      if(!InpInternalBufferOnly && (!EqualLiquidityCacheValid || EqualLiquidityVisualCheck
+                                    || autoLiquidityUpdated
+                                    || (AutoLiquidityPeriodPending && GetTickCount64() >= AutoLiquidityPeriodRetryAt)))
       {
          int liquidityShift = LatestSignalTime > 0
                               ? iBarShift(_Symbol, _Period, LatestSignalTime, true) : -1;
          UpdateEqualLiquidityLinesCached(liquidityShift, rates_total, time, high, low, close);
+         UpdateSignalLiquidity(liquidityShift, rates_total, time, high, low, close);
+         if(InpShowTable) UpdateSignalTable();
       }
       return rates_total;
    }
@@ -4349,7 +4581,9 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    }
 
 
-    int displayedIndex = DisplayedSignalIndex(latestSignalIndex, previousShift, scanOldestIndex);
+    int displayedIndex = DisplayedSignalIndex(latestSignalIndex,
+                                              fullRecalculation && (!InpInternalBufferOnly || InpInternalVisualAlerts) ? -1 : previousShift,
+                                              scanOldestIndex);
    if(displayedIndex != latestSignalIndex)
    {
       latestSignalIndex = displayedIndex;
@@ -4411,6 +4645,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    {
       UpdateSweepLines();
       UpdateEqualLiquidityLinesCached(latestSignalIndex, rates_total, time, high, low, close);
+      UpdateSignalLiquidity(latestSignalIndex, rates_total, time, high, low, close);
       UpdateSwingSweepMarkers(rates_total, time, high, low, close);
       UpdatePatternArrow(latestSignalIndex, LatestPatternLength, LatestSignalDirection,
                          rates_total, time, high, low);
@@ -4531,6 +4766,10 @@ int OnCalculate(const int rates_total, const int prev_calculated,
 void OnChartEvent(const int id, const long &lparam,
                   const double &dparam, const string &sparam)
 {
+   if(StringFind(sparam, AutoLiquidityPrefix) == 0
+      && (id == CHARTEVENT_OBJECT_CREATE || id == CHARTEVENT_OBJECT_DELETE
+          || id == CHARTEVENT_OBJECT_CHANGE || id == CHARTEVENT_OBJECT_DRAG))
+      return;
    if(!InpInternalBufferOnly && StringFind(sparam, "SilentWolfLiquidityIndices_") == 0
       && (id == CHARTEVENT_OBJECT_CREATE || id == CHARTEVENT_OBJECT_DELETE
           || id == CHARTEVENT_OBJECT_CHANGE || id == CHARTEVENT_OBJECT_DRAG))
@@ -4614,6 +4853,8 @@ void OnChartEvent(const int id, const long &lparam,
          || StringFind(sparam, InpBearishZonePrefix) == 0)
       {
          SignalsDirty = true;
+         if(!InpInternalBufferOnly)
+           ReleaseMultiAlerts();
          if(!InpInternalBufferOnly && !ZoneHistoryObservationFailed)
          {
             ChartZone barrier;
@@ -4639,6 +4880,7 @@ void OnDeinit(const int reason)
 {
    EventKillTimer();
    SwReleaseHandles();
+   ReleaseMultiAlerts();
    if(InpInternalBufferOnly)
    {
       if(AtrHandle != INVALID_HANDLE)
@@ -4646,6 +4888,7 @@ void OnDeinit(const int reason)
       return;
    }
    ObjectsDeleteAll(0, "SilentWolfLiquidityIndices_");
+   ObjectsDeleteAll(0, AutoLiquidityPrefix);
    ObjectsDeleteAll(0, "SilentWolfSwingSweepIndices_");
    ObjectDelete(0, "SilentWolfPatternArrowIndices");
    ObjectDelete(0, "SilentWolfDelayedStructureIndices");
@@ -5111,8 +5354,13 @@ void OnTimer()
 {
    // Rattraper un événement de rectangle manqué sans rescanner les bougies.
    bool zonesChanged = false;
-   if(!RefreshZonesIfChanged(zonesChanged) || zonesChanged)
+   bool zonesReady = RefreshZonesIfChanged(zonesChanged);
+   if(!zonesReady || zonesChanged)
       SignalsDirty = true;
+   if(zonesChanged)
+      ReleaseMultiAlerts();
+   if(zonesReady && !ZoneHistoryObservationFailed)
+      UpdateMultiAlerts();
    SwRefreshInfo();
    UpdateSweepLines();
    if(InpShowTable) UpdateSignalTable();
