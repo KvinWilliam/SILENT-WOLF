@@ -4,6 +4,7 @@
 #property tester_indicator "Silent Wolf Trading\\silentwolfindices.ex5"
 
 #include <Trade/Trade.mqh>
+#include "..\\Indicators\\SilentWolfZoneCoordination.mqh"
 
 enum ENUM_SW_SOURCE
 {
@@ -36,6 +37,9 @@ const int SW_BUFFER_TP1 = 4;
 const int SW_BUFFER_TP2 = 5;
 const int SW_BUFFER_FORCE = 6;
 const int SW_BUFFER_READY = 7;
+const int SW_BUFFER_ZONE_VERSION = 8;
+const int SW_BUFFER_ZONE_WRITER = 9;
+const int SW_ZONE_KEY_PARAMETER = 37;
 
 #define SW_MAX_TIMEFRAMES 21
 #define SW_ERROR_FILE_NOT_FOUND 5019
@@ -56,6 +60,7 @@ struct SwTimeframeState
    double pendingTp1;
    double pendingTp2;
    double pendingForce;
+   double pendingZoneVersion;
    datetime missedScanAfterTime;
    bool missedScanEnabled;
 };
@@ -107,6 +112,7 @@ SwTimeframeState TimeframeStates[SW_MAX_TIMEFRAMES];
 int TimeframeCount = 0;
 MqlParam IndicatorConfig[];
 bool ConnectionWasAvailable = false;
+bool LegacyStateManagementOnly = false;
 datetime LastIndicatorWarningTime = 0;
 datetime LastPauseWarningTime = 0;
 ulong NextPauseCheckMs = 0;
@@ -167,12 +173,42 @@ string CompactUnsigned(ulong value)
    return encoded;
 }
 
-string InstanceKey(const ENUM_TIMEFRAMES timeframe)
+string AccountScope()
+{
+   string identity = AccountInfoString(ACCOUNT_SERVER) + ":"
+                     + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN));
+   ulong hash = 1469598103934665603;
+   hash = hash * 10 + 7;
+   for(int i = 0; i < StringLen(identity); ++i)
+      hash = (hash ^ (ulong)StringGetCharacter(identity, i)) * 1099511628211;
+   return CompactUnsigned(hash);
+}
+
+string LegacyInstancePrefix()
 {
    return "I." + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))
           + "." + CompactUnsigned(InpMagicNumber)
+          + "." + CompactUnsigned((ulong)SymbolHash(_Symbol)) + ".";
+}
+
+string InstanceKey(const ENUM_TIMEFRAMES timeframe)
+{
+   return "I2." + AccountScope()
+          + "." + CompactUnsigned(InpMagicNumber)
           + "." + CompactUnsigned((ulong)SymbolHash(_Symbol))
           + "." + IntegerToString((long)timeframe);
+}
+
+bool HasLegacyInstanceState()
+{
+   string legacyPrefix = LegacyInstancePrefix();
+   for(int i = 0; i < GlobalVariablesTotal(); ++i)
+   {
+      string name = GlobalVariableName(i);
+      if(StringFind(name, legacyPrefix) == 0)
+         return true;
+   }
+   return false;
 }
 
 string SignalJournalPath(const datetime signalTime, const ENUM_TIMEFRAMES timeframe)
@@ -397,21 +433,21 @@ bool WriteSignalJournal(const string path, SwJournalRecord &record, const bool c
 
 string PositionStateKey(const ulong positionId, const string field)
 {
-   return "P." + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))
+   return "P2." + AccountScope()
           + "." + CompactUnsigned(InpMagicNumber)
-          + "." + IntegerToString((long)positionId) + "." + field;
+          + "." + CompactUnsigned(positionId) + "." + field;
 }
 
 string TradeLockKey()
 {
-   return "L." + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))
+   return "L2." + AccountScope()
           + "." + CompactUnsigned(InpMagicNumber)
           + "." + CompactUnsigned((ulong)SymbolHash(_Symbol));
 }
 
 string PortfolioRiskLockKey()
 {
-   return "RP." + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))
+   return "RP2." + AccountScope()
           + "." + CompactUnsigned(InpMagicNumber);
 }
 
@@ -809,7 +845,8 @@ bool RefreshIndicatorConfiguration()
       TYPE_DOUBLE, TYPE_DOUBLE, TYPE_DOUBLE, TYPE_BOOL, TYPE_STRING, TYPE_BOOL,
       TYPE_BOOL, TYPE_BOOL, TYPE_DOUBLE, TYPE_BOOL, TYPE_BOOL, TYPE_BOOL,
       TYPE_DOUBLE, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_BOOL,
-      TYPE_BOOL, TYPE_DOUBLE, TYPE_BOOL, TYPE_BOOL, TYPE_STRING
+      TYPE_BOOL, TYPE_DOUBLE, TYPE_BOOL, TYPE_BOOL, TYPE_STRING,
+      TYPE_STRING, TYPE_BOOL, TYPE_BOOL, TYPE_INT, TYPE_INT, TYPE_INT
    };
    int expectedCount = ArraySize(types) + 1;
    bool compatible = kind == IND_CUSTOM && parameterCount >= expectedCount
@@ -922,7 +959,9 @@ bool SavePendingSignal(const int stateIndex)
                 && GlobalVariableSet(PendingSignalKey(stateIndex, "TP2"),
                                      TimeframeStates[stateIndex].pendingTp2) != 0
                 && GlobalVariableSet(PendingSignalKey(stateIndex, "FORCE"),
-                                     TimeframeStates[stateIndex].pendingForce) != 0;
+                                     TimeframeStates[stateIndex].pendingForce) != 0
+                && GlobalVariableSet(PendingSignalKey(stateIndex, "ZONE"),
+                                     TimeframeStates[stateIndex].pendingZoneVersion) != 0;
    GlobalVariablesFlush();
    if(!saved || GlobalVariableSet(readyKey, 1.0) == 0)
       return false;
@@ -969,6 +1008,14 @@ bool RestorePendingSignal(const int stateIndex)
    TimeframeStates[stateIndex].pendingTp1 = tp1;
    TimeframeStates[stateIndex].pendingTp2 = tp2;
    TimeframeStates[stateIndex].pendingForce = force;
+   double zoneVersion;
+   if(!GlobalVariableGet(PendingSignalKey(stateIndex, "ZONE"), zoneVersion)
+      || !MathIsValidNumber(zoneVersion) || zoneVersion < 0.0)
+   {
+      Print("SWRobots : version de zone absente du signal restauré ; aucune entrée ne sera envoyée.");
+      zoneVersion = -1.0;
+   }
+   TimeframeStates[stateIndex].pendingZoneVersion = zoneVersion;
    TimeframeStates[stateIndex].pendingSignalPrepared = true;
    return true;
 }
@@ -986,6 +1033,7 @@ bool ClearPendingSignal(const int stateIndex)
    TimeframeStates[stateIndex].pendingTp1 = EMPTY_VALUE;
    TimeframeStates[stateIndex].pendingTp2 = EMPTY_VALUE;
    TimeframeStates[stateIndex].pendingForce = 0.0;
+   TimeframeStates[stateIndex].pendingZoneVersion = -1.0;
    return true;
 }
 
@@ -1092,12 +1140,37 @@ double NormalizeVolumeDown(const double volume)
    return NormalizeDouble(MathFloor(volume / step + 1.0e-9) * step, 8);
 }
 
+double PartialTargetVolume(const double volume)
+{
+   double minimum = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(!MathIsValidNumber(volume) || !MathIsValidNumber(InpTp1ClosePercent)
+      || InpTp1ClosePercent <= 0.0 || InpTp1ClosePercent >= 100.0
+      || !MathIsValidNumber(minimum) || minimum <= 0.0
+      || !MathIsValidNumber(step) || step <= 0.0
+      || MathAbs(volume / step - MathRound(volume / step)) >= 1.0e-6)
+      return 0.0;
+   double totalSteps = MathRound(volume / step);
+   double minimumSteps = MathCeil(minimum / step - 1.0e-9);
+   if(totalSteps < minimumSteps * 2.0)
+      return 0.0;
+   double requestedSteps = volume * InpTp1ClosePercent / (100.0 * step);
+   double targetSteps = MathFloor(requestedSteps + 0.5 - 1.0e-9);
+   targetSteps = MathMax(minimumSteps, MathMin(targetSteps, totalSteps - minimumSteps));
+   return NormalizeDouble(targetSteps * step, 8);
+}
+
 bool HasValidPartialVolume(const double volume)
 {
    double minimum = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
-   double partial = NormalizeVolumeDown(volume * InpTp1ClosePercent / 100.0);
-   double remaining = NormalizeVolumeDown(volume - partial);
-   return partial >= minimum && remaining >= minimum;
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   double partial = PartialTargetVolume(volume);
+   double remaining = volume - partial;
+   return MathIsValidNumber(volume) && MathIsValidNumber(minimum) && minimum > 0.0
+          && MathIsValidNumber(step) && step > 0.0
+          && partial >= minimum - step * 1.0e-7
+          && remaining >= minimum - step * 1.0e-7
+          && MathAbs(remaining / step - MathRound(remaining / step)) < 1.0e-6;
 }
 
 bool CalculatePositionVolume(const int direction, const double entry,
@@ -2116,10 +2189,74 @@ bool ValidSignalPrices(const int direction, const double entry, const double sto
           && IsAlignedToTick(entry) && IsAlignedToTick(stop) && IsAlignedToTick(tp1);
 }
 
+int OpenSignalZoneHistory(const double expectedVersion, bool &retryable)
+{
+   retryable = false;
+   if(ArraySize(IndicatorConfig) <= SW_ZONE_KEY_PARAMETER
+      || !MathIsValidNumber(expectedVersion) || expectedVersion < 0.0
+      || expectedVersion > 9007199254740991.0
+      || (double)(ulong)expectedVersion != expectedVersion)
+      return INVALID_HANDLE;
+   string path = SwZoneCoordinationPath(_Symbol, IndicatorConfig[SW_ZONE_KEY_PARAMETER].string_value);
+   if(!SwZoneHistoryUnblocked(path))
+   {
+      retryable = true;
+      return INVALID_HANDLE;
+   }
+   ResetLastError();
+   int file = FileOpen(path, FILE_READ | FILE_BIN | FILE_COMMON);
+   if(file == INVALID_HANDLE)
+   {
+      retryable = true;
+      Print("SWRobots : journal de zones inaccessible avant ordre : ", GetLastError());
+      return INVALID_HANDLE;
+   }
+   ResetLastError();
+   ulong size = FileSize(file);
+   int error = GetLastError();
+   if(error != 0 || size != (ulong)expectedVersion || !SwZoneHistoryUnblocked(path))
+   {
+      FileClose(file);
+      retryable = error != 0 || size == (ulong)expectedVersion;
+      Print(retryable ? "SWRobots : journal de zones momentanément indisponible."
+                      : "SWRobots : journal de zones modifié ; signal abandonné.");
+      return INVALID_HANDLE;
+   }
+   return file;
+}
+
+bool VisualZoneHistoryReady(const double expectedVersion)
+{
+   string name = "";
+   int matches = 0;
+   for(int i = 0; i < ChartIndicatorsTotal(0, 0); ++i)
+   {
+      string candidate = ChartIndicatorName(0, 0, i);
+      if(candidate != "silentwolfforex" && candidate != "silentwolfindices")
+         continue;
+      name = candidate;
+      ++matches;
+   }
+   if(matches != 1)
+      return false;
+   int handle = ChartIndicatorGet(0, 0, name);
+   if(handle == INVALID_HANDLE)
+      return false;
+   double ready = EMPTY_VALUE, version = EMPTY_VALUE, writer = EMPTY_VALUE, finalReady = EMPTY_VALUE;
+   bool ok = ReadSignalBuffer(handle, SW_BUFFER_READY, 1, ready) && ready == 1.0
+             && ReadSignalBuffer(handle, SW_BUFFER_ZONE_VERSION, 1, version)
+             && version == expectedVersion
+             && ReadSignalBuffer(handle, SW_BUFFER_ZONE_WRITER, 1, writer) && writer == 1.0
+             && ReadSignalBuffer(handle, SW_BUFFER_READY, 1, finalReady) && finalReady == 1.0;
+   IndicatorRelease(handle);
+   return ok;
+}
+
 bool PlaceSignalOrderLocked(const datetime signalTime, const ENUM_TIMEFRAMES timeframe,
                       const int direction,
                       const double entry, const double stop,
                       const double tp1, const double tp2, const double force,
+                      const double zoneVersion,
                       bool &retryable)
 {
    retryable = false;
@@ -2133,6 +2270,11 @@ bool PlaceSignalOrderLocked(const datetime signalTime, const ENUM_TIMEFRAMES tim
    {
       Print("SWRobots : signal déjà présent chez le broker ; aucune seconde entrée.");
       return true;
+   }
+   if(!RefreshIndicatorConfiguration())
+   {
+      retryable = true;
+      return false;
    }
    if(force < InpMinimumSignalForce)
    {
@@ -2220,11 +2362,57 @@ bool PlaceSignalOrderLocked(const datetime signalTime, const ENUM_TIMEFRAMES tim
    Trade.SetDeviationInPoints(InpDeviationPoints);
    Trade.SetTypeFillingBySymbol(_Symbol);
    string comment = SignalComment(signalTime, timeframe);
+   if(!MathIsValidNumber(zoneVersion) || zoneVersion < 0.0
+      || zoneVersion > 9007199254740991.0 || (double)(ulong)zoneVersion != zoneVersion)
+   {
+      SkipSignal(signalTime, timeframe, "version du journal de zones invalide");
+      return false;
+   }
+   int checkedFile = OpenSignalZoneHistory(zoneVersion, retryable);
+   if(checkedFile == INVALID_HANDLE)
+   {
+      if(!retryable)
+         SkipSignal(signalTime, timeframe, "journal de zones modifié ou version invalide");
+      return false;
+   }
+   ResetLastError();
+   FileClose(checkedFile);
+   if(GetLastError() != 0)
+   {
+      retryable = true;
+      Print("SWRobots : fermeture du journal de zones incertaine ; signal reporté.");
+      return false;
+   }
+   if(!VisualZoneHistoryReady(zoneVersion))
+   {
+      retryable = true;
+      Print("SWRobots : indicateur source ou journal de zones non prêt ; signal reporté.");
+      return false;
+   }
+   int zoneFile = OpenSignalZoneHistory(zoneVersion, retryable);
+   if(zoneFile == INVALID_HANDLE)
+   {
+      if(!retryable)
+         SkipSignal(signalTime, timeframe, "journal de zones modifié ou version invalide");
+      return false;
+   }
+   string zonePath = SwZoneCoordinationPath(_Symbol, IndicatorConfig[SW_ZONE_KEY_PARAMETER].string_value);
+   if(!VisualZoneHistoryReady(zoneVersion) || !SwZoneHistoryUnblocked(zonePath))
+   {
+      FileClose(zoneFile);
+      retryable = true;
+      Print("SWRobots : source de zones non prête avant envoi ; signal reporté.");
+      return false;
+   }
    bool submitted = direction > 0
                     ? Trade.BuyLimit(volume, entry, _Symbol, stop, finalTarget,
                                     ORDER_TIME_DAY, 0, comment)
                     : Trade.SellLimit(volume, entry, _Symbol, stop, finalTarget,
                                       ORDER_TIME_DAY, 0, comment);
+   ResetLastError();
+   FileClose(zoneFile);
+   if(GetLastError() != 0)
+      Print("SWRobots : fermeture du journal de zones incertaine après envoi : ", GetLastError());
    if(!submitted || !TradeResultAccepted())
    {
       retryable = TradeResultRetryable();
@@ -2239,12 +2427,17 @@ bool PlaceSignalOrderLocked(const datetime signalTime, const ENUM_TIMEFRAMES tim
                direction > 0 ? "achat" : "vente", volume,
                _Digits, entry, _Digits, stop, _Digits, tp1,
                hasSecondTarget ? DoubleToString(tp2, _Digits) : "n/d", force);
+   if(hasSecondTarget)
+      PrintFormat("SWRobots : TP1 vise %.2f%% du volume (estimation %.2f%% du volume commandé après arrondi) ; "
+                  "TP1 est géré localement, TP2 reste sur le serveur et peut être exécuté en premier lors d'un gap.",
+                  InpTp1ClosePercent,
+                  100.0 * PartialTargetVolume(volume) / volume);
    return true;
 }
 
 bool PlaceSignalOrder(const datetime signalTime, const ENUM_TIMEFRAMES timeframe,
                       const int direction, const double entry, const double stop,
-                      const double tp1, const double tp2, const double force,
+                      const double tp1, const double tp2, const double force, const double zoneVersion,
                       bool &retryable)
 {
    retryable = false;
@@ -2260,7 +2453,7 @@ bool PlaceSignalOrder(const datetime signalTime, const ENUM_TIMEFRAMES timeframe
       return false;
    }
    bool placed = PlaceSignalOrderLocked(signalTime, timeframe, direction,
-                                        entry, stop, tp1, tp2, force, retryable);
+                                        entry, stop, tp1, tp2, force, zoneVersion, retryable);
    ReleasePortfolioRiskLock();
    ReleaseTradeLock();
    return placed;
@@ -2345,6 +2538,7 @@ void ProcessPendingSignal(const int stateIndex)
       double buyArrow = EMPTY_VALUE, sellArrow = EMPTY_VALUE;
       double entry = EMPTY_VALUE, stop = EMPTY_VALUE;
       double tp1 = EMPTY_VALUE, tp2 = EMPTY_VALUE, force = EMPTY_VALUE;
+      double zoneVersion = EMPTY_VALUE;
       double ready = EMPTY_VALUE;
       int calculated = -1, readError = 0;
       bool readyRead = ReadSignalBufferDetailed(handle, SW_BUFFER_READY, 1,
@@ -2356,6 +2550,15 @@ void ProcessPendingSignal(const int stateIndex)
                          : StringFormat("buffer READY non lisible (bars=%d erreur=%d)",
                                         calculated, readError);
          SchedulePendingSignalRetry(stateIndex, detail);
+         return;
+      }
+      if(!ReadSignalBufferDetailed(handle, SW_BUFFER_ZONE_VERSION, 1,
+                                   zoneVersion, calculated, readError)
+         || zoneVersion == EMPTY_VALUE || !MathIsValidNumber(zoneVersion)
+         || zoneVersion < 0.0 || zoneVersion > 9007199254740991.0
+         || (double)(ulong)zoneVersion != zoneVersion)
+      {
+         SchedulePendingSignalRetry(stateIndex, "version du journal de zones indisponible");
          return;
       }
 
@@ -2391,6 +2594,17 @@ void ProcessPendingSignal(const int stateIndex)
          return;
       }
 
+      double finalVersion = EMPTY_VALUE, finalReady = EMPTY_VALUE;
+      if(!ReadSignalBufferDetailed(handle, SW_BUFFER_ZONE_VERSION, 1,
+                                   finalVersion, calculated, readError)
+         || !ReadSignalBufferDetailed(handle, SW_BUFFER_READY, 1,
+                                      finalReady, calculated, readError)
+         || finalVersion != zoneVersion || finalReady != 1.0)
+      {
+         SchedulePendingSignalRetry(stateIndex, "signal ou journal de zones modifié pendant la lecture");
+         return;
+      }
+
       bool buy = buyArrow != EMPTY_VALUE && MathIsValidNumber(buyArrow);
       bool sell = sellArrow != EMPTY_VALUE && MathIsValidNumber(sellArrow);
       if(buy == sell)
@@ -2412,6 +2626,7 @@ void ProcessPendingSignal(const int stateIndex)
       TimeframeStates[stateIndex].pendingTp1 = tp1;
       TimeframeStates[stateIndex].pendingTp2 = tp2;
       TimeframeStates[stateIndex].pendingForce = force;
+      TimeframeStates[stateIndex].pendingZoneVersion = zoneVersion;
       TimeframeStates[stateIndex].pendingSignalPrepared = true;
       if(!SavePendingSignal(stateIndex))
       {
@@ -2435,6 +2650,7 @@ void ProcessPendingSignal(const int stateIndex)
                                      TimeframeStates[stateIndex].pendingTp1,
                                      TimeframeStates[stateIndex].pendingTp2,
                                      TimeframeStates[stateIndex].pendingForce,
+                                     TimeframeStates[stateIndex].pendingZoneVersion,
                                      retryable);
    if(submitted || !retryable)
    {
@@ -2596,13 +2812,23 @@ void ManagePartialTarget(const ulong ticket, const ulong positionId,
       return;
    }
    double targetVolume = record.target > 0.0 ? record.target
-                         : NormalizeVolumeDown(currentVolume * InpTp1ClosePercent / 100.0);
+                         : PartialTargetVolume(currentVolume);
    double closedVolume = record.closed;
    double partialVolume = NormalizeVolumeDown(targetVolume - closedVolume);
-   double remaining = NormalizeVolumeDown(currentVolume - partialVolume);
+   double remaining = currentVolume - partialVolume;
    double minVolume = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
-   if(partialVolume < minVolume || remaining < minVolume)
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(!MathIsValidNumber(currentVolume) || !MathIsValidNumber(minVolume) || minVolume <= 0.0
+      || !MathIsValidNumber(step) || step <= 0.0
+      || partialVolume < minVolume - step * 1.0e-7
+      || remaining < minVolume - step * 1.0e-7
+      || MathAbs(remaining / step - MathRound(remaining / step)) >= 1.0e-6)
+   {
+      GlobalVariableSet(warningKey, (double)TimeCurrent());
+      Print("SWRobots : clôture TP1 impossible avec le volume actuel et les contraintes du broker ; "
+            "TP2 serveur conservé, intervention manuelle nécessaire.");
       return;
+   }
    record.sequence++;
    record.target = targetVolume;
    record.phase = SW_JOURNAL_PENDING;
@@ -2612,6 +2838,8 @@ void ManagePartialTarget(const ulong ticket, const ulong positionId,
       Print("SWRobots : sauvegarde de la clôture TP1 impossible : ", GetLastError());
       return;
    }
+   PrintFormat("SWRobots : demande TP1 de %.2f%% du volume actuel après arrondi ; exécution non garantie.",
+               100.0 * partialVolume / currentVolume);
    if(!ClosePartial(ticket, positionId, _Symbol, type, partialVolume))
    {
       PrintFormat("SWRobots : clôture TP1 non confirmée (%u - %s) ; "
@@ -2783,6 +3011,21 @@ int OnInit()
       return INIT_PARAMETERS_INCORRECT;
    }
 
+   if(StringLen(AccountInfoString(ACCOUNT_SERVER)) == 0
+      || AccountInfoInteger(ACCOUNT_LOGIN) <= 0)
+   {
+      Print("SWRobots : identité de compte indisponible ; initialisation refusée.");
+      return INIT_FAILED;
+   }
+   LegacyStateManagementOnly = HasLegacyInstanceState();
+   if(LegacyStateManagementOnly)
+   {
+      Print("SWRobots : ancien état sans identité serveur détecté ; mode gestion seule activé. "
+            "Les positions récupérables continuent d’être gérées, aucun nouvel ordre ne sera placé. "
+            "Vérifiez les signaux et ordres en attente avant de sauvegarder puis supprimer "
+            "manuellement les anciennes variables I.");
+   }
+
    if(!EnsureSignalJournalDirectory())
       return INIT_FAILED;
 
@@ -2877,12 +3120,16 @@ void OnDeinit(const int reason)
 
 void RunCycle()
 {
+   bool ready = ConnectedAndReady();
+   if(ready)
+   {
+      CancelPendingOrdersWhenPaused();
+      ManageOpenPositions();
+   }
    CaptureMissedSignalHistory();
    SyncActiveSignalMarker();
-   if(!ConnectedAndReady())
+   if(!ready || LegacyStateManagementOnly)
       return;
-   CancelPendingOrdersWhenPaused();
-   ManageOpenPositions();
    for(int i = 0; i < TimeframeCount; ++i)
       PollClosedBar(i);
 }

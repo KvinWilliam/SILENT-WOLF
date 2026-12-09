@@ -24,7 +24,7 @@ for (const path of [
   const exitContext = {
     LastExitProcessedBarTime: 0, time: [0, 100], confirmationIndex: 1,
     ActiveSignalDirection: 1, ActiveSignalTime: 50, exitDirection: -1,
-    confirmedPatternResult: true, IndicatorDataPending: true,
+    confirmedPatternResult: true, IndicatorDataPending: true, InpEnableElderRay: false,
   };
   vm.runInNewContext(exitBlock, exitContext);
   assert.equal(exitContext.ActiveSignalDirection, 1);
@@ -52,34 +52,15 @@ for (const path of [
     .replace("void RaiseAlert(const string message)", "function RaiseAlert(message)")
     .replace(/\bdatetime\s+/g, "let ");
   const context = {
-    InpEnablePush: true, InpEnableAlertPopup: false, InpEnableSound: false,
-    InpEnableEmail: false, TERMINAL_NOTIFICATIONS_ENABLED: 1, MQL_TESTER: 2,
-    notificationsEnabled: true, tester: false, sendOk: true, sent: [], messages: [],
-    TerminalInfoInteger: () => context.notificationsEnabled,
-    MQLInfoInteger: () => context.tester,
-    ResetLastError: () => {},
-    GetLastError: () => 4517,
-    SendNotification: text => { context.sent.push(text); return context.sendOk; },
-    StringSubstr: (text, start, count) => text.substring(start, start + count),
-    Print: (...args) => context.messages.push(args.join("")),
+    calls: [],
+    EnqueueMultiAlert: message => context.calls.push(["enqueue", message]),
+    DrainMultiAlerts: () => context.calls.push(["drain"]),
   };
   vm.createContext(context);
   vm.runInContext(body, context);
-  context.RaiseAlert("x".repeat(300));
-  assert.equal(context.sent.length, 1);
-  assert.equal(context.sent[0].length, 255);
-  context.tester = true;
-  context.RaiseAlert("test");
-  assert.equal(context.sent.length, 1);
-  assert.match(context.messages.at(-1), /testeur MT5/);
-  context.tester = false;
-  context.notificationsEnabled = false;
-  context.RaiseAlert("test");
-  assert.equal(context.sent.length, 1);
-  assert.match(context.messages.at(-1), /notifications MT5 ne sont pas activées/);
-  context.notificationsEnabled = true;
-  context.sendOk = false;
-  context.RaiseAlert("test");
-  assert.match(context.messages.at(-1), /4517/);
+  context.RaiseAlert("entry");
+  assert.deepEqual(context.calls, [["enqueue", "entry"], ["drain"]]);
+  assert(!body.includes("SendNotification"));
+  assert(!body.includes("RaiseAlertWithoutPush"));
   console.log(path + ": alert cases passed");
 }

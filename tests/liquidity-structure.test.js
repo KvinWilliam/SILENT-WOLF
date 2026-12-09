@@ -104,7 +104,7 @@ for (const path of [
     AutoLiquidityPeriodStates: Array(6).fill(1), AutoLiquidityPeriodPending: false,
     RefreshAutoLiquidityPeriods: (signal, t) => { ctx.AutoLiquidityPeriodTime = t[signal]; return true; },
     UpdateSweepLines: () => {},
-    LatestSignalDirection: 0, LatestEntry1Price: 0,
+    LatestSignalDirection: 0, LatestSignalName: "", LatestEntry1Price: 0,
     AutoLiquidityNextEmaWarning: 0, SwEma: [0, 1, 2],
     emaDirections: ["BAISS", "BAISS", "BAISS"],
     SwEmaDirection: (handle, shift) => (ctx.emaByShift?.[shift] ?? ctx.emaDirections)[handle],

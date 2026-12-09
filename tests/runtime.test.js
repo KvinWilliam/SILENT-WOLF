@@ -30,7 +30,9 @@ for (const path of [
   const calculate = extract(source, "OnCalculate", "int");
   assert.match(calculate, /if\(!RefreshChartZones\(\)\)[\s\S]*?SignalReadyBuffer\[1\] = 0\.0;\s*return 0;/);
   assert.match(calculate, /if\(!RefreshZonesIfChanged\(zonesChanged\)\)[\s\S]*?SignalReadyBuffer\[1\] = 0\.0;\s*return 0;/);
-  const zones = extract(source, "RefreshChartZones");
+  const zoneWrapper = extract(source, "RefreshChartZones");
+  assert.match(zoneWrapper, /int file = OpenZoneHistory\(\);[\s\S]*?RefreshChartZonesLocked\(file\)[\s\S]*?CloseZoneHistory\(file, ok\)/);
+  const zones = extract(source, "RefreshChartZonesLocked");
   assert.match(zones, /ChartSymbol\(sourceChart\) != _Symbol/);
   assert.match(zones, /ObjectsTotal\(sourceChart, 0, OBJ_RECTANGLE\)/);
   assert.match(zones, /if\(objectCount < 0\)/);
@@ -63,16 +65,22 @@ for (const path of [
 
   const handlesCode = extract(source, "SwInitHandles")
     .replace("bool SwInitHandles()", "function SwInitHandles()")
+    .replace("int forcePeriods[2] = {InpForceIndexShortPeriod, InpForceIndexTrendPeriod};",
+      "let forcePeriods = [InpForceIndexShortPeriod, InpForceIndexTrendPeriod];")
     .replace(/\bint\s+/g, "let ");
   const handles = {
     INVALID_HANDLE: -1, SwRsi7: [-1], SwRsi14: [-1], SwEma: [-1, -1, -1],
-    SwNextHandleRetry: 0, _Symbol: "EURUSD", _Period: 5, PRICE_CLOSE: 0, MODE_EMA: 0,
+    SwForceIndex: [-1, -1], InpForceIndexShortPeriod: 2, InpForceIndexTrendPeriod: 13,
+    SwElderEma: -1, InpElderEmaPeriod: 13,
+    SwNextHandleRetry: 0, _Symbol: "EURUSD", _Period: 5, PRICE_CLOSE: 0, MODE_EMA: 0, VOLUME_TICK: 1,
     fail: true, calls: [],
     iRSI: (_s, _tf, period) => {
       handles.calls.push(`RSI${period}`);
       return period === 7 && handles.fail ? -1 : period;
     },
     iMA: (_s, _tf, period) => { handles.calls.push(`EMA${period}`); return period; },
+    iForce: (_s, _tf, period) => { handles.calls.push(`FI${period}`); return period + 100; },
+    VOLUME_TICK: 1,
     TimeLocal: () => 100, Print: () => {}, SwTimeframeName: () => "M5",
     GetLastError: () => 0,
   };
@@ -81,6 +89,8 @@ for (const path of [
   handles.SwInitHandles();
   assert.equal(handles.SwNextHandleRetry, 160);
   assert.equal(handles.SwRsi7[0], -1);
+  assert.equal(handles.SwElderEma, 13);
+  assert.deepEqual(Array.from(handles.SwForceIndex), [102, 113]);
   handles.calls.length = 0;
   handles.fail = false;
   handles.SwInitHandles();
@@ -138,12 +148,17 @@ for (const path of [
     assert.match(sessions, /CopyLow\(_Symbol, PERIOD_M5, t1, t2c, lo\) != n/);
     const timerCode = extract(source, "OnTimer", "void")
       .replace("void OnTimer()", "function OnTimer()")
+      .replace("FlushPendingZoneHistoryEvents()", "pendingReady")
+      .replace("RefreshZonesIfChanged(zonesChanged)", "(zonesChanged = timerZonesChanged, timerZonesReady)")
       .replace(/\b(?:bool|datetime)\s+/g, "let ");
     const timer = {
       LastSessionDrawBar: 0, NextSessionRetry: 0, SignalsDirty: false, m5: 100, now: 100,
       success: true, draws: [], TimeLocal: () => timer.now,
-      RefreshZonesIfChanged: () => true,
-      ZoneHistoryObservationFailed: false, UpdateMultiAlerts: () => {}, ReleaseMultiAlerts: () => {},
+      timerZonesChanged: false, timerZonesReady: true, pendingReady: true, releases: 0, updates: 0,
+      SignalReadyBuffer: [0, 1], ArraySize: value => value.length,
+      ZoneHistoryObservationFailed: false, UpdateMultiAlerts: () => { timer.updates++; },
+      DrainMultiAlerts: () => {},
+      ReleaseMultiAlerts: () => { timer.releases++; },
       iTime: () => timer.m5, _Symbol: "EURUSD", PERIOD_M5: 5,
       DrawTradingSessions: currentOnly => { timer.draws.push(Boolean(currentOnly)); return timer.success; },
       SwRefreshInfo: () => {}, UpdateSweepLines: () => {}, InpShowTable: false,
@@ -167,6 +182,25 @@ for (const path of [
     timer.OnTimer();
     assert.equal(timer.draws.at(-1), false, "full history must be retried after failure");
     assert.equal(timer.LastSessionDrawBar, 110);
+    const updatesBeforePendingFailure = timer.updates;
+    timer.pendingReady = false;
+    timer.SignalReadyBuffer[1] = 1;
+    timer.OnTimer();
+    assert.equal(timer.SignalReadyBuffer[1], 0, "queued zone events keep signal readiness blocked");
+    assert.equal(timer.updates, updatesBeforePendingFailure,
+      "alerts remain blocked until queued zone events are archived");
+    timer.pendingReady = true;
+    const updatesBeforeFailure = timer.updates;
+    timer.timerZonesReady = false;
+    timer.OnTimer();
+    assert.equal(timer.SignalReadyBuffer[1], 0, "an unavailable journal invalidates readiness");
+    assert.equal(timer.releases, 2, "an unavailable journal releases alert readers");
+    assert.equal(timer.updates, updatesBeforeFailure, "alerts do not run without the journal");
+    timer.timerZonesReady = true;
+    timer.timerZonesChanged = true;
+    timer.OnTimer();
+    assert.equal(timer.releases, 3, "zone changes release alert readers");
+    assert.equal(timer.updates, updatesBeforeFailure + 1);
 
     let pruneCode = extract(source, "PruneTradingSessions")
       .replace("bool PruneTradingSessions()", "function PruneTradingSessions()")
@@ -393,11 +427,11 @@ console.log("SWRobots: indicator handle cases passed");
 
 const schema = [...fs.readFileSync("MQL5/Indicators/Forex/silentwolfforex.mq5", "utf8")
   .matchAll(/^input\s+(?!group)(\w+)\s+(\w+)/gm)]
-  .slice(0, 37)
+  .slice(0, 43)
   .map(([, type]) => type.startsWith("ENUM_") ? "TYPE_INT" : `TYPE_${type.toUpperCase()}`);
 const indexSchema = [...fs.readFileSync("MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5", "utf8")
   .matchAll(/^input\s+(?!group)(\w+)\s+(\w+)/gm)]
-  .slice(0, 37)
+  .slice(0, 43)
   .map(([, type]) => type.startsWith("ENUM_") ? "TYPE_INT" : `TYPE_${type.toUpperCase()}`);
 assert.deepEqual(indexSchema, schema);
 let configCode = extract(robot, "RefreshIndicatorConfiguration")
@@ -413,6 +447,13 @@ const visualParams = [makeParam("TYPE_STRING"), ...schema.map(makeParam)];
 visualParams[0].string_value = "Indicators\\Forex\\silentwolfforex.ex5";
 visualParams[3].double_value = 4;
 visualParams[5].string_value = "custom-buy-prefix";
+visualParams[38].string_value = "M15,H1";
+visualParams[39].integer_value = 0;
+visualParams[40].integer_value = 1;
+visualParams[41].integer_value = 17;
+visualParams[42].integer_value = 4;
+visualParams[43].integer_value = 25;
+visualParams.push(makeParam("TYPE_INT"));
 const config = {
   SW_SOURCE_AUTO: 0, SW_SOURCE_FOREX: 1, SW_SOURCE_INDICES: 2, InpIndicatorSource: 0,
   INVALID_HANDLE: -1, IND_CUSTOM: 3, IndicatorConfig: [], LastIndicatorWarningTime: 0,
@@ -440,6 +481,9 @@ assert.equal(config.IndicatorConfig[1].integer_value, 1);
 assert.equal(config.IndicatorConfig[2].integer_value, 123);
 assert.equal(config.IndicatorConfig[3].double_value, 4);
 assert.equal(config.IndicatorConfig[5].string_value, "custom-buy-prefix");
+assert.equal(config.IndicatorConfig[38].string_value, "M15,H1");
+assert.deepEqual(Array.from(config.IndicatorConfig.slice(39, 44), p => p.integer_value), [0, 1, 17, 4, 25]);
+assert.equal(config.IndicatorConfig.length, 44, "session inputs are not propagated");
 const newParams = config.visualParams;
 const legacyParams = newParams.map(value => ({ ...value }));
 legacyParams.splice(5, 0, ...Array.from({ length: 6 }, () => makeParam("TYPE_INT")));
@@ -695,7 +739,7 @@ const partialCode = extract(robot, "ManagePartialTarget", "void")
 const state = new Map();
 const journals = new Map();
 const partial = {
-  InpTp1ClosePercent: 50, _Symbol: "TEST", SYMBOL_VOLUME_MIN: 1,
+  InpTp1ClosePercent: 50, _Symbol: "TEST", SYMBOL_VOLUME_MIN: 1, SYMBOL_VOLUME_STEP: 2,
   SW_JOURNAL_READY: 0, SW_JOURNAL_PENDING: 1, SW_JOURNAL_DONE: 2,
   PositionStateKey: (id, field) => `${id}.${field}`,
   SignalJournalPath: (time, tf) => `${time}.${tf}`,
@@ -714,12 +758,13 @@ const partial = {
   GlobalVariableSet: (key, value) => { state.set(key, value); return 1; },
   GlobalVariableDel: key => state.delete(key), GlobalVariablesFlush: () => {},
   NormalizeVolumeDown: volume => Math.floor((volume + 1e-9) * 10) / 10,
+  PartialTargetVolume: volume => Math.floor((volume * 0.5 + 1e-9) * 10) / 10,
   SymbolInfoDouble: () => 0.1, TimeCurrent: () => 1,
   GetLastError: () => 0, Print: () => {}, PrintFormat: () => {},
   Trade: { ResultVolume: () => partial.executed, ResultRetcode: () => 0,
     ResultRetcodeDescription: () => "" },
   ClosePartial: (_, __, ___, ____, volume) => { partial.requests.push(volume); return partial.ok; },
-  MathIsValidNumber: Number.isFinite,
+  MathIsValidNumber: Number.isFinite, MathAbs: Math.abs, MathRound: Math.round,
   executed: 0.4, requests: [], ok: true, writeOk: true,
 };
 vm.createContext(partial);
