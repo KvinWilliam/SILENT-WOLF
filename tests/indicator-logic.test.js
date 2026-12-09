@@ -335,9 +335,9 @@ for (const path of paths) {
   assert(!/VWAP|Vwap|vwap/.test(source));
   assert.equal((source.match(/BullishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
   assert.equal((source.match(/BearishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
-  assert(source.includes("#property indicator_buffers 8"));
+  assert(source.includes("#property indicator_buffers 9"));
   assert(source.includes("#property indicator_plots   2"));
-  assert.equal((source.match(/SetIndexBuffer\([0-7],/g) || []).length, 8);
+  assert.equal((source.match(/SetIndexBuffer\([0-8],/g) || []).length, 9);
   assert(source.includes("SignalEntryBuffer[latestSignalIndex] = LatestEntry1Price;"));
   assert(source.includes("SignalStopBuffer[latestSignalIndex] = LatestStopPrice;"));
   assert(source.includes("SignalTp1Buffer[latestSignalIndex] = LatestTakeProfit1;"));
@@ -350,6 +350,7 @@ for (const path of paths) {
   assert(robotSource.includes("const int SW_BUFFER_TP1 = 4;"));
   assert(robotSource.includes("const int SW_BUFFER_TP2 = 5;"));
   assert(robotSource.includes("const int SW_BUFFER_FORCE = 6;"));
+  assert(robotSource.includes("const int SW_BUFFER_ZONE_VERSION = 8;"));
   assert(robotSource.includes('#property tester_indicator "Silent Wolf Trading\\\\silentwolfforex.ex5"'));
   assert(robotSource.includes('#property tester_indicator "Silent Wolf Trading\\\\silentwolfindices.ex5"'));
   assert(robotSource.includes('input string InpMonitoredTimeframes = "M5,M15,M30,H1,H4";'));
@@ -365,9 +366,13 @@ const orderContext = {
   EMPTY_VALUE: Infinity, _Point: 0.01, _Digits: 2, _Symbol: "TEST",
   InpMinimumSignalForce: 55, InpMagicNumber: 1, InpDeviationPoints: 20,
   IndicatorConfig: Array.from({ length: 44 }, () => ({ integer_value: 0 })),
-  ArraySize: value => value.length, blockedZones: false,
+  ArraySize: value => value.length, blockedZones: false, INVALID_HANDLE: -1,
+  SW_ZONE_KEY_PARAMETER: 37, zoneVersion: 123,
+  OpenSignalZoneHistory: version => !orderContext.blockedZones && version === orderContext.zoneVersion ? 1 : -1,
+  VisualZoneHistoryReady: version => version === orderContext.zoneVersion,
   SwZoneCoordinationPath: () => "journal",
   SwZoneHistoryUnblocked: () => !orderContext.blockedZones,
+  FileClose: () => {}, ResetLastError: () => {}, GetLastError: () => 0,
   RefreshIndicatorConfiguration: () => true,
   InpTp1ClosePercent: 50, NormalizeVolumeDown: volume => volume,
   PartialTargetVolume: volume => volume / 2,
@@ -386,7 +391,7 @@ const orderContext = {
   calculateVolume: requirePartial => { orderContext.requirePartial = requirePartial; return true; },
   StoreSignalState: (...args) => { orderContext.stored = args; return true; },
   SignalComment: () => "signal", TradeResultAccepted: () => true,
-  DoubleToString: value => String(value), PrintFormat: () => {},
+  DoubleToString: value => String(value), PrintFormat: () => {}, Print: () => {},
   Trade: {
     SetExpertMagicNumber: () => {}, SetDeviationInPoints: () => {},
     SetTypeFillingBySymbol: () => {},
@@ -398,9 +403,10 @@ vm.createContext(orderContext);
 vm.runInContext(translate(extract(robotSource, "ValidSignalPrices")), orderContext);
 let orderCode = extract(robotSource, "PlaceSignalOrderLocked")
   .replace(/bool PlaceSignalOrderLocked\([\s\S]*?\)\n\{/,
-    "function PlaceSignalOrder(signalTime, timeframe, direction, entry, stop, tp1, tp2, force)\n{")
+    "function PlaceSignalOrder(signalTime, timeframe, direction, entry, stop, tp1, tp2, force, zoneVersion = 123)\n{")
   .replace("MqlTick tick;", "let tick = {};")
   .replace("MqlTick submissionTick;", "let submissionTick = {};")
+  .replace(/\(double\)\(ulong\)zoneVersion/g, "Math.trunc(zoneVersion)")
   .replace(/\(int\)/g, "")
   .replace("SymbolInfoInteger(_Symbol, SYMBOL_EXPIRATION_MODE, expirationMode)",
     "((expirationMode = SYMBOL_EXPIRATION_DAY), true)")
@@ -427,6 +433,10 @@ orderContext.blockedZones = true;
 orderContext.order = null;
 assert.equal(orderContext.PlaceSignalOrder(1, 5, 1, 100, 98, 104, Infinity, 80), false);
 assert.equal(orderContext.order, null, "pending zone observations prevent broker submission");
+orderContext.blockedZones = false;
+orderContext.zoneVersion++;
+assert.equal(orderContext.PlaceSignalOrder(1, 5, 1, 100, 98, 104, Infinity, 80), false);
+assert.equal(orderContext.order, null, "a prepared signal cannot use a changed zone journal");
 const manageCode = extract(robotSource, "ManageOpenPositionsLocked");
 assert.match(manageCode, /if\(tp2 != tp1 && tp1Reached && !HasPendingEntryForSymbol\(\)\)\s+ManagePartialTarget/);
 console.log("SWRobots: single and two target cases passed");

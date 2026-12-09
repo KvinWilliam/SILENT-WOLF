@@ -1,7 +1,7 @@
 #property strict
 #property indicator_chart_window
 #property version   "1.00"
-#property indicator_buffers 8
+#property indicator_buffers 9
 #property indicator_plots   2
 
 #property indicator_label1  "Bullish pin bar fusion"
@@ -14,7 +14,7 @@
 #property indicator_color2  clrTomato
 #property indicator_width2  2
 
-// Buffers 2..7 are machine-readable values for SWRobots, not chart plots.
+// Buffers 2..8 are machine-readable values for SWRobots, not chart plots.
 
 enum ENUM_STOP_BUFFER_MODE
 {
@@ -168,6 +168,7 @@ double SignalTp1Buffer[];
 double SignalTp2Buffer[];
 double SignalForceBuffer[];
 double SignalReadyBuffer[];
+double SignalZoneVersionBuffer[];
 int StructuralDirection[];
 int StructuralExtremeIndex[];
 double StructuralHighLatest[], StructuralHighPrevious[];
@@ -4590,6 +4591,7 @@ int OnInit()
    SetIndexBuffer(5, SignalTp2Buffer, INDICATOR_DATA);
    SetIndexBuffer(6, SignalForceBuffer, INDICATOR_DATA);
    SetIndexBuffer(7, SignalReadyBuffer, INDICATOR_DATA);
+   SetIndexBuffer(8, SignalZoneVersionBuffer, INDICATOR_DATA);
    ArraySetAsSeries(BullishBuffer, true);
    ArraySetAsSeries(BearishBuffer, true);
    ArraySetAsSeries(SignalEntryBuffer, true);
@@ -4598,6 +4600,7 @@ int OnInit()
    ArraySetAsSeries(SignalTp2Buffer, true);
    ArraySetAsSeries(SignalForceBuffer, true);
    ArraySetAsSeries(SignalReadyBuffer, true);
+   ArraySetAsSeries(SignalZoneVersionBuffer, true);
    PlotIndexSetInteger(0, PLOT_ARROW, 233);
    PlotIndexSetInteger(1, PLOT_ARROW, 234);
    PlotIndexSetInteger(0, PLOT_DRAW_TYPE, DRAW_NONE);
@@ -4730,6 +4733,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
          ArrayInitialize(SignalTp2Buffer, EMPTY_VALUE);
          ArrayInitialize(SignalForceBuffer, EMPTY_VALUE);
          ArrayInitialize(SignalReadyBuffer, EMPTY_VALUE);
+         ArrayInitialize(SignalZoneVersionBuffer, EMPTY_VALUE);
       }
       for(int bar = 0; bar < 2; ++bar)
       {
@@ -4741,6 +4745,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
          SignalTp2Buffer[bar] = EMPTY_VALUE;
          SignalForceBuffer[bar] = EMPTY_VALUE;
          SignalReadyBuffer[bar] = 1.0;
+         SignalZoneVersionBuffer[bar] = EMPTY_VALUE;
       }
       if(prev_calculated == 0 || LastBarTime != time[0])
       {
@@ -4886,6 +4891,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       ArrayInitialize(SignalTp2Buffer, EMPTY_VALUE);
       ArrayInitialize(SignalForceBuffer, EMPTY_VALUE);
       ArrayInitialize(SignalReadyBuffer, EMPTY_VALUE);
+      ArrayInitialize(SignalZoneVersionBuffer, EMPTY_VALUE);
    }
    else
    {
@@ -5288,6 +5294,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    else
       NextDataRetryMs = 0;
 
+   SignalZoneVersionBuffer[1] = (double)ZoneHistoryFileBytes;
    SignalReadyBuffer[1] = IndicatorDataPending ? 0.0 : 1.0;
    return rates_total;
 }
@@ -5382,6 +5389,8 @@ void OnChartEvent(const int id, const long &lparam,
          || StringFind(sparam, InpBearishZonePrefix) == 0)
       {
          SignalsDirty = true;
+         if(ArraySize(SignalReadyBuffer) > 1)
+            SignalReadyBuffer[1] = 0.0;
          if(!InpInternalBufferOnly)
            ReleaseMultiAlerts();
          if(!InpInternalBufferOnly && !ZoneHistoryObservationFailed)

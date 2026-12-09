@@ -208,3 +208,139 @@ test("first startup refuses to adopt an unavailable closed bar", () => {
   assert.match(init, /lastProcessedSignalTime = iTime\(_Symbol, timeframe, 1\);[\s\S]*?lastProcessedSignalTime <= 0[\s\S]*?return INIT_FAILED;[\s\S]*?SaveLastProcessedSignalTime/);
   assert.match(init, /GlobalVariableGet\(lastKey\);[\s\S]*?lastProcessedSignalTime <= 0[\s\S]*?return INIT_FAILED;/);
 });
+
+test("zone journal lock rejects stale or uncertain versions", () => {
+  const code = extract("OpenSignalZoneHistory", "int")
+    .replace("int OpenSignalZoneHistory(const double expectedVersion, bool &retryable)", "function OpenSignalZoneHistory(expectedVersion)")
+    .replace(/\(double\)\(ulong\)expectedVersion/g, "Math.trunc(expectedVersion)")
+    .replace(/\(ulong\)/g, "")
+    .replace(/\b(?:string|int|ulong)\s+/g, "let ");
+  const c = {
+    INVALID_HANDLE: -1, SW_ZONE_KEY_PARAMETER: 37, _Symbol: "EURUSD",
+    IndicatorConfig: Array.from({ length: 38 }, () => ({ string_value: "key" })),
+    FILE_READ: 1, FILE_BIN: 2, FILE_COMMON: 4, ArraySize: value => value.length,
+    MathIsValidNumber: Number.isFinite, SwZoneCoordinationPath: (symbol, key) => `${symbol}.${key}`,
+    unblocked: true, failOpen: false, failSize: false, size: 96, error: 0, closed: 0,
+    SwZoneHistoryUnblocked: () => c.unblocked,
+    FileOpen: (path, flags) => {
+      assert.equal(path, "EURUSD.key");
+      assert.equal(flags, 7, "the journal must be opened exclusively without creating it");
+      return c.failOpen ? -1 : 7;
+    },
+    ResetLastError: () => { c.error = 0; },
+    GetLastError: () => c.error,
+    FileSize: () => { if (c.failSize) c.error = 5001; return c.size; },
+    FileClose: () => { c.closed++; }, Print() {},
+  };
+  vm.createContext(c);
+  vm.runInContext(code, c);
+  assert.equal(c.OpenSignalZoneHistory(96), 7);
+  assert.equal(c.OpenSignalZoneHistory(95), -1);
+  assert.equal(c.retryable, false, "a changed journal invalidates rather than retries the old signal");
+  assert.equal(c.closed, 1, "mismatched journal releases the lock");
+  c.failSize = true;
+  assert.equal(c.OpenSignalZoneHistory(96), -1);
+  assert.equal(c.retryable, true, "an unreadable journal is retried");
+  c.failSize = false;
+  c.failOpen = true;
+  assert.equal(c.OpenSignalZoneHistory(96), -1);
+  c.failOpen = false;
+  c.unblocked = false;
+  assert.equal(c.OpenSignalZoneHistory(96), -1);
+  assert.equal(c.retryable, true, "pending observations are retried");
+  assert.equal(c.OpenSignalZoneHistory(-1), -1);
+  assert.equal(c.OpenSignalZoneHistory(1.5), -1);
+  assert.equal(c.OpenSignalZoneHistory(9007199254740992), -1);
+  let checks = 0;
+  c.SwZoneHistoryUnblocked = () => ++checks === 1;
+  const closes = c.closed;
+  assert.equal(c.OpenSignalZoneHistory(96), -1);
+  assert.equal(c.retryable, true);
+  assert.equal(c.closed, closes + 1, "a marker appearing after opening releases the lock");
+  const pending = extract("ProcessPendingSignal", "void");
+  assert.match(pending, /SW_BUFFER_ZONE_VERSION[\s\S]*SW_BUFFER_ZONE_VERSION[\s\S]*finalVersion != zoneVersion/);
+  assert.match(pending, /pendingZoneVersion = zoneVersion/);
+  const submit = extract("PlaceSignalOrderLocked", "bool");
+  assert.ok(submit.indexOf("OpenSignalZoneHistory(zoneVersion, retryable)") < submit.indexOf("Trade.BuyLimit("));
+  assert.ok(submit.indexOf("FileClose(zoneFile)", submit.indexOf("Trade.BuyLimit(")) > submit.indexOf("Trade.SellLimit("));
+});
+
+test("zone key parameter follows the indicator input layout", () => {
+  for (const path of [
+    "MQL5/Indicators/Forex/silentwolfforex.mq5",
+    "MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5",
+  ]) {
+    const indicator = fs.readFileSync(path, "utf8");
+    const inputs = [...indicator.matchAll(/^input\s+\w+\s+(\w+)/gm)].map(match => match[1]);
+    assert.equal(inputs.indexOf("InpZoneHistoryKey") + 1, 37, path);
+    assert.match(indicator, /SignalZoneVersionBuffer\[1\] = \(double\)ZoneHistoryFileBytes;\s*SignalReadyBuffer\[1\]/);
+  }
+});
+
+test("the source indicator must confirm the same ready zone version", () => {
+  const code = extract("VisualZoneHistoryReady", "bool")
+    .replace("bool VisualZoneHistoryReady(const double expectedVersion)", "function VisualZoneHistoryReady(expectedVersion)")
+    .replace(/\b(?:string|int|double|bool)\s+/g, "let ")
+    .replace(/ReadSignalBuffer\(handle, (SW_BUFFER_\w+), 1, (\w+)\)/g,
+      "ReadSignalBuffer(handle, $1, value => $2 = value)");
+  const c = {
+    SW_BUFFER_READY: 7, SW_BUFFER_ZONE_VERSION: 8, EMPTY_VALUE: Infinity,
+    INVALID_HANDLE: -1, names: ["silentwolfforex"], ready: 1, version: 96, released: 0,
+    ChartIndicatorsTotal: () => c.names.length,
+    ChartIndicatorName: (_, __, i) => c.names[i],
+    ChartIndicatorGet: () => 10,
+    ReadSignalBuffer: (_, buffer, assign) => { assign(buffer === 7 ? c.ready : c.version); return true; },
+    IndicatorRelease: () => { c.released++; },
+  };
+  vm.createContext(c);
+  vm.runInContext(code, c);
+  assert.equal(c.VisualZoneHistoryReady(96), true);
+  c.ready = 0;
+  assert.equal(c.VisualZoneHistoryReady(96), false);
+  c.ready = 1;
+  c.version = 97;
+  assert.equal(c.VisualZoneHistoryReady(96), false);
+  c.names.push("silentwolfindices");
+  assert.equal(c.VisualZoneHistoryReady(96), false);
+  assert.equal(c.released, 3);
+});
+
+test("pending zone version survives restart and missing legacy versions fail closed", () => {
+  const save = extract("SavePendingSignal", "bool")
+    .replace("bool SavePendingSignal(const int stateIndex)", "function SavePendingSignal(stateIndex)")
+    .replace(/\(double\)/g, "")
+    .replace(/\b(?:string|bool)\s+/g, "let ");
+  const restore = extract("RestorePendingSignal", "bool")
+    .replace("bool RestorePendingSignal(const int stateIndex)", "function RestorePendingSignal(stateIndex)")
+    .replace(/GlobalVariableGet\((PendingSignalKey\(stateIndex, "\w+"\)), (\w+)\)/g,
+      "GlobalVariableGet($1, value => $2 = value)")
+    .replace(/\(double\)\(datetime\)signalTime/g, "Math.trunc(signalTime)")
+    .replace(/\((?:datetime|int)\)/g, "")
+    .replace(/\b(?:string|double|datetime)\s+/g, "let ");
+  const vars = new Map();
+  const c = {
+    EMPTY_VALUE: Number.MAX_VALUE, MathIsValidNumber: Number.isFinite,
+    TimeframeStates: [{ timeframe: 5, pendingSignalBarTime: 100, pendingSignalDirection: 1,
+      pendingEntry: 100, pendingStop: 98, pendingTp1: 104, pendingTp2: 106,
+      pendingForce: 80, pendingZoneVersion: 96, lastProcessedSignalTime: 90 }],
+    PendingSignalKey: (_, field) => field,
+    GlobalVariableCheck: key => vars.has(key),
+    GlobalVariableSet: (key, value) => { vars.set(key, value); return 1; },
+    GlobalVariableGet: (key, assign) => {
+      if (assign === undefined) return vars.get(key);
+      if (!vars.has(key)) return false;
+      assign(vars.get(key)); return true;
+    },
+    GlobalVariablesFlush() {}, EnumToString: String, Print() {},
+  };
+  vm.createContext(c);
+  vm.runInContext(save + "\n" + restore, c);
+  assert.equal(c.SavePendingSignal(0), true);
+  c.TimeframeStates[0].pendingZoneVersion = -1;
+  assert.equal(c.RestorePendingSignal(0), true);
+  assert.equal(c.TimeframeStates[0].pendingZoneVersion, 96);
+  vars.delete("ZONE");
+  assert.equal(c.RestorePendingSignal(0), true);
+  assert.equal(c.TimeframeStates[0].pendingZoneVersion, -1,
+    "old prepared signals have no trusted zone version");
+});

@@ -37,6 +37,8 @@ const int SW_BUFFER_TP1 = 4;
 const int SW_BUFFER_TP2 = 5;
 const int SW_BUFFER_FORCE = 6;
 const int SW_BUFFER_READY = 7;
+const int SW_BUFFER_ZONE_VERSION = 8;
+const int SW_ZONE_KEY_PARAMETER = 37;
 
 #define SW_MAX_TIMEFRAMES 21
 #define SW_ERROR_FILE_NOT_FOUND 5019
@@ -57,6 +59,7 @@ struct SwTimeframeState
    double pendingTp1;
    double pendingTp2;
    double pendingForce;
+   double pendingZoneVersion;
    datetime missedScanAfterTime;
    bool missedScanEnabled;
 };
@@ -955,7 +958,9 @@ bool SavePendingSignal(const int stateIndex)
                 && GlobalVariableSet(PendingSignalKey(stateIndex, "TP2"),
                                      TimeframeStates[stateIndex].pendingTp2) != 0
                 && GlobalVariableSet(PendingSignalKey(stateIndex, "FORCE"),
-                                     TimeframeStates[stateIndex].pendingForce) != 0;
+                                     TimeframeStates[stateIndex].pendingForce) != 0
+                && GlobalVariableSet(PendingSignalKey(stateIndex, "ZONE"),
+                                     TimeframeStates[stateIndex].pendingZoneVersion) != 0;
    GlobalVariablesFlush();
    if(!saved || GlobalVariableSet(readyKey, 1.0) == 0)
       return false;
@@ -1002,6 +1007,14 @@ bool RestorePendingSignal(const int stateIndex)
    TimeframeStates[stateIndex].pendingTp1 = tp1;
    TimeframeStates[stateIndex].pendingTp2 = tp2;
    TimeframeStates[stateIndex].pendingForce = force;
+   double zoneVersion;
+   if(!GlobalVariableGet(PendingSignalKey(stateIndex, "ZONE"), zoneVersion)
+      || !MathIsValidNumber(zoneVersion) || zoneVersion < 0.0)
+   {
+      Print("SWRobots : version de zone absente du signal restauré ; aucune entrée ne sera envoyée.");
+      zoneVersion = -1.0;
+   }
+   TimeframeStates[stateIndex].pendingZoneVersion = zoneVersion;
    TimeframeStates[stateIndex].pendingSignalPrepared = true;
    return true;
 }
@@ -1019,6 +1032,7 @@ bool ClearPendingSignal(const int stateIndex)
    TimeframeStates[stateIndex].pendingTp1 = EMPTY_VALUE;
    TimeframeStates[stateIndex].pendingTp2 = EMPTY_VALUE;
    TimeframeStates[stateIndex].pendingForce = 0.0;
+   TimeframeStates[stateIndex].pendingZoneVersion = -1.0;
    return true;
 }
 
@@ -2174,10 +2188,73 @@ bool ValidSignalPrices(const int direction, const double entry, const double sto
           && IsAlignedToTick(entry) && IsAlignedToTick(stop) && IsAlignedToTick(tp1);
 }
 
+int OpenSignalZoneHistory(const double expectedVersion, bool &retryable)
+{
+   retryable = false;
+   if(ArraySize(IndicatorConfig) <= SW_ZONE_KEY_PARAMETER
+      || !MathIsValidNumber(expectedVersion) || expectedVersion < 0.0
+      || expectedVersion > 9007199254740991.0
+      || (double)(ulong)expectedVersion != expectedVersion)
+      return INVALID_HANDLE;
+   string path = SwZoneCoordinationPath(_Symbol, IndicatorConfig[SW_ZONE_KEY_PARAMETER].string_value);
+   if(!SwZoneHistoryUnblocked(path))
+   {
+      retryable = true;
+      return INVALID_HANDLE;
+   }
+   ResetLastError();
+   int file = FileOpen(path, FILE_READ | FILE_BIN | FILE_COMMON);
+   if(file == INVALID_HANDLE)
+   {
+      retryable = true;
+      Print("SWRobots : journal de zones inaccessible avant ordre : ", GetLastError());
+      return INVALID_HANDLE;
+   }
+   ResetLastError();
+   ulong size = FileSize(file);
+   int error = GetLastError();
+   if(error != 0 || size != (ulong)expectedVersion || !SwZoneHistoryUnblocked(path))
+   {
+      FileClose(file);
+      retryable = error != 0 || size == (ulong)expectedVersion;
+      Print(retryable ? "SWRobots : journal de zones momentanément indisponible."
+                      : "SWRobots : journal de zones modifié ; signal abandonné.");
+      return INVALID_HANDLE;
+   }
+   return file;
+}
+
+bool VisualZoneHistoryReady(const double expectedVersion)
+{
+   string name = "";
+   int matches = 0;
+   for(int i = 0; i < ChartIndicatorsTotal(0, 0); ++i)
+   {
+      string candidate = ChartIndicatorName(0, 0, i);
+      if(candidate != "silentwolfforex" && candidate != "silentwolfindices")
+         continue;
+      name = candidate;
+      ++matches;
+   }
+   if(matches != 1)
+      return false;
+   int handle = ChartIndicatorGet(0, 0, name);
+   if(handle == INVALID_HANDLE)
+      return false;
+   double ready = EMPTY_VALUE, version = EMPTY_VALUE, finalReady = EMPTY_VALUE;
+   bool ok = ReadSignalBuffer(handle, SW_BUFFER_READY, 1, ready) && ready == 1.0
+             && ReadSignalBuffer(handle, SW_BUFFER_ZONE_VERSION, 1, version)
+             && version == expectedVersion
+             && ReadSignalBuffer(handle, SW_BUFFER_READY, 1, finalReady) && finalReady == 1.0;
+   IndicatorRelease(handle);
+   return ok;
+}
+
 bool PlaceSignalOrderLocked(const datetime signalTime, const ENUM_TIMEFRAMES timeframe,
                       const int direction,
                       const double entry, const double stop,
                       const double tp1, const double tp2, const double force,
+                      const double zoneVersion,
                       bool &retryable)
 {
    retryable = false;
@@ -2283,10 +2360,46 @@ bool PlaceSignalOrderLocked(const datetime signalTime, const ENUM_TIMEFRAMES tim
    Trade.SetDeviationInPoints(InpDeviationPoints);
    Trade.SetTypeFillingBySymbol(_Symbol);
    string comment = SignalComment(signalTime, timeframe);
-   if(ArraySize(IndicatorConfig) <= 37
-      || !SwZoneHistoryUnblocked(SwZoneCoordinationPath(_Symbol, IndicatorConfig[37].string_value)))
+   if(!MathIsValidNumber(zoneVersion) || zoneVersion < 0.0
+      || zoneVersion > 9007199254740991.0 || (double)(ulong)zoneVersion != zoneVersion)
    {
-      SkipSignal(signalTime, timeframe, "événement de zone en attente ou coordination indisponible");
+      SkipSignal(signalTime, timeframe, "version du journal de zones invalide");
+      return false;
+   }
+   int checkedFile = OpenSignalZoneHistory(zoneVersion, retryable);
+   if(checkedFile == INVALID_HANDLE)
+   {
+      if(!retryable)
+         SkipSignal(signalTime, timeframe, "journal de zones modifié ou version invalide");
+      return false;
+   }
+   ResetLastError();
+   FileClose(checkedFile);
+   if(GetLastError() != 0)
+   {
+      retryable = true;
+      Print("SWRobots : fermeture du journal de zones incertaine ; signal reporté.");
+      return false;
+   }
+   if(!VisualZoneHistoryReady(zoneVersion))
+   {
+      retryable = true;
+      Print("SWRobots : indicateur source ou journal de zones non prêt ; signal reporté.");
+      return false;
+   }
+   int zoneFile = OpenSignalZoneHistory(zoneVersion, retryable);
+   if(zoneFile == INVALID_HANDLE)
+   {
+      if(!retryable)
+         SkipSignal(signalTime, timeframe, "journal de zones modifié ou version invalide");
+      return false;
+   }
+   string zonePath = SwZoneCoordinationPath(_Symbol, IndicatorConfig[SW_ZONE_KEY_PARAMETER].string_value);
+   if(!SwZoneHistoryUnblocked(zonePath))
+   {
+      FileClose(zoneFile);
+      retryable = true;
+      Print("SWRobots : événement de zone en attente avant envoi ; signal reporté.");
       return false;
    }
    bool submitted = direction > 0
@@ -2294,6 +2407,10 @@ bool PlaceSignalOrderLocked(const datetime signalTime, const ENUM_TIMEFRAMES tim
                                     ORDER_TIME_DAY, 0, comment)
                     : Trade.SellLimit(volume, entry, _Symbol, stop, finalTarget,
                                       ORDER_TIME_DAY, 0, comment);
+   ResetLastError();
+   FileClose(zoneFile);
+   if(GetLastError() != 0)
+      Print("SWRobots : fermeture du journal de zones incertaine après envoi : ", GetLastError());
    if(!submitted || !TradeResultAccepted())
    {
       retryable = TradeResultRetryable();
@@ -2318,7 +2435,7 @@ bool PlaceSignalOrderLocked(const datetime signalTime, const ENUM_TIMEFRAMES tim
 
 bool PlaceSignalOrder(const datetime signalTime, const ENUM_TIMEFRAMES timeframe,
                       const int direction, const double entry, const double stop,
-                      const double tp1, const double tp2, const double force,
+                      const double tp1, const double tp2, const double force, const double zoneVersion,
                       bool &retryable)
 {
    retryable = false;
@@ -2334,7 +2451,7 @@ bool PlaceSignalOrder(const datetime signalTime, const ENUM_TIMEFRAMES timeframe
       return false;
    }
    bool placed = PlaceSignalOrderLocked(signalTime, timeframe, direction,
-                                        entry, stop, tp1, tp2, force, retryable);
+                                        entry, stop, tp1, tp2, force, zoneVersion, retryable);
    ReleasePortfolioRiskLock();
    ReleaseTradeLock();
    return placed;
@@ -2419,6 +2536,7 @@ void ProcessPendingSignal(const int stateIndex)
       double buyArrow = EMPTY_VALUE, sellArrow = EMPTY_VALUE;
       double entry = EMPTY_VALUE, stop = EMPTY_VALUE;
       double tp1 = EMPTY_VALUE, tp2 = EMPTY_VALUE, force = EMPTY_VALUE;
+      double zoneVersion = EMPTY_VALUE;
       double ready = EMPTY_VALUE;
       int calculated = -1, readError = 0;
       bool readyRead = ReadSignalBufferDetailed(handle, SW_BUFFER_READY, 1,
@@ -2430,6 +2548,15 @@ void ProcessPendingSignal(const int stateIndex)
                          : StringFormat("buffer READY non lisible (bars=%d erreur=%d)",
                                         calculated, readError);
          SchedulePendingSignalRetry(stateIndex, detail);
+         return;
+      }
+      if(!ReadSignalBufferDetailed(handle, SW_BUFFER_ZONE_VERSION, 1,
+                                   zoneVersion, calculated, readError)
+         || zoneVersion == EMPTY_VALUE || !MathIsValidNumber(zoneVersion)
+         || zoneVersion < 0.0 || zoneVersion > 9007199254740991.0
+         || (double)(ulong)zoneVersion != zoneVersion)
+      {
+         SchedulePendingSignalRetry(stateIndex, "version du journal de zones indisponible");
          return;
       }
 
@@ -2465,6 +2592,17 @@ void ProcessPendingSignal(const int stateIndex)
          return;
       }
 
+      double finalVersion = EMPTY_VALUE, finalReady = EMPTY_VALUE;
+      if(!ReadSignalBufferDetailed(handle, SW_BUFFER_ZONE_VERSION, 1,
+                                   finalVersion, calculated, readError)
+         || !ReadSignalBufferDetailed(handle, SW_BUFFER_READY, 1,
+                                      finalReady, calculated, readError)
+         || finalVersion != zoneVersion || finalReady != 1.0)
+      {
+         SchedulePendingSignalRetry(stateIndex, "signal ou journal de zones modifié pendant la lecture");
+         return;
+      }
+
       bool buy = buyArrow != EMPTY_VALUE && MathIsValidNumber(buyArrow);
       bool sell = sellArrow != EMPTY_VALUE && MathIsValidNumber(sellArrow);
       if(buy == sell)
@@ -2486,6 +2624,7 @@ void ProcessPendingSignal(const int stateIndex)
       TimeframeStates[stateIndex].pendingTp1 = tp1;
       TimeframeStates[stateIndex].pendingTp2 = tp2;
       TimeframeStates[stateIndex].pendingForce = force;
+      TimeframeStates[stateIndex].pendingZoneVersion = zoneVersion;
       TimeframeStates[stateIndex].pendingSignalPrepared = true;
       if(!SavePendingSignal(stateIndex))
       {
@@ -2509,6 +2648,7 @@ void ProcessPendingSignal(const int stateIndex)
                                      TimeframeStates[stateIndex].pendingTp1,
                                      TimeframeStates[stateIndex].pendingTp2,
                                      TimeframeStates[stateIndex].pendingForce,
+                                     TimeframeStates[stateIndex].pendingZoneVersion,
                                      retryable);
    if(submitted || !retryable)
    {
