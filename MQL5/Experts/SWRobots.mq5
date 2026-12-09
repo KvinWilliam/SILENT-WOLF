@@ -4,6 +4,7 @@
 #property tester_indicator "Silent Wolf Trading\\silentwolfindices.ex5"
 
 #include <Trade/Trade.mqh>
+#include "..\\Indicators\\SilentWolfZoneCoordination.mqh"
 
 enum ENUM_SW_SOURCE
 {
@@ -107,6 +108,7 @@ SwTimeframeState TimeframeStates[SW_MAX_TIMEFRAMES];
 int TimeframeCount = 0;
 MqlParam IndicatorConfig[];
 bool ConnectionWasAvailable = false;
+bool LegacyStateManagementOnly = false;
 datetime LastIndicatorWarningTime = 0;
 datetime LastPauseWarningTime = 0;
 ulong NextPauseCheckMs = 0;
@@ -167,12 +169,42 @@ string CompactUnsigned(ulong value)
    return encoded;
 }
 
-string InstanceKey(const ENUM_TIMEFRAMES timeframe)
+string AccountScope()
+{
+   string identity = AccountInfoString(ACCOUNT_SERVER) + ":"
+                     + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN));
+   ulong hash = 1469598103934665603;
+   hash = hash * 10 + 7;
+   for(int i = 0; i < StringLen(identity); ++i)
+      hash = (hash ^ (ulong)StringGetCharacter(identity, i)) * 1099511628211;
+   return CompactUnsigned(hash);
+}
+
+string LegacyInstancePrefix()
 {
    return "I." + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))
           + "." + CompactUnsigned(InpMagicNumber)
+          + "." + CompactUnsigned((ulong)SymbolHash(_Symbol)) + ".";
+}
+
+string InstanceKey(const ENUM_TIMEFRAMES timeframe)
+{
+   return "I2." + AccountScope()
+          + "." + CompactUnsigned(InpMagicNumber)
           + "." + CompactUnsigned((ulong)SymbolHash(_Symbol))
           + "." + IntegerToString((long)timeframe);
+}
+
+bool HasLegacyInstanceState()
+{
+   string legacyPrefix = LegacyInstancePrefix();
+   for(int i = 0; i < GlobalVariablesTotal(); ++i)
+   {
+      string name = GlobalVariableName(i);
+      if(StringFind(name, legacyPrefix) == 0)
+         return true;
+   }
+   return false;
 }
 
 string SignalJournalPath(const datetime signalTime, const ENUM_TIMEFRAMES timeframe)
@@ -397,21 +429,21 @@ bool WriteSignalJournal(const string path, SwJournalRecord &record, const bool c
 
 string PositionStateKey(const ulong positionId, const string field)
 {
-   return "P." + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))
+   return "P2." + AccountScope()
           + "." + CompactUnsigned(InpMagicNumber)
-          + "." + IntegerToString((long)positionId) + "." + field;
+          + "." + CompactUnsigned(positionId) + "." + field;
 }
 
 string TradeLockKey()
 {
-   return "L." + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))
+   return "L2." + AccountScope()
           + "." + CompactUnsigned(InpMagicNumber)
           + "." + CompactUnsigned((ulong)SymbolHash(_Symbol));
 }
 
 string PortfolioRiskLockKey()
 {
-   return "RP." + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))
+   return "RP2." + AccountScope()
           + "." + CompactUnsigned(InpMagicNumber);
 }
 
@@ -809,7 +841,8 @@ bool RefreshIndicatorConfiguration()
       TYPE_DOUBLE, TYPE_DOUBLE, TYPE_DOUBLE, TYPE_BOOL, TYPE_STRING, TYPE_BOOL,
       TYPE_BOOL, TYPE_BOOL, TYPE_DOUBLE, TYPE_BOOL, TYPE_BOOL, TYPE_BOOL,
       TYPE_DOUBLE, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_BOOL,
-      TYPE_BOOL, TYPE_DOUBLE, TYPE_BOOL, TYPE_BOOL, TYPE_STRING
+      TYPE_BOOL, TYPE_DOUBLE, TYPE_BOOL, TYPE_BOOL, TYPE_STRING,
+      TYPE_STRING, TYPE_BOOL, TYPE_BOOL, TYPE_INT, TYPE_INT, TYPE_INT
    };
    int expectedCount = ArraySize(types) + 1;
    bool compatible = kind == IND_CUSTOM && parameterCount >= expectedCount
@@ -1092,12 +1125,37 @@ double NormalizeVolumeDown(const double volume)
    return NormalizeDouble(MathFloor(volume / step + 1.0e-9) * step, 8);
 }
 
+double PartialTargetVolume(const double volume)
+{
+   double minimum = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(!MathIsValidNumber(volume) || !MathIsValidNumber(InpTp1ClosePercent)
+      || InpTp1ClosePercent <= 0.0 || InpTp1ClosePercent >= 100.0
+      || !MathIsValidNumber(minimum) || minimum <= 0.0
+      || !MathIsValidNumber(step) || step <= 0.0
+      || MathAbs(volume / step - MathRound(volume / step)) >= 1.0e-6)
+      return 0.0;
+   double totalSteps = MathRound(volume / step);
+   double minimumSteps = MathCeil(minimum / step - 1.0e-9);
+   if(totalSteps < minimumSteps * 2.0)
+      return 0.0;
+   double requestedSteps = volume * InpTp1ClosePercent / (100.0 * step);
+   double targetSteps = MathFloor(requestedSteps + 0.5 - 1.0e-9);
+   targetSteps = MathMax(minimumSteps, MathMin(targetSteps, totalSteps - minimumSteps));
+   return NormalizeDouble(targetSteps * step, 8);
+}
+
 bool HasValidPartialVolume(const double volume)
 {
    double minimum = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
-   double partial = NormalizeVolumeDown(volume * InpTp1ClosePercent / 100.0);
-   double remaining = NormalizeVolumeDown(volume - partial);
-   return partial >= minimum && remaining >= minimum;
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   double partial = PartialTargetVolume(volume);
+   double remaining = volume - partial;
+   return MathIsValidNumber(volume) && MathIsValidNumber(minimum) && minimum > 0.0
+          && MathIsValidNumber(step) && step > 0.0
+          && partial >= minimum - step * 1.0e-7
+          && remaining >= minimum - step * 1.0e-7
+          && MathAbs(remaining / step - MathRound(remaining / step)) < 1.0e-6;
 }
 
 bool CalculatePositionVolume(const int direction, const double entry,
@@ -2134,6 +2192,11 @@ bool PlaceSignalOrderLocked(const datetime signalTime, const ENUM_TIMEFRAMES tim
       Print("SWRobots : signal déjà présent chez le broker ; aucune seconde entrée.");
       return true;
    }
+   if(!RefreshIndicatorConfiguration())
+   {
+      retryable = true;
+      return false;
+   }
    if(force < InpMinimumSignalForce)
    {
       SkipSignal(signalTime, timeframe, "force inférieure au minimum");
@@ -2220,6 +2283,12 @@ bool PlaceSignalOrderLocked(const datetime signalTime, const ENUM_TIMEFRAMES tim
    Trade.SetDeviationInPoints(InpDeviationPoints);
    Trade.SetTypeFillingBySymbol(_Symbol);
    string comment = SignalComment(signalTime, timeframe);
+   if(ArraySize(IndicatorConfig) <= 37
+      || !SwZoneHistoryUnblocked(SwZoneCoordinationPath(_Symbol, IndicatorConfig[37].string_value)))
+   {
+      SkipSignal(signalTime, timeframe, "événement de zone en attente ou coordination indisponible");
+      return false;
+   }
    bool submitted = direction > 0
                     ? Trade.BuyLimit(volume, entry, _Symbol, stop, finalTarget,
                                     ORDER_TIME_DAY, 0, comment)
@@ -2239,6 +2308,11 @@ bool PlaceSignalOrderLocked(const datetime signalTime, const ENUM_TIMEFRAMES tim
                direction > 0 ? "achat" : "vente", volume,
                _Digits, entry, _Digits, stop, _Digits, tp1,
                hasSecondTarget ? DoubleToString(tp2, _Digits) : "n/d", force);
+   if(hasSecondTarget)
+      PrintFormat("SWRobots : TP1 vise %.2f%% du volume (estimation %.2f%% du volume commandé après arrondi) ; "
+                  "TP1 est géré localement, TP2 reste sur le serveur et peut être exécuté en premier lors d'un gap.",
+                  InpTp1ClosePercent,
+                  100.0 * PartialTargetVolume(volume) / volume);
    return true;
 }
 
@@ -2596,13 +2670,23 @@ void ManagePartialTarget(const ulong ticket, const ulong positionId,
       return;
    }
    double targetVolume = record.target > 0.0 ? record.target
-                         : NormalizeVolumeDown(currentVolume * InpTp1ClosePercent / 100.0);
+                         : PartialTargetVolume(currentVolume);
    double closedVolume = record.closed;
    double partialVolume = NormalizeVolumeDown(targetVolume - closedVolume);
-   double remaining = NormalizeVolumeDown(currentVolume - partialVolume);
+   double remaining = currentVolume - partialVolume;
    double minVolume = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
-   if(partialVolume < minVolume || remaining < minVolume)
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(!MathIsValidNumber(currentVolume) || !MathIsValidNumber(minVolume) || minVolume <= 0.0
+      || !MathIsValidNumber(step) || step <= 0.0
+      || partialVolume < minVolume - step * 1.0e-7
+      || remaining < minVolume - step * 1.0e-7
+      || MathAbs(remaining / step - MathRound(remaining / step)) >= 1.0e-6)
+   {
+      GlobalVariableSet(warningKey, (double)TimeCurrent());
+      Print("SWRobots : clôture TP1 impossible avec le volume actuel et les contraintes du broker ; "
+            "TP2 serveur conservé, intervention manuelle nécessaire.");
       return;
+   }
    record.sequence++;
    record.target = targetVolume;
    record.phase = SW_JOURNAL_PENDING;
@@ -2612,6 +2696,8 @@ void ManagePartialTarget(const ulong ticket, const ulong positionId,
       Print("SWRobots : sauvegarde de la clôture TP1 impossible : ", GetLastError());
       return;
    }
+   PrintFormat("SWRobots : demande TP1 de %.2f%% du volume actuel après arrondi ; exécution non garantie.",
+               100.0 * partialVolume / currentVolume);
    if(!ClosePartial(ticket, positionId, _Symbol, type, partialVolume))
    {
       PrintFormat("SWRobots : clôture TP1 non confirmée (%u - %s) ; "
@@ -2783,6 +2869,21 @@ int OnInit()
       return INIT_PARAMETERS_INCORRECT;
    }
 
+   if(StringLen(AccountInfoString(ACCOUNT_SERVER)) == 0
+      || AccountInfoInteger(ACCOUNT_LOGIN) <= 0)
+   {
+      Print("SWRobots : identité de compte indisponible ; initialisation refusée.");
+      return INIT_FAILED;
+   }
+   LegacyStateManagementOnly = HasLegacyInstanceState();
+   if(LegacyStateManagementOnly)
+   {
+      Print("SWRobots : ancien état sans identité serveur détecté ; mode gestion seule activé. "
+            "Les positions récupérables continuent d’être gérées, aucun nouvel ordre ne sera placé. "
+            "Vérifiez les signaux et ordres en attente avant de sauvegarder puis supprimer "
+            "manuellement les anciennes variables I.");
+   }
+
    if(!EnsureSignalJournalDirectory())
       return INIT_FAILED;
 
@@ -2877,12 +2978,16 @@ void OnDeinit(const int reason)
 
 void RunCycle()
 {
+   bool ready = ConnectedAndReady();
+   if(ready)
+   {
+      CancelPendingOrdersWhenPaused();
+      ManageOpenPositions();
+   }
    CaptureMissedSignalHistory();
    SyncActiveSignalMarker();
-   if(!ConnectedAndReady())
+   if(!ready || LegacyStateManagementOnly)
       return;
-   CancelPendingOrdersWhenPaused();
-   ManageOpenPositions();
    for(int i = 0; i < TimeframeCount; ++i)
       PollClosedBar(i);
 }

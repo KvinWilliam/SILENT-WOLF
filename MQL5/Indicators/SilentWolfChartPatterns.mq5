@@ -78,7 +78,15 @@ struct PeriodState
    datetime retryAfter;
    datetime breakout;
    datetime start;
+   datetime end;
    string name;
+   int direction;
+   double high;
+   double low;
+   double topStart;
+   double topEnd;
+   double bottomStart;
+   double bottomEnd;
 };
 
 PeriodState PeriodStates[];
@@ -852,8 +860,14 @@ bool PublishLatestDetection(const int index, const int ratesTotal, const datetim
    }
    datetime breakoutTime = time[detection.breakoutShift];
    datetime startTime = time[detection.startShift];
+   datetime endTime = time[detection.endShift];
    if(breakoutTime == PeriodStates[index].breakout && startTime == PeriodStates[index].start
+      && endTime == PeriodStates[index].end
       && detection.name == PeriodStates[index].name
+      && detection.direction == PeriodStates[index].direction
+      && detection.high == PeriodStates[index].high && detection.low == PeriodStates[index].low
+      && detection.topStart == PeriodStates[index].topStart && detection.topEnd == PeriodStates[index].topEnd
+      && detection.bottomStart == PeriodStates[index].bottomStart && detection.bottomEnd == PeriodStates[index].bottomEnd
       && DetectionObjectsIntact(index))
       return true;
 
@@ -863,7 +877,15 @@ bool PublishLatestDetection(const int index, const int ratesTotal, const datetim
    {
       PeriodStates[index].breakout = breakoutTime;
       PeriodStates[index].start = startTime;
+      PeriodStates[index].end = endTime;
       PeriodStates[index].name = detection.name;
+      PeriodStates[index].direction = detection.direction;
+      PeriodStates[index].high = detection.high;
+      PeriodStates[index].low = detection.low;
+      PeriodStates[index].topStart = detection.topStart;
+      PeriodStates[index].topEnd = detection.topEnd;
+      PeriodStates[index].bottomStart = detection.bottomStart;
+      PeriodStates[index].bottomEnd = detection.bottomEnd;
       return true;
    }
    return false;

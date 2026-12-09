@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
 
-const source = fs.readFileSync("MQL5/Indicators/SilentWolfMultiAlerts.mqh", "utf8");
+const source = fs.readFileSync("MQL5/Indicators/SilentWolfMultiAlerts.mqh", "utf8").replace(/\r\n/g, "\n");
 const initStart = source.indexOf("bool InitMultiAlerts()");
 const initEnd = source.indexOf("void ReleaseMultiAlerts()", initStart);
 const initCode = source.slice(initStart, initEnd)
@@ -33,12 +33,29 @@ init.MultiAlertStates = [];
 init.InpAlertTimeframes = "M5,BOGUS";
 assert.equal(init.InitMultiAlerts(), false, "unsupported TFs are rejected");
 
+const queueStart = source.indexOf("#else\nvoid EnqueueMultiAlert") + "#else\n".length;
+const queueEnd = source.indexOf("\n#endif\nbool InitMultiAlerts()", queueStart);
 const start = source.indexOf("void UpdateMultiAlerts()");
-assert(start >= 0);
-const body = source.slice(start)
-  .replace("void UpdateMultiAlerts()", "function UpdateMultiAlerts()")
-  .replace("double ready[1], buy[1], sell[1];", "let ready = [], buy = [], sell = [];")
-  .replace(/\b(?:ENUM_TIMEFRAMES|datetime|int|bool)\s+/g, "let ");
+assert(queueStart > 0 && queueEnd > queueStart && start >= 0);
+function buildBody(split) {
+  let text = (source.slice(queueStart, queueEnd) + source.slice(start)).replace(/\r\n/g, "\n");
+  text = split
+    ? text.replace(/#ifdef SW_ALERT_PUSH_SPLIT\n/, "").replace(/#else[\s\S]*?#endif\n/, "")
+    : text.replace(/#ifdef SW_ALERT_PUSH_SPLIT[\s\S]*?#else\n/, "").replace("#endif\n", "");
+  return text
+    .replace("void EnqueueMultiAlert", "function EnqueueMultiAlert")
+    .replace("void RemoveMultiAlert", "function RemoveMultiAlert")
+    .replace("void DrainMultiAlerts()", "function DrainMultiAlerts()")
+    .replace("void UpdateMultiAlerts()", "function UpdateMultiAlerts()")
+    .replace(/\(const (?:string|int) /g, "(")
+    .replace(/\bconst (?:int|ulong) /g, "let ")
+    .replace(/\(ulong\)/g, "")
+    .replace(/\bulong /g, "let ")
+    .replace(/\bstring /g, "let ")
+    .replace("double ready[1], buy[1], sell[1];", "let ready = [], buy = [], sell = [];")
+    .replace(/\b(?:ENUM_TIMEFRAMES|datetime|int|bool)\s+/g, "let ");
+}
+const body = buildBody(false);
 const context = {
   MultiAlertStates: [{ timeframe: 5, handle: -1, observedBar: 0, pendingBar: 0 }],
   MultiAlertParameters: [1], _Symbol: "EURUSD", INVALID_HANDLE: -1,
@@ -57,6 +74,11 @@ const context = {
   MultiAlertWarning: text => context.warnings.push(text),
   StringFormat: (_, side, symbol, tf) => `${side} ${symbol} ${tf}`,
   RaiseAlert: message => context.alerts.push(message),
+  MultiAlertQueue: [], MultiAlertSentTicks: [], tick: 10000, step: 2000,
+  GetTickCount64: () => (context.tick += context.step), MULTI_ALERT_QUEUE_MAX: 64,
+  MULTI_ALERT_MAX_PER_MINUTE: 8, MULTI_ALERT_MIN_GAP_MS: 1000,
+  ArrayResize: (a, n) => { while (a.length < n) a.push({}); a.length = n; return n; },
+  Print: (...parts) => context.warnings.push(parts.join("")),
 };
 vm.createContext(context);
 vm.runInContext(body, context);
@@ -100,6 +122,22 @@ context.buy = context.sell = Infinity;
 context.UpdateMultiAlerts();
 assert.equal(context.MultiAlertStates[0].pendingBar, 0, "a completed bar without a signal is consumed");
 
+const savedEnqueue = context.EnqueueMultiAlert, savedDrain = context.DrainMultiAlerts;
+const dispatchOrder = [];
+context.EnqueueMultiAlert = () => dispatchOrder.push("enqueue");
+context.DrainMultiAlerts = () => dispatchOrder.push("drain");
+context.MultiAlertStates = [
+  {timeframe: 5, handle: 42, observedBar: 600, pendingBar: 0},
+  {timeframe: 9, handle: 42, observedBar: 600, pendingBar: 0},
+];
+context.now = 700;
+context.buy = 1;
+context.UpdateMultiAlerts();
+assert.deepEqual(dispatchOrder, ["drain", "enqueue", "drain", "enqueue", "drain", "drain"],
+  "each multi-TF push attempts persistence before monitoring the next timeframe");
+context.EnqueueMultiAlert = savedEnqueue;
+context.DrainMultiAlerts = savedDrain;
+
 for (const path of [
   "MQL5/Indicators/Forex/silentwolfforex.mq5",
   "MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5",
@@ -111,8 +149,398 @@ for (const path of [
   assert.equal(inputs[36], "InpZoneHistoryKey");
   assert.equal(inputs[37], "InpAlertTimeframes");
   assert.equal(inputs[38], "InpInternalVisualAlerts");
+  assert.deepEqual(inputs.slice(39, 43), ["InpEnableElderRay", "InpElderEmaPeriod",
+    "InpElderFractalSensitivity", "InpElderMaxSpreadPoints"]);
+  assert.deepEqual(inputs.slice(-2), ["InpForceIndexShortPeriod", "InpForceIndexTrendPeriod"]);
   assert.match(indicator, /input string InpAlertTimeframes\s*=\s*"M5,M15,M30,H1,H4"/);
   assert.match(indicator, /if\(InpInternalBufferOnly\)\s*return INIT_SUCCEEDED;[\s\S]*?if\(!InitMultiAlerts\(\)\)/);
-  assert.match(indicator, /if\(zonesChanged\)\s*ReleaseMultiAlerts\(\);/);
+  assert.match(indicator, /if\(!zonesReady \|\| zonesChanged\)\s*ReleaseMultiAlerts\(\);/);
   assert.match(indicator, /if\(zonesReady && !ZoneHistoryObservationFailed\)\s*UpdateMultiAlerts\(\);/);
 }
+
+// Visual inputs, including Elder Ray, must be copied to each internal reader.
+const prepareStart = source.indexOf("bool PrepareMultiAlertParameters()");
+const prepareEnd = source.indexOf("\nvoid UpdateMultiAlerts()", prepareStart);
+assert(prepareStart >= 0 && prepareEnd > prepareStart);
+const prepareCode = source.slice(prepareStart, prepareEnd)
+  .replace("bool PrepareMultiAlertParameters()", "function PrepareMultiAlertParameters()")
+  .replace("MqlParam parameters[];", "let parameters = [];")
+  .replace("ENUM_INDICATOR kind = IND_CUSTOM;", "let kind = IND_CUSTOM;")
+  .replace(/\b(?:int|bool|string)\s+/g, "let ")
+  .replace(/StringReplace\(path, .*?\);/, 'path = path.replaceAll("/", String.fromCharCode(92));')
+  .replace("StringToLower(lower);", "lower = lower.toLowerCase();");
+const parameterTypes = [...fs.readFileSync("MQL5/Indicators/Forex/silentwolfforex.mq5", "utf8")
+  .matchAll(/^input\s+(?!group)(\w+)\s+(\w+)/gm)]
+  .slice(0, 43)
+  .map(([, type]) => type.startsWith("ENUM_") ? "TYPE_INT" : `TYPE_${type.toUpperCase()}`);
+const makeParam = type => ({ type, integer_value: 0, double_value: 0, string_value: "" });
+const visualParams = [makeParam("TYPE_STRING"), ...parameterTypes.map(makeParam)];
+visualParams[0].string_value = "Indicators/Forex/silentwolfforex.ex5";
+visualParams[38].string_value = "M15,H1";
+[1, 17, 4, 25].forEach((value, i) => { visualParams[40 + i].integer_value = value; });
+visualParams.push(makeParam("TYPE_INT"));
+visualParams.push(makeParam("TYPE_INT"), makeParam("TYPE_INT"));
+visualParams[45].integer_value = 2;
+visualParams[46].integer_value = 13;
+const prepare = {
+  MultiAlertParameters: [], IND_CUSTOM: 3, INVALID_HANDLE: -1,
+  MQL_PROGRAM_NAME: 1, MQLInfoString: () => "silentwolfforex",
+  ChartIndicatorsTotal: () => 1, ChartIndicatorName: () => "silentwolfforex",
+  ChartIndicatorGet: () => 10, IndicatorRelease: () => {},
+  IndicatorParameters: (_, __, out) => {
+    out.push(...visualParams.map(param => ({ ...param })));
+    return out.length;
+  },
+  ArraySize: value => value.length,
+  ArrayResize: (value, size) => { value.length = size; return size; },
+  MultiAlertWarning: () => {}, ChartID: () => 123,
+  StringFind: (text, part) => text.indexOf(part),
+  StringSubstr: (text, start) => text.slice(start), StringLen: text => text.length,
+  ...Object.fromEntries(["TYPE_STRING", ...parameterTypes].map(type => [type, type])),
+};
+vm.createContext(prepare);
+vm.runInContext(prepareCode, prepare);
+assert.equal(prepare.PrepareMultiAlertParameters(), true);
+assert.equal(prepare.MultiAlertParameters.length, 47);
+assert.equal(prepare.MultiAlertParameters[0].string_value, "Forex\\silentwolfforex.ex5");
+assert.equal(prepare.MultiAlertParameters[1].integer_value, 1);
+assert.equal(prepare.MultiAlertParameters[2].integer_value, 123);
+assert.equal(prepare.MultiAlertParameters[38].string_value, "M15,H1");
+assert.equal(prepare.MultiAlertParameters[39].integer_value, 1);
+assert.deepEqual(Array.from(prepare.MultiAlertParameters.slice(40, 44), p => p.integer_value), [1, 17, 4, 25]);
+assert.deepEqual(Array.from(prepare.MultiAlertParameters.slice(-2), p => p.integer_value), [2, 13],
+  "internal readers inherit the visual Force Index periods");
+for (let index = 40; index <= 43; index++) {
+  const originalType = visualParams[index].type;
+  visualParams[index].type = "TYPE_STRING";
+  prepare.MultiAlertParameters.length = 0;
+  assert.equal(prepare.PrepareMultiAlertParameters(), false, `invalid Elder parameter ${index} is rejected`);
+  assert.equal(prepare.MultiAlertParameters.length, 0);
+  visualParams[index].type = originalType;
+}
+for (const index of [45, 46]) {
+  const originalType = visualParams[index].type;
+  visualParams[index].type = "TYPE_STRING";
+  prepare.MultiAlertParameters.length = 0;
+  assert.equal(prepare.PrepareMultiAlertParameters(), false, `invalid Force Index parameter ${index} is rejected`);
+  assert.equal(prepare.MultiAlertParameters.length, 0);
+  visualParams[index].type = originalType;
+}
+
+// Simultaneous multi-TF signals are paced instead of bursting into SendNotification.
+context.alerts.length = 0;
+context.tick = 100000;
+context.step = 0;
+for (let i = 0; i < 12; ++i) context.EnqueueMultiAlert(`m${i}`);
+context.DrainMultiAlerts();
+context.DrainMultiAlerts();
+assert.deepEqual(context.alerts, ["m0"], "no burst: minimum gap between sends");
+for (let i = 1; i < 12; ++i) { context.tick += 1000; context.DrainMultiAlerts(); }
+assert.equal(context.alerts.length, 8, "per-minute cap holds the rest in memory");
+assert.equal(context.MultiAlertQueue.length, 4);
+context.tick += 60000;
+context.DrainMultiAlerts();
+assert.equal(context.alerts.at(-1), "m8", "queued alerts are sent in order once the window clears");
+for (let i = 0; i < 70; ++i) context.EnqueueMultiAlert(`q${i}`);
+assert.equal(context.MultiAlertQueue.length, 64, "queue is bounded");
+assert.match(context.warnings.at(-1), /saturée/);
+
+// Exercise the actual split-mode state machine with a shared durable-store stub.
+const splitStart = source.indexOf("void EnqueueMultiAlert", source.indexOf("bool MultiAlertSave()"));
+const splitEnd = source.indexOf("\n#else\nvoid EnqueueMultiAlert", splitStart);
+assert(splitStart > 0 && splitEnd > splitStart);
+const splitCode = source.slice(splitStart, splitEnd)
+  .replace(/void (EnqueueMultiAlert|DrainMultiAlerts)\(/g, "function $1(")
+  .replace(/\(const string /g, "(")
+  .replace(/\bMultiAlertPush item = MultiAlertQueue\[index\];/, "let item = {...MultiAlertQueue[index]};")
+  .replace(/\b(?:datetime|int|bool|string)\s+/g, "let ");
+function splitRuntime(store) {
+  const r = {
+    MultiAlertQueue: [], MultiAlertStaging: [], MultiAlertSentTimes: [],
+    now: 1000, pushes: [], channels: [], logs: [], results: [], error: 4515,
+    InpEnablePush: true, INVALID_HANDLE: -1, TERMINAL_NOTIFICATIONS_ENABLED: 1, MQL_TESTER: 2,
+    MULTI_ALERT_QUEUE_MAX: 64, MULTI_ALERT_MAX_PER_MINUTE: 8,
+    MULTI_ALERT_MAX_ATTEMPTS: 8, MULTI_ALERT_MAX_AGE_SECONDS: 900,
+    ArraySize: a => a.length,
+    ArrayResize: (a, n) => { while (a.length < n) a.push({}); a.length = n; return n; },
+    MathMin: Math.min, StringSubstr: (s, a, n) => s.slice(a, a + n),
+    TimeLocal: () => r.now, ResetLastError: () => {}, GetLastError: () => r.error,
+    MQLInfoInteger: () => r.tester === true,
+    TerminalInfoInteger: () => r.enabled !== false,
+    RaiseAlertWithoutPush: m => r.channels.push(m),
+    MultiAlertWarning: m => r.logs.push(m), Print: (...p) => r.logs.push(p.join("")),
+    MultiAlertLock: () => { if (store.locked) return -1; store.locked = true; return 1; },
+    FileClose: () => { store.locked = false; },
+    MultiAlertLoad: () => {
+      if (store.corrupt) return false;
+      r.MultiAlertQueue = structuredClone(store.queue);
+      r.MultiAlertSentTimes = structuredClone(store.times);
+      return true;
+    },
+    MultiAlertSave: () => {
+      if (store.failBefore) return false;
+      store.queue = structuredClone(r.MultiAlertQueue);
+      store.times = structuredClone(r.MultiAlertSentTimes);
+      if (store.failAfter) return false;
+      return true;
+    },
+    SendNotification: m => {
+      assert(store.locked, "reservation and send share the lock");
+      r.pushes.push(m);
+      if (store.crash) throw new Error("crash");
+      return r.results.length ? r.results.shift() : true;
+    },
+  };
+  vm.createContext(r);
+  vm.runInContext(splitCode, r);
+  return r;
+}
+const store = {queue: [], times: [], locked: false};
+const a = splitRuntime(store), b = splitRuntime(store);
+a.EnqueueMultiAlert("a");
+a.results = [false];
+a.DrainMultiAlerts();
+assert.deepEqual(a.channels, ["a"]);
+assert.equal(store.queue.length, 1, "failed push is persisted for retry");
+b.now += 4;
+b.DrainMultiAlerts();
+assert.deepEqual(b.pushes, [], "retry observes persisted backoff");
+b.now++;
+b.DrainMultiAlerts();
+assert.deepEqual(b.pushes, ["a"], "another chart resumes the queued retry");
+assert.deepEqual(b.channels, [], "other channels are not replayed");
+assert.equal(store.queue.length, 0);
+
+a.now = b.now;
+a.EnqueueMultiAlert("b");
+store.locked = true;
+a.DrainMultiAlerts();
+assert.equal(a.MultiAlertStaging.length, 1, "contention retains local staging");
+store.locked = false;
+a.DrainMultiAlerts();
+assert.equal(a.MultiAlertStaging.length, 0);
+assert.equal(store.queue.length, 1, "shared rate limit prevents an immediate send");
+b.now++;
+b.DrainMultiAlerts();
+assert.deepEqual(b.pushes, ["a", "b"]);
+
+// An ambiguous save cannot result in staging being written twice.
+a.now += 10;
+a.EnqueueMultiAlert("uncertain");
+store.failAfter = true;
+a.DrainMultiAlerts();
+assert.equal(a.MultiAlertStaging.length, 0);
+store.failAfter = false;
+a.DrainMultiAlerts();
+assert.equal(a.pushes.filter(x => x === "uncertain").length, 1);
+
+// The durable reservation comes before the external call; crash does not replay it.
+a.now += 10;
+a.EnqueueMultiAlert("crash");
+store.crash = true;
+assert.throws(() => a.DrainMultiAlerts(), /crash/);
+store.crash = false;
+store.locked = false;
+b.now = a.now + 1;
+b.DrainMultiAlerts();
+assert(!b.pushes.includes("crash"));
+assert.deepEqual(a.channels.filter(x => x === "crash"), ["crash"]);
+
+const paced = {queue: [], times: [], locked: false};
+const p = splitRuntime(paced), q = splitRuntime(paced);
+p.now = 2000;
+for (let i = 0; i < 9; i++) p.EnqueueMultiAlert(`paced${i}`);
+for (let i = 0; i < 9; i++) {
+  p.now = q.now = 2000 + i;
+  (i % 2 ? q : p).DrainMultiAlerts();
+}
+assert.equal(p.pushes.length + q.pushes.length, 8, "shared eight-per-minute cap");
+assert.equal(paced.queue.length, 1);
+q.now = 2060;
+q.DrainMultiAlerts();
+assert.equal(paced.queue.length, 0);
+q.now = 2000;
+q.EnqueueMultiAlert("clock");
+q.DrainMultiAlerts();
+assert.equal(paced.queue.length, 1, "backward clock movement fails closed");
+
+const unavailable = {queue: [], times: [], locked: false};
+const u = splitRuntime(unavailable);
+u.InpEnablePush = false;
+u.EnqueueMultiAlert("channels only");
+u.DrainMultiAlerts();
+assert.deepEqual(u.channels, ["channels only"]);
+assert.equal(unavailable.queue.length, 0);
+u.InpEnablePush = true;
+u.EnqueueMultiAlert("disabled terminal");
+u.enabled = false;
+u.DrainMultiAlerts();
+assert.equal(unavailable.queue.length, 0);
+assert.deepEqual(u.pushes, []);
+u.enabled = true;
+u.EnqueueMultiAlert("persist fails");
+unavailable.failBefore = true;
+u.DrainMultiAlerts();
+assert.deepEqual(u.pushes, [], "failed reservation never sends");
+assert.equal(u.MultiAlertStaging.length, 0, "uncertain writes are not blindly repeated");
+unavailable.failBefore = false;
+u.EnqueueMultiAlert("corrupt");
+unavailable.corrupt = true;
+u.DrainMultiAlerts();
+assert.deepEqual(u.pushes, [], "unreadable store blocks delivery");
+assert.equal(u.MultiAlertStaging.length, 1);
+unavailable.corrupt = false;
+u.tester = true;
+u.DrainMultiAlerts();
+assert.equal(u.MultiAlertStaging.length, 1, "tester never consumes the live store");
+u.MultiAlertStaging.length = 0;
+u.EnqueueMultiAlert("tester");
+assert.deepEqual(u.channels.slice(-1), ["tester"], "tester keeps the other channels");
+assert.equal(u.MultiAlertStaging.length, 0, "tester does not accumulate unsendable pushes");
+assert(u.logs.some(x => /testeur MT5/.test(x)));
+
+// Current-TF and liquidity dispatchers enter the same store as multi-TF.
+for (const path of [
+  "MQL5/Indicators/Forex/silentwolfforex.mq5",
+  "MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5",
+]) {
+  const indicator = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+  const dispatcher = indicator.match(/void RaiseAlert\(const string message\)\s*\{[^}]*\}/)[0]
+    .replace("void RaiseAlert(const string message)", "function RaiseAlert(message)");
+  const shared = {queue: [], times: [], locked: false};
+  const visual = splitRuntime(shared), monitor = splitRuntime(shared);
+  vm.runInContext(dispatcher, visual);
+  visual.results = [false];
+  visual.RaiseAlert("current");
+  visual.RaiseAlert("liquidity");
+  monitor.EnqueueMultiAlert("multi-tf");
+  monitor.DrainMultiAlerts();
+  assert.deepEqual(visual.channels, ["current", "liquidity"]);
+  assert.deepEqual(monitor.channels, ["multi-tf"]);
+  assert.deepEqual(visual.pushes, ["current"], "all alert types share the send gap");
+  assert.equal(shared.queue.length, 3);
+  monitor.now += 1;
+  monitor.DrainMultiAlerts();
+  assert.deepEqual(monitor.pushes, ["liquidity"]);
+  monitor.now += 1;
+  monitor.DrainMultiAlerts();
+  assert.deepEqual(monitor.pushes, ["liquidity", "multi-tf"]);
+  monitor.now += 3;
+  monitor.DrainMultiAlerts();
+  assert.deepEqual(monitor.pushes, ["liquidity", "multi-tf", "current"]);
+  assert.deepEqual(visual.channels, ["current", "liquidity"], "retry never replays other channels");
+}
+
+// Run the MQL snapshot encoder/parser with JS adapters for output parameters.
+let snapshotCode = source.slice(source.indexOf("uint MultiAlertChecksum"),
+  source.indexOf("bool MultiAlertRead("));
+snapshotCode = snapshotCode.slice(0, snapshotCode.indexOf("bool MultiAlertNumber"))
+  + snapshotCode.slice(snapshotCode.indexOf("string MultiAlertSnapshot"));
+snapshotCode = snapshotCode
+  .replace(/(?:uint|string|bool) (MultiAlertChecksum|MultiAlertEncode|MultiAlertSnapshot|MultiAlertParse)\(/g, "function $1(")
+  .replace(/\(const (?:string|long) /g, "(")
+  .replace("long &generation", "generation")
+  .replace(/string fields\[\];/, "let fields = [];")
+  .replace("== '|'", "== 124")
+  .replace(/\((?:uint|long|int|datetime)\)/g, "")
+  .replace(/\b(?:ulong|long|int|string)\s+/g, "let ")
+  .replace("!MultiAlertNumber(StringSubstr(text, last + 1), checksum)",
+    "!parseNum(StringSubstr(text, last + 1), v => checksum = v)")
+  .replace(/!MultiAlertNumber\(fields\[pos\+\+\], (\w+)\)/g, "!parseNum(fields[pos++], v => $1 = v)")
+  .replace("!MultiAlertDecode(fields[pos++], MultiAlertQueue[i].message)",
+    "!decode(fields[pos++], v => MultiAlertQueue[i].message = v)");
+const codec = {
+  MultiAlertQueue: [{message: "É📈", attempts: 2, created: 1000, next: 1015}],
+  MultiAlertSentTimes: [999, 1000], MULTI_ALERT_MAX_PER_MINUTE: 8,
+  MULTI_ALERT_QUEUE_MAX: 64, MULTI_ALERT_MAX_ATTEMPTS: 8,
+  ArraySize: a => a.length,
+  ArrayResize: (a, n) => { while (a.length < n) a.push({}); a.length = n; return n; },
+  StringLen: s => s.length, StringGetCharacter: (s, i) => s.charCodeAt(i),
+  IntegerToString: String, StringSubstr: (s, start, n) => s.slice(start, n === undefined ? undefined : start + n),
+  StringFormat: (_, n) => n.toString(16).toUpperCase().padStart(4, "0"),
+  StringSplit: (s, _, out) => { out.push(...s.split("|")); return out.length; },
+  parseNum: (s, set) => { if (!/^(0|[1-9]\d{0,17})$/.test(s)) return false; set(Number(s)); return true; },
+  decode: (s, set) => {
+    if (!/^(?:[0-9A-F]{4}){1,255}$/.test(s)) return false;
+    const units = s.match(/.{4}/g).map(x => parseInt(x, 16));
+    if (units.includes(0)) return false;
+    set(String.fromCharCode(...units)); return true;
+  },
+};
+vm.createContext(codec);
+vm.runInContext(snapshotCode, codec);
+const snapshot = codec.MultiAlertSnapshot(7);
+codec.MultiAlertQueue = [];
+codec.MultiAlertSentTimes = [];
+assert.equal(codec.MultiAlertParse(snapshot, 0), true);
+assert.equal(codec.MultiAlertQueue[0].message, "É📈");
+assert.equal(codec.MultiAlertQueue[0].attempts, 2);
+assert.deepEqual(codec.MultiAlertSentTimes, [999, 1000]);
+assert.equal(codec.MultiAlertParse(snapshot.slice(0, -1), 0), false, "torn write is rejected");
+assert.equal(codec.MultiAlertParse(snapshot.replace("1015", "1016"), 0), false, "checksum detects mutation");
+
+// Exercise the real load decisions, adapting MQL output arguments to callbacks.
+let loadCode = source.slice(source.indexOf("bool MultiAlertFileState("), source.indexOf("bool MultiAlertSave()\n{"));
+loadCode = loadCode
+  .replace("bool MultiAlertFileState(const string path, bool &exists)", "function MultiAlertFileState(path, setExists)")
+  .replace("exists = FileIsExist(path);", "let exists = FileIsExist(path); setExists(exists);")
+  .replace("bool MultiAlertSave();", "")
+  .replace("bool MultiAlertLoad()", "function MultiAlertLoad()")
+  .replace(/\b(?:bool|string|long)\s+/g, "let ")
+  .replace(/MultiAlertFileState\((MULTI_ALERT_FILE[01]), (exists[01])\)/g, "MultiAlertFileState($1, v => $2 = v)")
+  .replace(/MultiAlertRead\((MULTI_ALERT_FILE[01]), ([ab])\)/g, "MultiAlertRead($1, v => $2 = v)")
+  .replace(/MultiAlertParse\((a|b), (ga|gb)\)/g, "MultiAlertParse($1, v => $2 = v)")
+  .replace("MultiAlertParse(ga > gb ? a : b, ignored)", "MultiAlertParse(ga > gb ? a : b, v => ignored = v)");
+function storageRuntime(files = {}) {
+  const s = {
+    files, error: 0, errors: {}, warnings: [], MultiAlertQueue: [], MultiAlertSentTimes: [],
+    MULTI_ALERT_FILE0: "0", MULTI_ALERT_FILE1: "1",
+    MultiAlertStorageObserved: false, MultiAlertObservedGeneration: 0, MultiAlertGeneration: 0,
+    ResetLastError: () => { s.error = 0; }, GetLastError: () => s.error,
+    FileIsExist: path => {
+      if (Object.hasOwn(s.errors, path)) { s.error = s.errors[path]; return false; }
+      if (!Object.hasOwn(s.files, path)) { s.error = 5019; return false; }
+      return true;
+    },
+    MultiAlertRead: (path, set) => { if (s.files[path] === "bad") return false; set(s.files[path]); return true; },
+    MultiAlertParse: (text, set) => { if (!/^[1-9]\d*$/.test(text)) return false; set(Number(text)); return true; },
+    MultiAlertSave: () => {
+      const generation = ++s.MultiAlertGeneration;
+      s.files[generation % 2 ? "1" : "0"] = String(generation);
+      s.MultiAlertStorageObserved = true;
+      s.MultiAlertObservedGeneration = generation;
+      return true;
+    },
+    MultiAlertWarning: message => s.warnings.push(message),
+    ArrayResize: (a, n) => { a.length = n; return n; },
+  };
+  vm.createContext(s);
+  vm.runInContext(loadCode, s);
+  return s;
+}
+const fresh = storageRuntime();
+assert.equal(fresh.MultiAlertLoad(), true);
+assert.deepEqual(fresh.files, {"0": "2", "1": "1"}, "initialization creates both copies");
+delete fresh.files["0"];
+assert.equal(fresh.MultiAlertLoad(), false, "missing newer copy never rolls back");
+assert.equal(storageRuntime({"1": "1"}).MultiAlertLoad(), false, "a missing copy blocks even after restart");
+const disappeared = storageRuntime({"0": "2", "1": "3"});
+assert.equal(disappeared.MultiAlertLoad(), true);
+delete disappeared.files["0"];
+delete disappeared.files["1"];
+assert.equal(disappeared.MultiAlertLoad(), false, "both copies disappearing after observation block");
+const rollback = storageRuntime({"0": "4", "1": "3"});
+assert.equal(rollback.MultiAlertLoad(), true);
+rollback.files["0"] = "2";
+rollback.files["1"] = "1";
+assert.equal(rollback.MultiAlertLoad(), false, "observed generation cannot go backwards");
+for (const code of [0, 5004, 5018]) {
+  for (const path of ["0", "1"]) {
+    const inaccessible = storageRuntime({"0": "2", "1": "1"});
+    inaccessible.errors[path] = code;
+    assert.equal(inaccessible.MultiAlertLoad(), false, `access error ${code} on ${path} is not absence`);
+  }
+}
+assert.equal(storageRuntime({"0": "2", "1": "bad"}).MultiAlertLoad(), false);
+assert.equal(storageRuntime({"0": "4", "1": "1"}).MultiAlertLoad(), false, "nonconsecutive snapshots block");
+assert.match(source, /if\(!MultiAlertSave\(\)\)[\s\S]*?SendNotification\(item\.message\)/);

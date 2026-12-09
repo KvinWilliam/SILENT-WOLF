@@ -169,6 +169,10 @@ for (const path of [
       return 1;
     },
     ReportDataIssue: () => { context.issue = true; },
+    ReportSignalReadFailure: (_, confirmationIndex) => {
+      if (confirmationIndex <= 1) context.issue = true;
+      else context.historicalGap = confirmationIndex;
+    },
   });
   vm.runInContext(stopCode, context);
   const stop = direction => context.CalculateStopPrice(1, 2, 2, direction, 5, [0, 0, 10, 11], [0, 0, 8, 7]);
@@ -180,6 +184,10 @@ for (const path of [
   context.spread = null;
   assert.equal(stop(-1), false, "unavailable spread blocks stop calculation");
   assert.equal(context.issue, true);
+  context.issue = false;
+  assert.equal(context.CalculateStopPrice(3, 2, 2, -1, 5, [0, 0, 10, 11], [0, 0, 8, 7]), false);
+  assert.equal(context.historicalGap, 3);
+  assert.equal(context.issue, false, "old missing spread does not mark the current bar pending");
   const candidateCode = extract(source, "IsConfirmedSignalCandidate");
   assert.match(candidateCode, /if\s*\(\s*!continuation\s*&&\s*!IsConfirmedPinBar\(/);
   assert(!candidateCode.includes("IsInsideBarName("));

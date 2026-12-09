@@ -34,6 +34,7 @@ function runtime() {
   const objects = new Map();
   const data = {};
   const calls = [];
+  const detectionOverrides = {};
   let clock = 100;
   const context = {
     _Symbol: 'XAUUSD', _Point: 0.01, _Period: 'PERIOD_H1',
@@ -83,7 +84,7 @@ function runtime() {
         found: true, direction: 1, breakoutShift: 1, startShift: 3, endShift: 2,
         high: 110, low: 90, name: 'Triangle haussier',
         topStart: 110, topEnd: 108, bottomStart: 90, bottomEnd: 92,
-      });
+      }, detectionOverrides);
       return true;
     },
     GetObjectText: name => objects.get(name)?.properties.text ?? null,
@@ -99,7 +100,7 @@ function runtime() {
   };
   vm.createContext(context);
   vm.runInContext(code, context);
-  return { context, objects, data, calls, advance: seconds => { clock += seconds; } };
+  return { context, objects, data, calls, detectionOverrides, advance: seconds => { clock += seconds; } };
 }
 
 function rates(time, close = 1, count = 70) {
@@ -280,6 +281,55 @@ test('updating one timeframe replaces only its own latest detection', () => {
   assert.equal(objects.get('SWCP_XAUUSD_PERIOD_H1_Label').coordinates[0], 109);
   assert.equal(objects.get('SWCP_XAUUSD_PERIOD_H4_Label').coordinates[0], 99);
   assert.equal([...objects.keys()].filter(name => name.endsWith('_Label')).length, 2);
+});
+
+test('changed detection geometry or direction redraws even when its identity is unchanged', () => {
+  const changes = [
+    { endShift: 1 }, { topStart: 111 }, { topEnd: 107 },
+    { bottomStart: 89 }, { bottomEnd: 93 }, { high: 112 },
+    { low: 88 }, { direction: -1 },
+  ];
+  for (const change of changes) {
+    const { context: c, objects, detectionOverrides } = runtime();
+    const rows = rates(100);
+    c.OnInit();
+    publish(c, 1, rows);
+    publish(c, 0, rows);
+    const prefix = 'SWCP_XAUUSD_PERIOD_H1_';
+    const previous = objects.get(prefix + 'Label');
+    const other = objects.get('SWCP_XAUUSD_PERIOD_H4_Label');
+    assert.equal(publish(c, 0, rows), true);
+    assert.equal(objects.get(prefix + 'Label'), previous);
+
+    Object.assign(detectionOverrides, change);
+    assert.equal(publish(c, 0, rows), true);
+    assert.notEqual(objects.get(prefix + 'Label'), previous, JSON.stringify(change));
+    assert.equal(objects.get('SWCP_XAUUSD_PERIOD_H4_Label'), other);
+    const d = { endShift: 2, topStart: 110, topEnd: 108, bottomStart: 90,
+      bottomEnd: 92, high: 110, low: 90, direction: 1, ...change };
+    assert.deepEqual(objects.get(prefix + 'Upper').coordinates,
+      [rows[3].time, d.topStart, rows[d.endShift].time, d.topEnd]);
+    assert.deepEqual(objects.get(prefix + 'Lower').coordinates,
+      [rows[3].time, d.bottomStart, rows[d.endShift].time, d.bottomEnd]);
+    assert.deepEqual(objects.get(prefix + 'Label').coordinates,
+      [rows[1].time, d.direction > 0 ? d.low - 0.1 : d.high + 0.1]);
+    assert.equal(objects.get(prefix + 'Label').properties.color, d.direction > 0 ? 'blue' : 'red');
+    assert.equal(objects.get(prefix + 'Label').properties.anchor, d.direction > 0 ? 'upper' : 'lower');
+  }
+});
+
+test('incomplete history retains a detection until corrected geometry is available', () => {
+  const { context: c, objects, detectionOverrides } = runtime();
+  c.OnInit();
+  publish(c, 1, rates(100));
+  const label = objects.get('SWCP_XAUUSD_PERIOD_H4_Label');
+  assert.equal(publish(c, 1, rates(100, 0, 15)), false);
+  assert.equal(objects.get('SWCP_XAUUSD_PERIOD_H4_Label'), label);
+  assert.match(label.properties.text, /données indisponibles/);
+  detectionOverrides.topEnd = 107;
+  assert.equal(publish(c, 1, rates(100)), true);
+  assert.notEqual(objects.get('SWCP_XAUUSD_PERIOD_H4_Label'), label);
+  assert.equal(objects.get('SWCP_XAUUSD_PERIOD_H4_Upper').coordinates[3], 107);
 });
 
 test('a removed boundary is restored on the same bar for current and tracked periods', () => {

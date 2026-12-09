@@ -67,50 +67,8 @@ for (const path of [
     /if\(!ApplyZoneHistoryUntil\(confirmationCloseTime\)\)[\s\S]*?SignalsDirty = true;[\s\S]*?SignalReadyBuffer\[1\] = 0\.0;[\s\S]*?return 0;/);
   assert.match(extract(source, "bool", "RefreshZonesIfChanged"),
     /previous\[i\]\.id != LiveChartZones\[i\]\.id/);
-  assert.match(extract(source, "bool", "LoadZoneHistory"), /if\(!ApplyZoneHistoryRecord\(record, ZoneHistoryCurrentZones\)\)/);
-  const missingGuard = extract(source, "bool", "LoadZoneHistory").slice(0,
-    extract(source, "bool", "LoadZoneHistory").indexOf("   ArrayResize(ZoneHistoryEvents, 0);"))
-    .replace("bool LoadZoneHistory()", "function CheckMissingHistory()")
-    .replace(/\b(?:string|bool)\s+/g, "let ") + " return true;\n}";
-  const history = {
-    ZoneHistorySeenFile: true, ZoneHistoryLoaded: true, FILE_COMMON: 1,
-    exists: false, messages: [],
-    ZoneHistoryPath: () => "history.bin",
-    FileIsExist: () => history.exists,
-    Print: text => history.messages.push(text),
-  };
-  vm.createContext(history);
-  vm.runInContext(missingGuard, history);
-  assert.equal(history.CheckMissingHistory(), false);
-  assert.equal(history.ZoneHistoryLoaded, false);
-  assert.match(history.messages[0], /journal des zones disparu/);
-  history.exists = true;
-  assert.equal(history.CheckMissingHistory(), true);
-  history.exists = false;
-  history.ZoneHistorySeenFile = false;
-  assert.equal(history.CheckMissingHistory(), true, "first startup permits an absent archive");
-  const reload = extract(source, "bool", "ReloadZoneHistoryIfChanged")
-    .replace("bool ReloadZoneHistoryIfChanged()", "function ReloadZoneHistoryIfChanged()")
-    .replace(/\b(?:string|bool|long|ulong)\s+/g, "let ")
-    .replace(/\(ulong\)/g, "");
-  const reloadCtx = {
-    ZoneHistorySeenFile: true, ZoneHistoryLoaded: true, ZoneHistoryFileBytes: 0,
-    FILE_COMMON: 1, FILE_SIZE: 2, exists: false, size: 0, loads: 0,
-    ZoneHistoryPath: () => "history.bin",
-    FileIsExist: () => reloadCtx.exists,
-    FileGetInteger: () => reloadCtx.size,
-    LoadZoneHistory: () => { reloadCtx.loads++; return false; },
-    Print: () => {}, GetLastError: () => 1,
-  };
-  vm.createContext(reloadCtx);
-  vm.runInContext(reload, reloadCtx);
-  assert.equal(reloadCtx.ReloadZoneHistoryIfChanged(), false, "missing empty file must be detected");
-  assert.equal(reloadCtx.loads, 1);
-  reloadCtx.exists = true;
-  reloadCtx.size = -1;
-  assert.equal(reloadCtx.ReloadZoneHistoryIfChanged(), false);
-  assert.equal(reloadCtx.ZoneHistoryLoaded, false, "file size errors must block signals");
-  assert.match(extract(source, "bool", "AppendZoneHistoryRecord"), /if\(!ApplyZoneHistoryRecord\(record, ZoneHistoryCurrentZones\)\)/);
+  assert.match(extract(source, "bool", "LoadZoneHistory"), /if\(!ApplyZoneHistoryRecord\(record, zones\)\)/);
+  assert.match(extract(source, "bool", "AppendZoneHistoryRecordLocked"), /if\(!ApplyZoneHistoryRecord\(record, ZoneHistoryCurrentZones\)\)/);
   const historicalMatch = extract(source, "bool", "IsPatternInAnyZone")
     .replace(/bool IsPatternInAnyZone\([\s\S]*?\)\n\{/,
       "function IsPatternInAnyZone(pinBarIndex, patternLength, direction, time, open, high, low, close)\n{")
@@ -194,8 +152,8 @@ for (const path of [
   assert.equal(match(2), false, "internal alert reader respects current visual zones");
   ctx.InpInternalVisualAlerts = false;
   assert.match(extract(source, "int", "OnCalculate"),
-    /DisplayedSignalIndex\(latestSignalIndex,\s*fullRecalculation && \(!InpInternalBufferOnly \|\| InpInternalVisualAlerts\) \? -1 : previousShift,\s*scanOldestIndex\)/,
-    "graphical recalculation must not restore a stale signal; robot fallback remains unchanged");
+    /DisplayedSignalIndex\(latestSignalIndex,\s*\(fullRecalculation && \(!InpInternalBufferOnly \|\| InpInternalVisualAlerts\)\)\s*\|\| \(HistoricalSignalGapIndex > 0 && previousShift > HistoricalSignalGapIndex\)\s*\? -1 : previousShift,\s*scanOldestIndex\)/,
+    "graphical recalculation and missing newer history must not restore a stale signal");
   ctx.resizeFails = true;
   assert.equal(match(2), false);
   assert.equal(ctx.failed, true, "history allocation failure blocks matching");

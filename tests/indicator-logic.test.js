@@ -38,26 +38,27 @@ function translate(code) {
 }
 
 function runSelection(source, candidates, statuses, previousShift = -1, exits = {}, hasZones = true,
-  oldestSignalIndex = 4, pivot = true) {
+  oldestSignalIndex = 4, pivot = true, options = {}) {
   const start = source.indexOf("   for(int i = scanOldestIndex; i >= 1; --i)");
   const end = source.indexOf('   if(fullRecalculation)\n      PrintFormat("SilentWolf : patterns=', start);
   assert(start >= 0 && end > start);
   const selection = source.slice(start, end)
     .replace(/if\(!ApplyZoneHistoryUntil\(confirmationCloseTime\)\)\s*\{[\s\S]*?return 0;\s*\}/,
       "if (!ApplyZoneHistoryUntil(confirmationCloseTime)) throw new Error('zone history unavailable');")
-    .replace(/bool accepted = FindConfirmedSignal\(i,[\s\S]*?patternName, signalStopPrice\);/,
+    .replace(/bool accepted = FindConfirmedSignal\([\s\S]*?patternLength, patternName, signalStopPrice\);/,
       `bool accepted = (([direction, patternIndex, patternLength, patternName, signalStopPrice] =
-        candidates[i] || [0, 0, 0, "", 0]), !!candidates[i]);`)
+        candidates[i] || [0, 0, 0, "", 0]), !!candidates[i]);
+        if (missing.includes(i)) { HistoricalSignalGapIndex = i; accepted = false; }`)
     .replace(/\(int\)/g, "")
-    .replace(/ContextTargetsAtSignal\(entry1, stopPrice, direction, time\[i - 1\],\s*candidateTp1, candidateTp2\);/,
-      "candidateTp1 = target1; candidateTp2 = target2;")
+    .replace(/ContextTargetsAtSignal\(entry1, stopPrice, direction, time\[i - 1\], i,\s*candidateTp1, candidateTp2\)/,
+      "(candidateTp1 = target1, candidateTp2 = target2, true)")
     .replace(/ContextTargetsAtSignal\(LatestEntry1Price,[\s\S]*?LatestTakeProfit2\);/,
-      "LatestTakeProfit1 = target1; LatestTakeProfit2 = target2;")
+      "(LatestTakeProfit1 = target1, LatestTakeProfit2 = target2, true);")
     .replace(/\(double\)/g, "")
     .replace(/\b(?:ENUM_INDICATOR_READ|datetime|bool|string|int|double)\s+/g, "let ");
   const context = {
-    candidates, statuses, exits, EMPTY_VALUE: Infinity, target1: 110, target2: 130,
-    InpInternalBufferOnly: true, InpInternalVisualAlerts: false,
+    candidates, statuses, exits, missing: options.missing || [], EMPTY_VALUE: Infinity, target1: 110, target2: 130,
+    InpInternalBufferOnly: true, InpInternalVisualAlerts: false, InpEnableElderRay: false,
     ChartZones: hasZones ? [{}] : [], ArraySize: values => values.length,
     ApplyZoneHistoryUntil: () => true,
     time: Array.from({ length: 20 }, (_, i) => 100 - i),
@@ -67,12 +68,17 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     previousDirection: 1, previousName: "ancien",
     previousEntry: 100, previousRisk: 1, previousStop: 90,
     ActiveSignalTime: 0, ActiveSignalDirection: 0,
-    PositionStateInitialized: true, REJECT_NONE: 0, INDICATOR_READ_PENDING: 1,
+    PositionStateInitialized: options.initialized ?? true, IndicatorDataPending: false,
+    REJECT_NONE: 0, INDICATOR_READ_PENDING: 1,
+    HistoricalSignalGapIndex: 0, StringFind: (text, part) => text.indexOf(part),
     IsConfirmedSwingPivot: () => pivot, EstimateLoss: () => 1,
-    EffectiveMaxSignalAgeBars: () => 1,
+    EffectiveMaxSignalAgeBars: () => options.maxAge ?? 1,
     ReportDataIssue: () => {},
     SignalStatus: index => statuses[index],
-    SignalIsActive: status => status === "ACTIF" || status === "TP1 ATTEINT",
+    SignalIsActive: status => status === "ACTIF" || status === "ACTIF (TP n/d)"
+      || status === "TP1 ATTEINT",
+    SignalCanBeTracked: status => status === "ACTIF" || status === "ACTIF (TP n/d)"
+      || status === "TP1 ATTEINT" || status === "n/d (ASK)",
     HasOppositeExit: index => !!exits[index],
   };
   vm.createContext(context);
@@ -82,7 +88,7 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     let lastBullishSignalTime = 0, lastBearishSignalTime = 0;
     let currentBarEntrySignal = false, currentBarEntryDirection = 0;
     let currentBarEntryName = "", currentBarEntryPatternIndex = -1;
-    let trackedSignalFound = false, trackedSignalActive = false;
+    let trackedSignalFound = false, trackedSignalActive = false, unknownInitialStatus = false;
     let latestActiveTime = 0, latestActiveDirection = 0;
     let latestSignalIndex = -1, LatestSignalTime = 0, LatestSignalDirection = 0;
     let searchOldestIndex = ChartZones.length ? oldestSignalIndex : 0;
@@ -95,9 +101,13 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     let scanOldestIndex = searchOldestIndex;
     ${selection}
     result = { index: latestSignalIndex, time: LatestSignalTime,
-               direction: LatestSignalDirection, status: LatestSignalStatus };
+               direction: LatestSignalDirection, status: LatestSignalStatus,
+               latestActiveDirection, unknownInitialStatus };
   `, context);
-  return JSON.parse(JSON.stringify(context.result));
+  const result = JSON.parse(JSON.stringify(context.result));
+  if (!options.inspectState) delete result.unknownInitialStatus;
+  if (!options.inspectState) delete result.latestActiveDirection;
+  return result;
 }
 
 let baseline;
@@ -105,7 +115,8 @@ for (const path of paths) {
   const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
   const bodies = ["SwSupportsSignals", "SwEmaDirection", "SwTrendAt", "ContextTargetPrice", "SignalStatus", "SignalIsActive", "SwSignalStrengthScore",
     "HasOppositeExit", "DisplayedSignalIndex", "TableFieldForRow",
-    "TableLabelCellText", "TableCellText", "SwRefreshInfo"].map(name => extract(source, name));
+    "TableLabelCellText", "TableCellText", "SwForceIndexText", "SignalCanBeTracked",
+    "SwRefreshInfo"].map(name => extract(source, name));
   if (baseline) assert.deepEqual(bodies, baseline);
   else baseline = bodies;
 
@@ -222,6 +233,9 @@ for (const path of paths) {
   assert.equal(status([130], [90]), "ORDRE INTRABAR INCONNU");
   assert.equal(context.SignalIsActive("TP1 ATTEINT"), true);
   assert.equal(context.SignalIsActive("ORDRE INTRABAR INCONNU"), false);
+  assert.equal(context.SignalIsActive("n/d (ASK)"), false);
+  assert.equal(context.SignalCanBeTracked("n/d (ASK)"), true,
+    "unknown Ask outcome preserves signal lifecycle tracking");
   context.target1 = context.target2 = null;
   assert.equal(status([105], [95]), "ACTIF (TP n/d)");
   assert.equal(context.SignalIsActive(status([105], [95])), true);
@@ -235,8 +249,9 @@ for (const path of paths) {
   assert.equal(status([105, 105, 105], [95, 95, 95], 3), "PÉRIMÉ");
   context.target1 = 90;
   context.target2 = 70;
-  assert.equal(context.SignalStatus(1, -1, 100, 110, 90, 70, [105], [90]), "TP1 ATTEINT");
-  assert.equal(context.SignalStatus(1, -1, 100, 110, 90, 70, [110], [70]), "ORDRE INTRABAR INCONNU");
+  assert.equal(context.SignalStatus(1, -1, 100, 110, 90, 70, [105], [90]), "n/d (ASK)");
+  assert.equal(context.SignalStatus(1, -1, 100, 110, 90, 70, [110], [70]), "n/d (ASK)");
+  assert.equal(context.SignalStatus(1, -1, 100, 110, 90, 70, [105], [95]), "n/d (ASK)");
 
   context.exits = { 2: 1 };
   assert.equal(context.HasOppositeExit(4, 1), false);
@@ -251,6 +266,24 @@ for (const path of paths) {
   assert.equal(context.DisplayedSignalIndex(-1, -1, 20000), -1);
   const old = [1, 4, 1, "ancien", 90];
   const recent = [-1, 2, 1, "recent", 110];
+  const sellState = runSelection(source, { 1: recent }, { 1: "n/d (ASK)" },
+    -1, {}, true, 4, true, { maxAge: 0, initialized: false, inspectState: true });
+  assert.equal(sellState.latestActiveDirection, -1,
+    `sell signals remain tracked when their Ask outcome is unknown: ${JSON.stringify(sellState)}`);
+  assert.equal(sellState.unknownInitialStatus, false,
+    "unavailable Ask history alone does not block lifecycle initialization");
+  const gap = (missing, maxAge) => runSelection(source, { 4: old, 1: recent },
+    { 4: "ACTIF", 1: "STOP TOUCHÉ" }, -1, {}, true, 4, true,
+    { missing, maxAge, initialized: false, inspectState: true });
+  assert.equal(gap([3], 1).index, 1, "an older missing read does not hide a valid current signal");
+  assert.equal(gap([3], 1).unknownInitialStatus, false, "expired history cannot affect initial state");
+  assert.equal(gap([2], 1).unknownInitialStatus, true, "missing unexpired history leaves initial state unknown");
+  assert.equal(gap([3], 0).unknownInitialStatus, true, "without expiry all missing history remains relevant");
+  assert.equal(runSelection(source, { 1: recent }, { 1: "n/d (ASK)" }, -1, {}, true, 4, true,
+    { initialized: false, inspectState: true }).unknownInitialStatus, false,
+  "missing intrabar Ask does not block signal lifecycle initialization");
+  assert.equal(runSelection(source, { 4: old }, { 4: "ACTIF" }, -1, {}, true, 4, true,
+    { missing: [3] }).index, -1, "a missing newer candidate cannot revive an older signal");
   assert.match(extract(source, "OnCalculate"), /int oldestSignalIndex = rates_total - 2;/);
   const sameSwing = [1, 2, 1, "meme swing", 90];
   assert.equal(runSelection(source, { 8: old, 1: sameSwing },
@@ -270,10 +303,16 @@ for (const path of paths) {
     { index: -1, time: 0, direction: 0, status: "--" });
   assert.deepEqual(runSelection(source, { 1: recent }, { 1: "ACTIF" }, -1, {}, false),
     { index: -1, time: 0, direction: 0, status: "--" });
-  assert.deepEqual(Array.from({ length: 13 }, (_, i) => context.TableFieldForRow(i + 1)),
-    [0, 1, 2, 12, 10, 11, 3, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(Array.from({ length: 15 }, (_, i) => context.TableFieldForRow(i + 1)),
+    [0, 1, 2, 12, 10, 11, 13, 3, 4, 5, 6, 7, 8, 9, 14]);
   context.SwRefreshInfo();
   assert.equal(context.TableLabelCellText(11), "LIQUIDITE");
+  assert.equal(context.TableLabelCellText(13), "Bulls/Bears Power");
+  assert.equal(context.TableLabelCellText(14), "Force Index (Elder)");
+  context.SwElderPowerText = () => "ACHAT";
+  context.SwForceIndexText = () => "2: ACHAT | 13: VENTE";
+  assert.equal(context.TableCellText(7, 1), "ACHAT");
+  assert.equal(context.TableCellText(15, 1), "2: ACHAT | 13: VENTE");
   assert.equal(context.SwLatestSignalStrength, "n/d");
   context.LatestSignalTime = 0;
   assert.equal(context.TableCellText(5, 1), "50: HAUSS - 100: HAUSS - 200: HAUSS");
@@ -285,14 +324,14 @@ for (const path of paths) {
     LatestLiquidityStop: "Swing H 117695.31", LatestLiquidityTarget: "Jour L 116898.25",
     TakeProfitText: index => index === 1 ? "115400.91 (6.26 R)" : "115399.17 (6.27 R)",
   });
-  assert.equal(context.TableCellText(8, 1), "117267.1 | Zone SL > Swing H 117695.31");
-  assert.equal(context.TableCellText(10, 1), "115400.91 (6.26 R) | Zone TP Jour L 116898.25");
-  assert.equal(context.TableCellText(11, 1), "115399.17 (6.27 R)");
+  assert.equal(context.TableCellText(9, 1), "117267.1 | Zone SL > Swing H 117695.31");
+  assert.equal(context.TableCellText(11, 1), "115400.91 (6.26 R) | Zone TP Jour L 116898.25");
+  assert.equal(context.TableCellText(12, 1), "115399.17 (6.27 R)");
   context.LatestSignalDirection = 1;
   context.LatestLiquidityStop = "Swing L 100.00";
-  assert.equal(context.TableCellText(8, 1), "117267.1 | Zone SL < Swing L 100.00");
+  assert.equal(context.TableCellText(9, 1), "117267.1 | Zone SL < Swing L 100.00");
   context.LatestLiquidityStop = "n/d";
-  assert.equal(context.TableCellText(8, 1), "117267.1 | Zone SL n/d");
+  assert.equal(context.TableCellText(9, 1), "117267.1 | Zone SL n/d");
   assert(!/VWAP|Vwap|vwap/.test(source));
   assert.equal((source.match(/BullishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
   assert.equal((source.match(/BearishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
@@ -325,6 +364,13 @@ for (const path of paths) {
 const orderContext = {
   EMPTY_VALUE: Infinity, _Point: 0.01, _Digits: 2, _Symbol: "TEST",
   InpMinimumSignalForce: 55, InpMagicNumber: 1, InpDeviationPoints: 20,
+  IndicatorConfig: Array.from({ length: 44 }, () => ({ integer_value: 0 })),
+  ArraySize: value => value.length, blockedZones: false,
+  SwZoneCoordinationPath: () => "journal",
+  SwZoneHistoryUnblocked: () => !orderContext.blockedZones,
+  RefreshIndicatorConfiguration: () => true,
+  InpTp1ClosePercent: 50, NormalizeVolumeDown: volume => volume,
+  PartialTargetVolume: volume => volume / 2,
   SYMBOL_EXPIRATION_MODE: 1, SYMBOL_EXPIRATION_DAY: 1, ORDER_TIME_DAY: 1,
   TERMINAL_CONNECTED: 1, TERMINAL_TRADE_ALLOWED: 1, MQL_TRADE_ALLOWED: 1,
   ACCOUNT_TRADE_ALLOWED: 1, MathIsValidNumber: Number.isFinite,
@@ -354,6 +400,8 @@ let orderCode = extract(robotSource, "PlaceSignalOrderLocked")
   .replace(/bool PlaceSignalOrderLocked\([\s\S]*?\)\n\{/,
     "function PlaceSignalOrder(signalTime, timeframe, direction, entry, stop, tp1, tp2, force)\n{")
   .replace("MqlTick tick;", "let tick = {};")
+  .replace("MqlTick submissionTick;", "let submissionTick = {};")
+  .replace(/\(int\)/g, "")
   .replace("SymbolInfoInteger(_Symbol, SYMBOL_EXPIRATION_MODE, expirationMode)",
     "((expirationMode = SYMBOL_EXPIRATION_DAY), true)")
   .replace("CalculatePositionVolume(direction, entry, stop, hasSecondTarget, volume)",
@@ -375,6 +423,10 @@ assert.equal(orderContext.order[4], 106);
 assert.equal(orderContext.PlaceSignalOrder(1, 5, 1, 100, 98, 103, 106, 80), false);
 assert.equal(orderContext.PlaceSignalOrder(1, 5, -1, 100, 102, 96, Infinity, 80), true);
 assert.equal(orderContext.order[4], 96);
+orderContext.blockedZones = true;
+orderContext.order = null;
+assert.equal(orderContext.PlaceSignalOrder(1, 5, 1, 100, 98, 104, Infinity, 80), false);
+assert.equal(orderContext.order, null, "pending zone observations prevent broker submission");
 const manageCode = extract(robotSource, "ManageOpenPositionsLocked");
 assert.match(manageCode, /if\(tp2 != tp1 && tp1Reached && !HasPendingEntryForSymbol\(\)\)\s+ManagePartialTarget/);
 console.log("SWRobots: single and two target cases passed");
