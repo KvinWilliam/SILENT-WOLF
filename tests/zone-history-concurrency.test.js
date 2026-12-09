@@ -44,11 +44,58 @@ function extract(source, name) {
   assert.equal(c.closed, 1);
 }
 
+{
+  const helper = fs.readFileSync("MQL5/Indicators/SilentWolfZoneCoordination.mqh", "utf8");
+  const code = extract(helper, "SwAcquireZoneWriter")
+    .replace("int SwAcquireZoneWriter(const string path)", "function SwAcquireZoneWriter(path)")
+    .replace(/\bint\s+/g, "let ");
+  const locked = new Set();
+  const c = {
+    INVALID_HANDLE: -1, FILE_READ: 1, FILE_WRITE: 2, FILE_BIN: 4, FILE_COMMON: 8,
+    ResetLastError() {}, GetLastError: () => 5004, Print() {},
+    FileOpen: (path, flags) => {
+      assert.equal(flags, 15, "writer ownership must be exclusive and common to terminals");
+      if (locked.has(path)) return -1;
+      locked.add(path);
+      return path;
+    },
+  };
+  vm.createContext(c);
+  vm.runInContext(code, c);
+  assert.equal(c.SwAcquireZoneWriter("journal"), "journal.writer");
+  assert.equal(c.SwAcquireZoneWriter("journal"), -1, "another source cannot own the same key");
+  assert.equal(c.SwAcquireZoneWriter("other"), "other.writer", "different keys stay independent");
+  locked.delete("journal.writer");
+  assert.equal(c.SwAcquireZoneWriter("journal"), "journal.writer", "ownership can be reacquired after release");
+}
+
 for (const path of [
   "MQL5/Indicators/Forex/silentwolfforex.mq5",
   "MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5",
 ]) {
   const source = fs.readFileSync(path, "utf8");
+  const init = extract(source, "OnInit");
+  const deinit = extract(source, "OnDeinit");
+  assert.match(init, /ZoneHistoryWriterPath = ZoneHistoryPath\(\);\s*ZoneHistoryWriter = SwAcquireZoneWriter\(ZoneHistoryWriterPath\);\s*if\(ZoneHistoryWriter == INVALID_HANDLE\)\s*return INIT_FAILED;/);
+  assert.match(deinit, /if\(InpInternalBufferOnly\)[\s\S]*?return;[\s\S]*?if\(ZoneHistoryWriter == INVALID_HANDLE\)\s*return;/);
+  assert.match(deinit, /FileClose\(ZoneHistoryWriter\)/);
+  {
+    const code = extract(source, "EnsureZoneWriterIdentity")
+      .replace("bool EnsureZoneWriterIdentity()", "function EnsureZoneWriterIdentity()");
+    const c = {
+      InpInternalBufferOnly: false, ZoneHistoryWriter: 1, INVALID_HANDLE: -1,
+      ZoneHistoryWriterPath: "account-a", path: "account-a",
+      ZoneHistoryObservationFailed: false, ACCOUNT_LOGIN: 1, ACCOUNT_SERVER: 2,
+      ZoneHistoryPath: () => c.path, AccountInfoInteger: () => 10,
+      AccountInfoString: () => "broker", Print() {},
+    };
+    vm.createContext(c);
+    vm.runInContext(code, c);
+    assert.equal(c.EnsureZoneWriterIdentity(), true);
+    c.path = "account-b";
+    assert.equal(c.EnsureZoneWriterIdentity(), false);
+    assert.equal(c.ZoneHistoryObservationFailed, true, "account changes cannot reuse another writer lease");
+  }
   {
     const timer = extract(source, "OnTimer");
     const prefix = timer.slice(0, timer.indexOf("   if(zonesReady && !ZoneHistoryObservationFailed)")) + "}";
@@ -108,6 +155,7 @@ for (const path of [
       ZoneHistorySessionStarted: false, ZoneHistoryEvents: [], ZoneHistoryCurrentZones: [],
       LiveChartZones: [], now: 100, nowMs: 1000, applies: 0, reads: 0, Print() {},
       ZoneHistoryPath: () => "journal", ZoneHistoryHash: () => 1,
+      EnsureZoneWriterIdentity: () => true,
       TerminalInfoString: () => "terminal", ChartID: () => 1, IntegerToString: String,
       GetMicrosecondCount: () => ++disk.nextId,
       SwZoneHistoryUnblocked: () => disk.markers.size === 0,
@@ -120,6 +168,7 @@ for (const path of [
       },
       FileOpen: path => {
         if (path !== "journal") {
+          if (disk.markerOpenError) { disk.error = 8; return -1; }
           disk.markers.add(path);
           return { marker: true };
         }
@@ -333,6 +382,13 @@ for (const path of [
   assert.equal(f.ReloadZoneHistoryIfChanged(), false);
   assert.equal(f.ZoneHistoryObservationFailed, true, "an uncertain close blocks observations");
   disk.closeError = false;
+  const markerFailure = instance();
+  disk.markerOpenError = true;
+  assert.equal(markerFailure.AppendZoneHistoryRecord(1, zone(6)), false);
+  assert.equal(markerFailure.ZoneHistoryObservationFailed, true,
+    "the sole source fails closed when it cannot create a marker");
+  assert.equal(markerFailure.RefreshChartZones(), false);
+  disk.markerOpenError = false;
   const timer = extract(source, "OnTimer");
   assert.match(timer, /FlushPendingZoneHistoryEvents\(\)\s*&&\s*RefreshZonesIfChanged/);
   assert.match(timer, /if\(!zonesReady \|\| zonesChanged\)\s*ReleaseMultiAlerts\(\)/);

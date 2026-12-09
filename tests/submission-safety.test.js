@@ -284,12 +284,12 @@ test("the source indicator must confirm the same ready zone version", () => {
     .replace(/ReadSignalBuffer\(handle, (SW_BUFFER_\w+), 1, (\w+)\)/g,
       "ReadSignalBuffer(handle, $1, value => $2 = value)");
   const c = {
-    SW_BUFFER_READY: 7, SW_BUFFER_ZONE_VERSION: 8, EMPTY_VALUE: Infinity,
-    INVALID_HANDLE: -1, names: ["silentwolfforex"], ready: 1, version: 96, released: 0,
+    SW_BUFFER_READY: 7, SW_BUFFER_ZONE_VERSION: 8, SW_BUFFER_ZONE_WRITER: 9, EMPTY_VALUE: Infinity,
+    INVALID_HANDLE: -1, names: ["silentwolfforex"], ready: 1, version: 96, writer: 1, released: 0,
     ChartIndicatorsTotal: () => c.names.length,
     ChartIndicatorName: (_, __, i) => c.names[i],
     ChartIndicatorGet: () => 10,
-    ReadSignalBuffer: (_, buffer, assign) => { assign(buffer === 7 ? c.ready : c.version); return true; },
+    ReadSignalBuffer: (_, buffer, assign) => { assign(buffer === 7 ? c.ready : buffer === 8 ? c.version : c.writer); return true; },
     IndicatorRelease: () => { c.released++; },
   };
   vm.createContext(c);
@@ -300,9 +300,12 @@ test("the source indicator must confirm the same ready zone version", () => {
   c.ready = 1;
   c.version = 97;
   assert.equal(c.VisualZoneHistoryReady(96), false);
+  c.version = 96;
+  c.writer = 0;
+  assert.equal(c.VisualZoneHistoryReady(96), false, "an unowned or older source must not permit trading");
   c.names.push("silentwolfindices");
   assert.equal(c.VisualZoneHistoryReady(96), false);
-  assert.equal(c.released, 3);
+  assert.equal(c.released, 4);
 });
 
 test("pending zone version survives restart and missing legacy versions fail closed", () => {

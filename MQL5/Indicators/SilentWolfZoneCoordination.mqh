@@ -15,6 +15,15 @@ string SwZoneCoordinationPath(const string symbol, const string key)
           + IntegerToString((int)SwZoneCoordinationHash(key)) + ".v1.bin";
 }
 
+int SwAcquireZoneWriter(const string path)
+{
+   ResetLastError();
+   int handle = FileOpen(path + ".writer", FILE_READ | FILE_WRITE | FILE_BIN | FILE_COMMON);
+   if(handle == INVALID_HANDLE)
+      Print("SilentWolf : source de zones déjà active ou verrou inaccessible : ", GetLastError());
+   return handle;
+}
+
 bool SwZoneHistoryUnblocked(const string path)
 {
    string name;

@@ -335,9 +335,9 @@ for (const path of paths) {
   assert(!/VWAP|Vwap|vwap/.test(source));
   assert.equal((source.match(/BullishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
   assert.equal((source.match(/BearishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
-  assert(source.includes("#property indicator_buffers 9"));
+  assert(source.includes("#property indicator_buffers 10"));
   assert(source.includes("#property indicator_plots   2"));
-  assert.equal((source.match(/SetIndexBuffer\([0-8],/g) || []).length, 9);
+  assert.equal((source.match(/SetIndexBuffer\([0-9],/g) || []).length, 10);
   assert(source.includes("SignalEntryBuffer[latestSignalIndex] = LatestEntry1Price;"));
   assert(source.includes("SignalStopBuffer[latestSignalIndex] = LatestStopPrice;"));
   assert(source.includes("SignalTp1Buffer[latestSignalIndex] = LatestTakeProfit1;"));
@@ -367,12 +367,13 @@ const orderContext = {
   InpMinimumSignalForce: 55, InpMagicNumber: 1, InpDeviationPoints: 20,
   IndicatorConfig: Array.from({ length: 44 }, () => ({ integer_value: 0 })),
   ArraySize: value => value.length, blockedZones: false, INVALID_HANDLE: -1,
-  SW_ZONE_KEY_PARAMETER: 37, zoneVersion: 123,
+  SW_ZONE_KEY_PARAMETER: 37, zoneVersion: 123, visualCalls: 0, failVisualCall: 0, closedZoneFiles: 0,
   OpenSignalZoneHistory: version => !orderContext.blockedZones && version === orderContext.zoneVersion ? 1 : -1,
-  VisualZoneHistoryReady: version => version === orderContext.zoneVersion,
+  VisualZoneHistoryReady: version => ++orderContext.visualCalls !== orderContext.failVisualCall
+    && version === orderContext.zoneVersion,
   SwZoneCoordinationPath: () => "journal",
   SwZoneHistoryUnblocked: () => !orderContext.blockedZones,
-  FileClose: () => {}, ResetLastError: () => {}, GetLastError: () => 0,
+  FileClose: () => { orderContext.closedZoneFiles++; }, ResetLastError: () => {}, GetLastError: () => 0,
   RefreshIndicatorConfiguration: () => true,
   InpTp1ClosePercent: 50, NormalizeVolumeDown: volume => volume,
   PartialTargetVolume: volume => volume / 2,
@@ -437,6 +438,13 @@ orderContext.blockedZones = false;
 orderContext.zoneVersion++;
 assert.equal(orderContext.PlaceSignalOrder(1, 5, 1, 100, 98, 104, Infinity, 80), false);
 assert.equal(orderContext.order, null, "a prepared signal cannot use a changed zone journal");
+orderContext.zoneVersion = 123;
+orderContext.visualCalls = 0;
+orderContext.failVisualCall = 2;
+const closedBeforeFailure = orderContext.closedZoneFiles;
+assert.equal(orderContext.PlaceSignalOrder(1, 5, 1, 100, 98, 104, Infinity, 80), false);
+assert.equal(orderContext.order, null, "a source failure after locking prevents submission");
+assert.equal(orderContext.closedZoneFiles, closedBeforeFailure + 2, "both journal handles are released");
 const manageCode = extract(robotSource, "ManageOpenPositionsLocked");
 assert.match(manageCode, /if\(tp2 != tp1 && tp1Reached && !HasPendingEntryForSymbol\(\)\)\s+ManagePartialTarget/);
 console.log("SWRobots: single and two target cases passed");

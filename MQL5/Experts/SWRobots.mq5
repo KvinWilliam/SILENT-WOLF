@@ -38,6 +38,7 @@ const int SW_BUFFER_TP2 = 5;
 const int SW_BUFFER_FORCE = 6;
 const int SW_BUFFER_READY = 7;
 const int SW_BUFFER_ZONE_VERSION = 8;
+const int SW_BUFFER_ZONE_WRITER = 9;
 const int SW_ZONE_KEY_PARAMETER = 37;
 
 #define SW_MAX_TIMEFRAMES 21
@@ -2241,10 +2242,11 @@ bool VisualZoneHistoryReady(const double expectedVersion)
    int handle = ChartIndicatorGet(0, 0, name);
    if(handle == INVALID_HANDLE)
       return false;
-   double ready = EMPTY_VALUE, version = EMPTY_VALUE, finalReady = EMPTY_VALUE;
+   double ready = EMPTY_VALUE, version = EMPTY_VALUE, writer = EMPTY_VALUE, finalReady = EMPTY_VALUE;
    bool ok = ReadSignalBuffer(handle, SW_BUFFER_READY, 1, ready) && ready == 1.0
              && ReadSignalBuffer(handle, SW_BUFFER_ZONE_VERSION, 1, version)
              && version == expectedVersion
+             && ReadSignalBuffer(handle, SW_BUFFER_ZONE_WRITER, 1, writer) && writer == 1.0
              && ReadSignalBuffer(handle, SW_BUFFER_READY, 1, finalReady) && finalReady == 1.0;
    IndicatorRelease(handle);
    return ok;
@@ -2395,11 +2397,11 @@ bool PlaceSignalOrderLocked(const datetime signalTime, const ENUM_TIMEFRAMES tim
       return false;
    }
    string zonePath = SwZoneCoordinationPath(_Symbol, IndicatorConfig[SW_ZONE_KEY_PARAMETER].string_value);
-   if(!SwZoneHistoryUnblocked(zonePath))
+   if(!VisualZoneHistoryReady(zoneVersion) || !SwZoneHistoryUnblocked(zonePath))
    {
       FileClose(zoneFile);
       retryable = true;
-      Print("SWRobots : événement de zone en attente avant envoi ; signal reporté.");
+      Print("SWRobots : source de zones non prête avant envoi ; signal reporté.");
       return false;
    }
    bool submitted = direction > 0

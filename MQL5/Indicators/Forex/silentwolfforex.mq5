@@ -1,7 +1,7 @@
 #property strict
 #property indicator_chart_window
 #property version   "1.00"
-#property indicator_buffers 9
+#property indicator_buffers 10
 #property indicator_plots   2
 
 #property indicator_label1  "Bullish pin bar fusion"
@@ -14,7 +14,7 @@
 #property indicator_color2  clrTomato
 #property indicator_width2  2
 
-// Buffers 2..8 are machine-readable values for SWRobots, not chart plots.
+// Buffers 2..9 are machine-readable values for SWRobots, not chart plots.
 
 enum ENUM_STOP_BUFFER_MODE
 {
@@ -169,6 +169,7 @@ double SignalTp2Buffer[];
 double SignalForceBuffer[];
 double SignalReadyBuffer[];
 double SignalZoneVersionBuffer[];
+double SignalZoneWriterBuffer[];
 int StructuralDirection[];
 int StructuralExtremeIndex[];
 double StructuralHighLatest[], StructuralHighPrevious[];
@@ -272,6 +273,8 @@ string PendingZoneHistoryMarker = "";
 bool ZoneHistoryLoaded = false;
 bool ZoneHistorySeenFile = false;
 bool ZoneHistoryObservationFailed = false;
+int ZoneHistoryWriter = INVALID_HANDLE;
+string ZoneHistoryWriterPath = "";
 ulong ZoneHistoryFileBytes = 0;
 long ZoneHistoryModifyDate = 0;
 ulong ZoneHistoryLastFullValidationMs = 0;
@@ -303,6 +306,18 @@ ulong ZoneObjectId(const string name)
 string ZoneHistoryPath()
 {
    return SwZoneCoordinationPath(_Symbol, InpZoneHistoryKey);
+}
+
+bool EnsureZoneWriterIdentity()
+{
+   if(InpInternalBufferOnly)
+      return true;
+   if(ZoneHistoryWriter != INVALID_HANDLE && ZoneHistoryWriterPath == ZoneHistoryPath()
+      && AccountInfoInteger(ACCOUNT_LOGIN) > 0 && AccountInfoString(ACCOUNT_SERVER) != "")
+      return true;
+   ZoneHistoryObservationFailed = true;
+   Print("SilentWolf : identité du verrou de source modifiée ; redémarrage nécessaire.");
+   return false;
 }
 
 bool ZoneHistoryRecordValid(const ZoneHistoryRecord &record)
@@ -662,7 +677,7 @@ bool AppendZoneHistoryRecordLocked(const int file, const int kind, const ChartZo
 
 bool AppendZoneHistoryRecord(const int kind, const ChartZone &zone)
 {
-   if(ZoneHistoryObservationFailed)
+   if(ZoneHistoryObservationFailed || !EnsureZoneWriterIdentity())
       return false;
    int pendingCount = ArraySize(PendingZoneHistoryEvents);
    if(pendingCount >= MAX_PENDING_ZONE_HISTORY_EVENTS)
@@ -700,7 +715,7 @@ bool AppendZoneHistoryRecord(const int kind, const ChartZone &zone)
 
 bool FlushPendingZoneHistoryEvents()
 {
-   if(ZoneHistoryObservationFailed)
+   if(ZoneHistoryObservationFailed || !EnsureZoneWriterIdentity())
       return false;
    int count = ArraySize(PendingZoneHistoryEvents);
    if(count == 0)
@@ -1373,7 +1388,7 @@ bool RefreshChartZonesLocked(const int file)
 
 bool RefreshChartZones()
 {
-   if(ZoneHistoryObservationFailed || !FlushPendingZoneHistoryEvents())
+   if(ZoneHistoryObservationFailed || !EnsureZoneWriterIdentity() || !FlushPendingZoneHistoryEvents())
       return false;
    int file = OpenZoneHistory();
    if(file == INVALID_HANDLE)
@@ -4539,6 +4554,19 @@ int OnInit()
 
    if(!InpInternalBufferOnly)
    {
+      if(AccountInfoInteger(ACCOUNT_LOGIN) <= 0 || AccountInfoString(ACCOUNT_SERVER) == "")
+      {
+         Print("SilentWolf : identité de compte indisponible pour le verrou de source.");
+         return INIT_FAILED;
+      }
+      ZoneHistoryWriterPath = ZoneHistoryPath();
+      ZoneHistoryWriter = SwAcquireZoneWriter(ZoneHistoryWriterPath);
+      if(ZoneHistoryWriter == INVALID_HANDLE)
+         return INIT_FAILED;
+   }
+
+   if(!InpInternalBufferOnly)
+   {
       MeasureTableMetrics();
       long chartWidth = ChartGetInteger(0, CHART_WIDTH_IN_PIXELS);
       long chartHeight = ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS);
@@ -4592,6 +4620,7 @@ int OnInit()
    SetIndexBuffer(6, SignalForceBuffer, INDICATOR_DATA);
    SetIndexBuffer(7, SignalReadyBuffer, INDICATOR_DATA);
    SetIndexBuffer(8, SignalZoneVersionBuffer, INDICATOR_DATA);
+   SetIndexBuffer(9, SignalZoneWriterBuffer, INDICATOR_DATA);
    ArraySetAsSeries(BullishBuffer, true);
    ArraySetAsSeries(BearishBuffer, true);
    ArraySetAsSeries(SignalEntryBuffer, true);
@@ -4601,6 +4630,7 @@ int OnInit()
    ArraySetAsSeries(SignalForceBuffer, true);
    ArraySetAsSeries(SignalReadyBuffer, true);
    ArraySetAsSeries(SignalZoneVersionBuffer, true);
+   ArraySetAsSeries(SignalZoneWriterBuffer, true);
    PlotIndexSetInteger(0, PLOT_ARROW, 233);
    PlotIndexSetInteger(1, PLOT_ARROW, 234);
    PlotIndexSetInteger(0, PLOT_DRAW_TYPE, DRAW_NONE);
@@ -4682,6 +4712,13 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    if(rates_total < 5)
       return 0;
 
+   if(!EnsureZoneWriterIdentity())
+   {
+      SignalReadyBuffer[1] = 0.0;
+      SignalZoneWriterBuffer[1] = 0.0;
+      return 0;
+   }
+   SignalZoneWriterBuffer[1] = !InpInternalBufferOnly ? 1.0 : 0.0;
    ArraySetAsSeries(time, true);
    ArraySetAsSeries(open, true);
    ArraySetAsSeries(high, true);
@@ -5336,7 +5373,6 @@ void OnChartEvent(const int id, const long &lparam,
       UpdateSignalTable();
       return;
    }
-
    if(!InpInternalBufferOnly && id == CHARTEVENT_CHART_CHANGE)
    {
       long chartWidth = ChartGetInteger(0, CHART_WIDTH_IN_PIXELS);
@@ -5429,6 +5465,8 @@ void OnDeinit(const int reason)
          IndicatorRelease(AtrHandle);
       return;
    }
+   if(ZoneHistoryWriter == INVALID_HANDLE)
+      return;
    ObjectsDeleteAll(0, SessionObjectPrefix);
    ObjectsDeleteAll(0, "SilentWolfLiquidityForex_");
    ObjectsDeleteAll(0, AutoLiquidityPrefix);
@@ -5509,6 +5547,11 @@ void OnDeinit(const int reason)
    ObjectDelete(0, "PatternFusionPinBarTableHeader");
    ObjectDelete(0, "PatternFusionPinBarTableLatest");
    ObjectDelete(0, "PatternFusionPinBarTablePrevious");
+   ResetLastError();
+   FileClose(ZoneHistoryWriter);
+   if(GetLastError() != 0)
+      Print("SilentWolf : fermeture du verrou de source incertaine : ", GetLastError());
+   ZoneHistoryWriter = INVALID_HANDLE;
 }
 
 input group "Couleurs des rectangles"
