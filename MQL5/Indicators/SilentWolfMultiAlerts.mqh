@@ -621,12 +621,11 @@ bool PrepareMultiAlertParameters()
    MqlParam parameters[];
    int count = IndicatorParameters(visual, kind, parameters);
    IndicatorRelease(visual);
-   if(kind != IND_CUSTOM || count < 46 || ArraySize(parameters) < count
+   if(kind != IND_CUSTOM || count < 43 || ArraySize(parameters) < count
       || parameters[0].type != TYPE_STRING || parameters[1].type != TYPE_BOOL
       || parameters[2].type != TYPE_LONG || parameters[38].type != TYPE_STRING
-      || parameters[39].type != TYPE_BOOL || parameters[40].type != TYPE_BOOL
-      || parameters[41].type != TYPE_INT || parameters[42].type != TYPE_INT
-      || parameters[43].type != TYPE_INT || parameters[count - 2].type != TYPE_INT
+      || parameters[39].type != TYPE_BOOL || parameters[40].type != TYPE_INT
+      || parameters[count - 2].type != TYPE_INT
       || parameters[count - 1].type != TYPE_INT || parameters[1].integer_value != 0)
    {
       MultiAlertWarning("paramètres incompatibles ; recompilez l'indicateur.");
@@ -696,7 +695,7 @@ void UpdateMultiAlerts()
       }
       double ready[1], buy[1], sell[1];
       int handle = MultiAlertStates[i].handle;
-      if(CopyBuffer(handle, 7, 1, 1, ready) != 1 || ready[0] != 1.0
+      if(CopyBuffer(handle, 2, 1, 1, ready) != 1 || ready[0] != 1.0
          || CopyBuffer(handle, 0, 1, 1, buy) != 1
          || CopyBuffer(handle, 1, 1, 1, sell) != 1)
       {

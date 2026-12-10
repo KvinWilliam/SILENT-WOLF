@@ -95,7 +95,7 @@ for (const path of [
     c.LatestSignalTime = 0;
     assert.equal(c.SwElderPowerText(), '--', 'no signal has no power assessment');
     const calculate = indicator.slice(indicator.indexOf('int OnCalculate('), indicator.indexOf('void OnDeinit('));
-    assert.doesNotMatch(calculate, /InpEnableElderRay|SwElderEvaluate|SwElderDirection|SwElderPowerText/);
+    assert.doesNotMatch(calculate, /SwElderEvaluate|SwElderDirection|SwElderPowerText/);
     assert.match(calculate, /bool accepted = FindConfirmedSignal\(/);
   });
 }

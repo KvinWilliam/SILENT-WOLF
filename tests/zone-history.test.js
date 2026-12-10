@@ -147,7 +147,7 @@ for (const path of [
   assert.equal(match(2), false, "a moved rectangle cannot validate the original pattern");
   ctx.InpInternalBufferOnly = true;
   ctx.LiveChartZones = [];
-  assert.equal(match(2), true, "internal robot historical replay remains unchanged");
+  assert.equal(match(2), true, "internal reader historical replay remains unchanged");
   ctx.InpInternalVisualAlerts = true;
   assert.equal(match(2), false, "internal alert reader respects current visual zones");
   ctx.InpInternalVisualAlerts = false;
