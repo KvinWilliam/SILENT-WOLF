@@ -145,14 +145,7 @@ input ENUM_TIMEFRAMES InpSMVHigherTimeframe = PERIOD_CURRENT; // PERIOD_CURRENT 
 input int InpSMVAutoHigherTimeframeMultiple = 4;
 input int InpSMVPivotBars = 2;
 input int InpSMVRetracementMaxPercent = 20;
-input double InpSMVDojiMaxBodyPercent = 20.0;
-input double InpSMVWickBodyMinRatio = 2.0;
-input double InpSMVDisplacementMinBodyPercent = 50.0;
-input int InpSMVDisplacementWindow = 3;
-input int InpSMVRetestWindow = 10;
 input int InpSMVLookbackBars = 300;
-input bool InpSMVZoneBodyOnly = false;
-input bool InpSMVShowZones = true;
 
 input group "Sessions de marché"
 input int   BrokerGMTOffset = 2;    // Décalage GMT du serveur broker (heures, ex: 2 hiver / 3 été)
@@ -186,6 +179,7 @@ double StructuralHighLatest[], StructuralHighPrevious[];
 double StructuralLowLatest[], StructuralLowPrevious[];
 #include "..\\SilentWolfMarketStructure.mqh"
 #include "..\\SilentWolfSMVContext.mqh"
+#include "..\\SilentWolfLegacyCleanup.mqh"
 int StructuralReleaseOverride = -1;
 datetime StructuralHistoryStart = 0;
 datetime StructuralNextOldestTime = 0;
@@ -244,18 +238,7 @@ bool ChartEventCreateForced = false;       // P5
 bool ChartEventDeleteForced = false;       // P5
 
 // C12: field indexes determine panel rows and colorization.
-const int FieldCount     = 14;
-string LatestSignalLiquidity = "--";
-string LatestLiquidityStop = "--", LatestLiquidityTarget = "--";
-bool SignalLiquidityCached = false;
-datetime SignalLiquidityTime = 0;
-double SignalLiquidityHigh = 0, SignalLiquidityLow = 0, SignalLiquidityClose = 0;
-double SignalLiquidityEntry = 0, SignalLiquidityEqualLevels[2] = {0, 0};
-int SignalLiquidityDirection = 0;
-bool SignalLiquidityEqualDrawn[2] = {false, false};
-bool SignalLiquidityEqualHigh = false, SignalLiquidityEqualLow = false;
-datetime SweepCacheSignalTime = 0;
-string SweepCache[3] = {"", "", ""};
+const int FieldCount     = 13;
 double LatestTakeProfit1 = EMPTY_VALUE;
 double LatestTakeProfit2 = EMPTY_VALUE;
 ENUM_REJECTION_REASON CandidateRejection = REJECT_NONE;
@@ -1111,7 +1094,7 @@ string SwForceIndexTradePlanTooltip()
           + " | SL: le RuleBook conseille de placer le stop au-delà du high/low journalier s'il est proche; "
             "aucun seuil automatique de proximité n'est défini ici."
           + " | État théorique: " + TableSignalStatusText()
-          + " | Contexte structure LTF/HTF et range 80/20 (tableau): "
+          + " | Contexte structure LTF/HTF et range 80/20 : "
           + LatestMarketStructure + " / " + LatestMarketStructureRange
           + ". Ce plan d'entrée/SL correspond uniquement à SENS; un FI opposé ne crée pas de plan inverse. "
             "Le FI est calculé sur volume tick.";
@@ -3069,11 +3052,10 @@ int TableFieldForRow(const int row)
 {
    if(row == 4) return 12;
    if(row == 5) return 10;
-   if(row == 6) return 11;
-   if(row == 7) return 13;
-   if(row == 14) return 14;
-   if(row >= 12 && row <= 13) return row - 4;
-   return row > 7 && row <= 11 ? row - 5 : row - 1;
+   if(row == 6) return 13;
+   if(row == 13) return 14;
+   if(row >= 11 && row <= 12) return row - 3;
+   return row > 6 && row <= 10 ? row - 4 : row - 1;
 }
 
 int TableColumnWidth(const int section, const int column)
@@ -3154,763 +3136,13 @@ string TableLabelCellText(const int field)
    if(field == 8) return "RSI " + SwTimeframeName();
    if(field == 9) return "DIVERGENCE RSI";
    if(field == 10) return "TENDANCE EMA";
-   if(field == 11) return "LIQUIDITE";
    if(field == 12) return "ETAT THEORIQUE";
    if(field == 13) return "LECTURE ELDER RAY";
    if(field == 14) return "LECTURE FI (MT5)";
-   if(field == 15) return "STRUCTURE";
-   if(field == 16) return "BOS / CHOCH";
-   if(field == 17) return "SWINGS / EQ50";
    return "";
 }
 
-bool LiquidityPivot(const int index, const bool findHigh, const double &high[], const double &low[])
-{
-   for(int bar = index - 2; bar <= index + 2; ++bar)
-      if(!MathIsValidNumber(high[bar]) || !MathIsValidNumber(low[bar])
-         || high[bar] == EMPTY_VALUE || low[bar] == EMPTY_VALUE || high[bar] < low[bar])
-         return false;
-   double value = findHigh ? high[index] : low[index];
-   for(int offset = 1; offset <= 2; ++offset)
-   {
-      double older = findHigh ? high[index + offset] : low[index + offset];
-      double newer = findHigh ? high[index - offset] : low[index - offset];
-      if(findHigh ? value <= older || value < newer : value >= older || value > newer)
-         return false;
-   }
-   return true;
-}
-
-double LiquidityTolerance(const int index, const double &high[], const double &low[])
-{
-   double sum = 0.0;
-   for(int offset = 1; offset <= 14; ++offset)
-      sum += high[index + offset] - low[index + offset];
-   return MathMax(_Point, sum / 14.0 * 0.1);
-}
-
-union LiquidityDoubleBits
-{
-   double value;
-   ulong bits;
-};
-
-double LiquidityNextPrice(const double value, const bool upward)
-{
-   LiquidityDoubleBits bits;
-   if(value == 0.0)
-   {
-      bits.bits = 1;
-      return upward ? bits.value : -bits.value;
-   }
-   bits.value = value;
-   if((value > 0.0) == upward)
-      ++bits.bits;
-   else
-      --bits.bits;
-   return bits.value;
-}
-
-ulong LiquidityPriceKey(const double value)
-{
-   LiquidityDoubleBits bits;
-   bits.value = value;
-   const ulong sign = 0x8000000000000000;
-   return (bits.bits & sign) != 0 ? ~bits.bits : bits.bits ^ sign;
-}
-
-double LiquidityPriceFromKey(const ulong key)
-{
-   LiquidityDoubleBits bits;
-   const ulong sign = 0x8000000000000000;
-   bits.bits = (key & sign) != 0 ? key ^ sign : ~key;
-   return bits.value;
-}
-
-double LiquidityPriceBound(const double price, const double tolerance, const bool upper)
-{
-   double bound = upper ? price + tolerance : price - tolerance;
-   if(MathAbs(bound - price) > tolerance)
-      bound = LiquidityNextPrice(bound, !upper);
-   double adjacent = LiquidityNextPrice(bound, upper);
-   if(MathAbs(bound - price) <= tolerance
-      && (!MathIsValidNumber(adjacent) || MathAbs(adjacent - price) > tolerance))
-      return bound;
-   // Near zero, subtraction can round many adjacent prices to the same
-   // difference. Search ordered IEEE-754 values rather than walking them.
-   ulong left = LiquidityPriceKey(upper ? price : -DBL_MAX);
-   ulong right = LiquidityPriceKey(upper ? DBL_MAX : price);
-   while(left < right)
-   {
-      ulong mid = left + (right - left) / 2;
-      if(upper)
-         ++mid;
-      double candidate = LiquidityPriceFromKey(mid);
-      bool valid = MathAbs(candidate - price) <= tolerance;
-      if(upper)
-      {
-         if(valid) left = mid;
-         else right = mid - 1;
-      }
-      else
-      {
-         if(valid) right = mid;
-         else left = mid + 1;
-      }
-   }
-   return LiquidityPriceFromKey(left);
-}
-
-int LiquidityLowerBound(const double &values[], const int count, const double value, const bool upper)
-{
-   int left = 0, right = count;
-   while(left < right)
-   {
-      int mid = left + (right - left) / 2;
-      if(values[mid] < value || (upper && values[mid] == value))
-         left = mid + 1;
-      else
-         right = mid;
-   }
-   return left;
-}
-
-int LiquidityInsertVersion(const int oldNode, const int left, const int right, const int position,
-                           const double value, int &used, int &childrenLeft[], int &childrenRight[],
-                           double &maximum[])
-{
-   int node = ++used;
-   childrenLeft[node] = childrenLeft[oldNode];
-   childrenRight[node] = childrenRight[oldNode];
-   maximum[node] = MathMax(maximum[oldNode], value);
-   if(left < right)
-   {
-      int mid = left + (right - left) / 2;
-      if(position <= mid)
-         childrenLeft[node] = LiquidityInsertVersion(childrenLeft[oldNode], left, mid, position,
-                                                      value, used, childrenLeft, childrenRight, maximum);
-      else
-         childrenRight[node] = LiquidityInsertVersion(childrenRight[oldNode], mid + 1, right, position,
-                                                       value, used, childrenLeft, childrenRight, maximum);
-   }
-   return node;
-}
-
-double LiquidityRangeMaximum(const int node, const int left, const int right,
-                             const int first, const int last, const int &childrenLeft[],
-                             const int &childrenRight[], const double &maximum[])
-{
-   if(node == 0 || last < left || right < first)
-      return -DBL_MAX;
-   if(first <= left && right <= last)
-      return maximum[node];
-   int mid = left + (right - left) / 2;
-   return MathMax(LiquidityRangeMaximum(childrenLeft[node], left, mid, first, last,
-                                        childrenLeft, childrenRight, maximum),
-                  LiquidityRangeMaximum(childrenRight[node], mid + 1, right, first, last,
-                                        childrenLeft, childrenRight, maximum));
-}
-
-void LiquidityInsertMinimum(const int node, const int left, const int right, const int position,
-                            const double value, double &minimum[])
-{
-   minimum[node] = MathMin(minimum[node], value);
-   if(left == right)
-      return;
-   int mid = left + (right - left) / 2;
-   if(position <= mid)
-      LiquidityInsertMinimum(node * 2, left, mid, position, value, minimum);
-   else
-      LiquidityInsertMinimum(node * 2 + 1, mid + 1, right, position, value, minimum);
-}
-
-int LiquidityFindMinimum(const int node, const int left, const int right, const int first,
-                         const int last, const double limit, const bool highest,
-                         const double &minimum[])
-{
-   if(first > last || last < left || right < first || minimum[node] > limit)
-      return -1;
-   if(left == right)
-      return left;
-   int mid = left + (right - left) / 2;
-   int result;
-   if(highest)
-   {
-      result = LiquidityFindMinimum(node * 2 + 1, mid + 1, right, first, last, limit, highest, minimum);
-      if(result < 0)
-         result = LiquidityFindMinimum(node * 2, left, mid, first, last, limit, highest, minimum);
-   }
-   else
-   {
-      result = LiquidityFindMinimum(node * 2, left, mid, first, last, limit, highest, minimum);
-      if(result < 0)
-         result = LiquidityFindMinimum(node * 2 + 1, mid + 1, right, first, last, limit, highest, minimum);
-   }
-   return result;
-}
-
-bool EqualLiquiditySearchError = false;
-bool EqualLiquidityUpdateError = false;
-bool EqualLiquidityDrawn[2];
-double EqualLiquidityLevel[2];
-bool EqualLiquiditySwept[2];
-
-bool FindEqualLiquidity(const int signal, const int rates_total, const bool findHigh,
-                        const double &high[], const double &low[], const double &close[],
-                        double &level, bool &swept)
-{
-   EqualLiquiditySearchError = false;
-   level = EMPTY_VALUE;
-   swept = false;
-   int oldest = rates_total - 15;
-   if(signal < 1 || signal + 3 > oldest)
-   {
-      EqualLiquiditySearchError = true;
-      Print("SilentWolf : historique insuffisant pour EQH/EQL ; nouvelle tentative.");
-      return false;
-   }
-   for(int i = signal; i <= oldest + 14; ++i)
-   {
-      if(!MathIsValidNumber(high[i]) || !MathIsValidNumber(low[i])
-         || !MathIsValidNumber(close[i]) || high[i] == EMPTY_VALUE
-         || low[i] == EMPTY_VALUE || close[i] == EMPTY_VALUE
-         || high[i] < low[i] || close[i] > high[i] || close[i] < low[i])
-      {
-         Print("SilentWolf : données EQH/EQL invalides.");
-         EqualLiquiditySearchError = true;
-         return false;
-      }
-   }
-   int count = 0;
-   for(int pivot = signal + 3; pivot <= oldest; ++pivot)
-      if(LiquidityPivot(pivot, findHigh, high, low))
-         ++count;
-   if(count < 2)
-      return false;
-
-   double prices[], tolerances[], intervening[], sorted[], minimum[];
-   int roots[], childrenLeft[], childrenRight[];
-   int depth = 0;
-   for(long width = 1; width < count; width *= 2)
-      ++depth;
-   long capacity = (long)count * (depth + 1) + 1;
-   if(capacity > 2147483647 || (long)count * 4 + 4 > 2147483647
-      || ArrayResize(prices, count) != count || ArrayResize(tolerances, count) != count
-      || ArrayResize(intervening, count) != count || ArrayResize(sorted, count) != count
-      || ArrayResize(roots, count + 1) != count + 1
-      || ArrayResize(childrenLeft, (int)capacity) != capacity
-      || ArrayResize(childrenRight, (int)capacity) != capacity
-      || ArrayResize(minimum, count * 4 + 4) != count * 4 + 4)
-   {
-      Print("SilentWolf : mémoire insuffisante pour EQH/EQL.");
-      EqualLiquiditySearchError = true;
-      return false;
-   }
-   double maximum[];
-   if(ArrayResize(maximum, (int)capacity) != capacity)
-   {
-      Print("SilentWolf : mémoire insuffisante pour EQH/EQL.");
-      EqualLiquiditySearchError = true;
-      return false;
-   }
-   ArrayInitialize(childrenLeft, 0);
-   ArrayInitialize(childrenRight, 0);
-   ArrayInitialize(maximum, -DBL_MAX);
-   ArrayInitialize(minimum, DBL_MAX);
-   ArrayInitialize(roots, 0);
-   // Normalize lows by negating them, so both sides use the same max-based queries.
-   int index = 0;
-   double extreme = -DBL_MAX;
-   for(int pivot = signal + 3; pivot <= oldest; ++pivot)
-   {
-      int bar = pivot - 3;
-      if(bar > signal)
-         extreme = MathMax(extreme, findHigh ? high[bar] : -low[bar]);
-      if(!LiquidityPivot(pivot, findHigh, high, low))
-         continue;
-      prices[index] = findHigh ? high[pivot] : -low[pivot];
-      sorted[index] = prices[index];
-      tolerances[index] = LiquidityTolerance(pivot, high, low);
-      if(!MathIsValidNumber(tolerances[index])
-         || !MathIsValidNumber(prices[index] + tolerances[index])
-         || !MathIsValidNumber(prices[index] - tolerances[index]))
-      {
-         Print("SilentWolf : seuil EQH/EQL invalide.");
-         EqualLiquiditySearchError = true;
-         return false;
-      }
-      intervening[index] = extreme;
-      ++index;
-   }
-   if(!ArraySort(sorted))
-   {
-      Print("SilentWolf : tri EQH/EQL impossible : ", GetLastError());
-      EqualLiquiditySearchError = true;
-      return false;
-   }
-   int used = 0;
-   double target = findHigh ? close[signal] : -close[signal];
-   double best = DBL_MAX;
-   for(int i = 0; i < count; ++i)
-   {
-      double price = prices[i], tolerance = tolerances[i];
-      int position = LiquidityLowerBound(sorted, count, price, false);
-      // Earlier versions contain exactly the newer pivots whose intervening
-      // extremes do not exceed this price.
-      int prefix = LiquidityLowerBound(intervening, i, price, true);
-      int first = LiquidityLowerBound(sorted, count, LiquidityPriceBound(price, tolerance, false), false);
-      int last = LiquidityLowerBound(sorted, count, price, true) - 1;
-      if(first <= last && LiquidityRangeMaximum(roots[prefix], 0, count - 1, first, last,
-                                               childrenLeft, childrenRight, maximum) >= price
-         && MathAbs(price - target) < best)
-      {
-         best = MathAbs(price - target);
-         level = findHigh ? price : -price;
-      }
-      first = position;
-      last = LiquidityLowerBound(sorted, count, LiquidityPriceBound(price, tolerance, true), true) - 1;
-      int split = LiquidityLowerBound(sorted, count, target, true) - 1;
-      int below = LiquidityFindMinimum(1, 0, count - 1, first, MathMin(last, split),
-                                       price, true, minimum);
-      int above = LiquidityFindMinimum(1, 0, count - 1, MathMax(first, split + 1), last,
-                                       price, false, minimum);
-      if(below >= 0 && MathAbs(sorted[below] - target) < best)
-      {
-         best = MathAbs(sorted[below] - target);
-         level = findHigh ? sorted[below] : -sorted[below];
-      }
-      if(above >= 0 && MathAbs(sorted[above] - target) < best)
-      {
-         best = MathAbs(sorted[above] - target);
-         level = findHigh ? sorted[above] : -sorted[above];
-      }
-      roots[i + 1] = LiquidityInsertVersion(roots[i], 0, count - 1, position,
-                                             LiquidityPriceBound(price, tolerance, true),
-                                             used, childrenLeft, childrenRight, maximum);
-      if(price >= intervening[i])
-         LiquidityInsertMinimum(1, 0, count - 1, position,
-                                LiquidityPriceBound(price, tolerance, false), minimum);
-   }
-   if(level == EMPTY_VALUE)
-      return false;
-   swept = findHigh ? high[signal] > level && close[signal] < level
-                    : low[signal] < level && close[signal] > level;
-   return true;
-}
-
-bool FindSwingSweep(const int signal, const int rates_total, const bool findHigh,
-                    const double &high[], const double &low[], const double &close[],
-                    double &level)
-{
-   level = EMPTY_VALUE;
-   if(signal < 1 || signal + 5 >= rates_total)
-   {
-      Print("SilentWolf : historique insuffisant pour les sweeps de pivots.");
-      return false;
-   }
-   double extreme = findHigh ? -DBL_MAX : DBL_MAX;
-   for(int bar = signal; bar < rates_total; ++bar)
-   {
-      if(!MathIsValidNumber(high[bar]) || !MathIsValidNumber(low[bar])
-         || high[bar] == EMPTY_VALUE || low[bar] == EMPTY_VALUE || high[bar] < low[bar])
-      {
-         Print("SilentWolf : historique invalide pour les sweeps de pivots, barre ", bar, ".");
-         return false;
-      }
-      if(bar == signal && (!MathIsValidNumber(close[bar]) || close[bar] == EMPTY_VALUE
-                           || close[bar] > high[bar] || close[bar] < low[bar]))
-      {
-         Print("SilentWolf : clôture invalide pour les sweeps de pivots, barre ", bar, ".");
-         return false;
-      }
-   }
-   for(int pivot = signal + 3; pivot + 2 < rates_total; ++pivot)
-   {
-      int bar = pivot - 3;
-      if(bar > signal)
-         extreme = findHigh ? MathMax(extreme, high[bar]) : MathMin(extreme, low[bar]);
-      if(!LiquidityPivot(pivot, findHigh, high, low))
-         continue;
-      double price = findHigh ? high[pivot] : low[pivot];
-      bool consumed = findHigh ? extreme > price : extreme < price;
-      bool swept = findHigh ? high[signal] > price && close[signal] < price
-                            : low[signal] < price && close[signal] > price;
-      if(!consumed && swept && (level == EMPTY_VALUE
-                                || MathAbs(price - close[signal]) < MathAbs(level - close[signal])))
-         level = price;
-   }
-   return level != EMPTY_VALUE;
-}
-
 const string AutoLiquidityPrefix = "SilentWolfAutoLiquidityForex_";
-#include "..\\SilentWolfLiquidity.mqh"
-
-void UpdateSignalLiquidity(const int signal, const int rates_total, const datetime &time[],
-                           const double &high[], const double &low[], const double &close[])
-{
-   if(signal < 1)
-   {
-      LatestSignalLiquidity = "--";
-      LatestLiquidityStop = "--";
-      LatestLiquidityTarget = "--";
-      SignalLiquidityCached = false;
-      AutoLiquidityPeriodPending = false;
-      return;
-   }
-   if(signal + 5 >= rates_total || !EqualLiquidityCacheValid)
-   {
-      LatestSignalLiquidity = "n/d";
-      LatestLiquidityStop = "n/d";
-      LatestLiquidityTarget = "n/d";
-      SignalLiquidityCached = false;
-      return;
-   }
-   bool equalHigh = EqualLiquidityDrawn[0] && EqualLiquiditySwept[0];
-   bool equalLow = EqualLiquidityDrawn[1] && EqualLiquiditySwept[1];
-   if(SignalLiquidityCached && SignalLiquidityTime == LatestSignalTime
-      && SignalLiquidityHigh == high[signal] && SignalLiquidityLow == low[signal]
-      && SignalLiquidityClose == close[signal]
-      && SignalLiquidityEntry == LatestEntry1Price && SignalLiquidityDirection == LatestSignalDirection
-      && SignalLiquidityEqualDrawn[0] == EqualLiquidityDrawn[0]
-      && SignalLiquidityEqualDrawn[1] == EqualLiquidityDrawn[1]
-      && (!EqualLiquidityDrawn[0] || SignalLiquidityEqualLevels[0] == EqualLiquidityLevel[0])
-      && (!EqualLiquidityDrawn[1] || SignalLiquidityEqualLevels[1] == EqualLiquidityLevel[1])
-      && SignalLiquidityEqualHigh == equalHigh && SignalLiquidityEqualLow == equalLow)
-      return;
-   SignalLiquidityCached = false;
-   LatestLiquidityStop = "n/d";
-   LatestLiquidityTarget = "n/d";
-   for(int bar = signal; bar < rates_total; ++bar)
-      if(!MathIsValidNumber(high[bar]) || !MathIsValidNumber(low[bar])
-         || high[bar] == EMPTY_VALUE || low[bar] == EMPTY_VALUE || high[bar] < low[bar])
-      {
-         LatestSignalLiquidity = "n/d";
-         return;
-      }
-   if(!MathIsValidNumber(close[signal]) || close[signal] == EMPTY_VALUE
-      || close[signal] < low[signal] || close[signal] > high[signal])
-   {
-      LatestSignalLiquidity = "n/d";
-      return;
-   }
-   string result = "";
-   double level;
-   if(FindSwingSweep(signal, rates_total, true, high, low, close, level))
-      result = "Swing H";
-   if(FindSwingSweep(signal, rates_total, false, high, low, close, level))
-      result += (result == "" ? "" : " / ") + "Swing L";
-   if(EqualLiquidityDrawn[0] && EqualLiquiditySwept[0])
-      result += (result == "" ? "" : " / ") + "EQH";
-   if(EqualLiquidityDrawn[1] && EqualLiquiditySwept[1])
-      result += (result == "" ? "" : " / ") + "EQL";
-   if(AutoLiquidityDataValid(signal, rates_total, time, high, low, close))
-   {
-      AutoLiquidityLine trend;
-      bool highSweep = false, lowSweep = false;
-      if(signal == 1)
-      {
-         if(AutoLiquidityTrendEventTime != time[signal])
-         {
-            LatestSignalLiquidity = "n/d";
-            return;
-         }
-         highSweep = AutoLiquidityTrendEventStates[0] == 1;
-         lowSweep = AutoLiquidityTrendEventStates[1] == 1;
-         AutoLiquiditySignalTrendTime = time[signal];
-         for(int side = 0; side < 2; ++side)
-         {
-            AutoLiquiditySignalTrendFound[side] = AutoLiquidityTrendEventFound[side];
-            AutoLiquiditySignalTrendStates[side] = AutoLiquidityTrendEventStates[side];
-            AutoLiquiditySignalTrendLevels[side] = AutoLiquidityTrendEventLevels[side];
-         }
-      }
-      else if(AutoLiquiditySignalTrendTime == time[signal])
-      {
-         highSweep = AutoLiquiditySignalTrendStates[0] == 1;
-         lowSweep = AutoLiquiditySignalTrendStates[1] == 1;
-      }
-      else
-      {
-         int signalTrend = AutoLiquidityEmaTrend(signal);
-         int priorTrend = AutoLiquidityEmaTrend(signal + 1);
-         if(signalTrend == 2 || priorTrend == 2)
-         {
-            LatestSignalLiquidity = "n/d";
-            return;
-         }
-         if(signalTrend != 0 && signalTrend == priorTrend)
-         {
-            highSweep = FindAutoLiquidityTrend(signal, rates_total, true, time, high, low, close, trend)
-                        && trend.state == 1;
-            lowSweep = FindAutoLiquidityTrend(signal, rates_total, false, time, high, low, close, trend)
-                       && trend.state == 1;
-         }
-      }
-      if(highSweep)
-         result += (result == "" ? "" : " / ") + "Trend H";
-      if(lowSweep)
-         result += (result == "" ? "" : " / ") + "Trend L";
-   }
-   else
-   {
-      LatestSignalLiquidity = "n/d";
-      return;
-   }
-   LatestSignalLiquidity = result == "" ? "Aucun sweep" : result;
-   if((LatestSignalDirection == 1 || LatestSignalDirection == -1)
-      && MathIsValidNumber(LatestEntry1Price) && LatestEntry1Price != EMPTY_VALUE
-      && LatestEntry1Price > 0)
-   {
-      bool periodsReady = RefreshAutoLiquidityPeriods(signal, time);
-      if(periodsReady)
-         UpdateSweepLines();
-      LatestLiquidityStop = AutoLiquidityReference(signal, rates_total, LatestSignalDirection < 0,
-                                                    LatestEntry1Price, time, high, low, close);
-      LatestLiquidityTarget = AutoLiquidityReference(signal, rates_total, LatestSignalDirection > 0,
-                                                      LatestEntry1Price, time, high, low, close);
-      if(!periodsReady)
-         LatestSignalLiquidity += " | Periodes: n/d";
-   }
-   SignalLiquidityTime = LatestSignalTime;
-   SignalLiquidityHigh = high[signal];
-   SignalLiquidityLow = low[signal];
-   SignalLiquidityClose = close[signal];
-   SignalLiquidityEntry = LatestEntry1Price;
-   SignalLiquidityDirection = LatestSignalDirection;
-   for(int side = 0; side < 2; ++side)
-   {
-      SignalLiquidityEqualDrawn[side] = EqualLiquidityDrawn[side];
-      SignalLiquidityEqualLevels[side] = EqualLiquidityLevel[side];
-   }
-   SignalLiquidityEqualHigh = equalHigh;
-   SignalLiquidityEqualLow = equalLow;
-   SignalLiquidityCached = AutoLiquidityPeriodTime == time[signal]
-                           || LatestSignalDirection == 0 || LatestEntry1Price <= 0;
-}
-
-void UpdateSwingSweepMarkers(const int rates_total, const datetime &time[],
-                             const double &high[], const double &low[], const double &close[])
-{
-   string prefix = "SilentWolfSwingSweepForex_";
-   if(ObjectsDeleteAll(0, prefix) < 0)
-      Print("SilentWolf : impossible d'effacer les points de sweep : ", GetLastError());
-   if(rates_total < 6 || time[1] <= 0)
-   {
-      Print("SilentWolf : historique ou horodatage insuffisant pour les sweeps de pivots.");
-      return;
-   }
-   for(int side = 0; side < 2; ++side)
-   {
-      bool findHigh = side == 0;
-      double level;
-      if(!FindSwingSweep(1, rates_total, findHigh, high, low, close, level))
-         continue;
-      string name = prefix + (findHigh ? "H" : "L");
-      double price = findHigh ? high[1] + InpArrowOffsetPoints * _Point
-                              : low[1] - InpArrowOffsetPoints * _Point;
-      if(!ObjectCreate(0, name, OBJ_ARROW, 0, time[1], price))
-      {
-         Print("SilentWolf : impossible de créer ", name, " : ", GetLastError());
-         continue;
-      }
-      bool ok = ObjectSetInteger(0, name, OBJPROP_ARROWCODE, 159);
-      ok = ObjectSetInteger(0, name, OBJPROP_COLOR, clrBlue) && ok;
-      ok = ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false) && ok;
-      ok = ObjectSetInteger(0, name, OBJPROP_HIDDEN, true) && ok;
-      ok = ObjectSetString(0, name, OBJPROP_TOOLTIP,
-                           (findHigh ? "Sweep swing haut : " : "Sweep swing bas : ") + DoubleToString(level, _Digits)) && ok;
-      if(!ok)
-      {
-         Print("SilentWolf : impossible d'actualiser ", name, " : ", GetLastError());
-         ObjectDelete(0, name);
-      }
-   }
-}
-
-void UpdateEqualLiquidityLines(const int signal, const int rates_total, const datetime &time[],
-                               const double &high[], const double &low[], const double &close[])
-{
-   string prefix = "SilentWolfLiquidityForex_";
-   EqualLiquidityUpdateError = false;
-   ArrayInitialize(EqualLiquidityDrawn, false);
-   if(ObjectsDeleteAll(0, prefix) < 0)
-   {
-      Print("SilentWolf : suppression des lignes EQH/EQL impossible : ", GetLastError());
-      EqualLiquidityUpdateError = true;
-      return;
-   }
-   if(signal < 1)
-      return;
-   if(signal >= rates_total || time[signal] <= 0 || time[rates_total - 1] <= 0
-      || PeriodSeconds(_Period) <= 0
-      || SignalBarEndTime(time[signal], signal, 5) <= time[signal])
-   {
-      Print("SilentWolf : temps du signal EQH/EQL invalide.");
-      EqualLiquidityUpdateError = true;
-      return;
-   }
-   for(int side = 0; side < 2; ++side)
-   {
-      bool findHigh = side == 0, swept = false;
-      double level;
-      if(!FindEqualLiquidity(signal, rates_total, findHigh, high, low, close, level, swept))
-      {
-         if(EqualLiquiditySearchError)
-            EqualLiquidityUpdateError = true;
-         continue;
-      }
-      string name = prefix + (findHigh ? "EQH" : "EQL");
-      datetime end = SignalBarEndTime(time[signal], signal, 5);
-      if(!ObjectCreate(0, name, OBJ_TREND, 0, time[signal], level, end, level))
-      {
-         Print("SilentWolf : impossible de créer ", name, " : ", GetLastError());
-         EqualLiquidityUpdateError = true;
-         continue;
-      }
-      bool ok = ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, false);
-      bool broken = findHigh ? close[signal] > level && high[signal] > level
-                             : close[signal] < level && low[signal] < level;
-      ok = ObjectSetInteger(0, name, OBJPROP_COLOR, broken ? clrRed : clrBlue) && ok;
-      ok = ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_DOT) && ok;
-      ok = ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false) && ok;
-      ok = ObjectSetInteger(0, name, OBJPROP_HIDDEN, true) && ok;
-      bool crossed = findHigh ? high[signal] > level : low[signal] < level;
-      string state = swept ? " : prise" : crossed ? " : cassure sans réintégration" : " : non prise";
-      ok = ObjectSetString(0, name, OBJPROP_TOOLTIP, (findHigh ? "EQH" : "EQL") + state) && ok;
-      if(!ok)
-      {
-         Print("SilentWolf : impossible d'actualiser ", name, " : ", GetLastError());
-         EqualLiquidityUpdateError = true;
-         if(!ObjectDelete(0, name))
-            Print("SilentWolf : suppression de la ligne EQH/EQL invalide impossible : ", GetLastError());
-      }
-      else
-      {
-         EqualLiquidityDrawn[side] = true;
-         EqualLiquidityLevel[side] = level;
-         EqualLiquiditySwept[side] = swept;
-      }
-   }
-}
-
-bool EqualLiquidityCacheValid = false;
-bool EqualLiquidityVisualCheck = false;
-bool EqualLiquidityObjectReadError = false;
-datetime EqualLiquiditySignalTime = 0, EqualLiquidityOldestTime = 0, EqualLiquidityEnd = 0;
-int EqualLiquidityHistoryBars = 0;
-double EqualLiquidityHigh = 0.0, EqualLiquidityLow = 0.0, EqualLiquidityClose = 0.0;
-ulong EqualLiquidityRetryAt = 0;
-
-bool EqualLiquidityObjectsIntact()
-{
-   EqualLiquidityObjectReadError = false;
-   for(int side = 0; side < 2; ++side)
-   {
-      bool findHigh = side == 0;
-      string name = "SilentWolfLiquidityForex_" + (findHigh ? "EQH" : "EQL");
-      ResetLastError();
-      bool exists = ObjectFind(0, name) >= 0;
-      int findError = GetLastError();
-      if(!exists && findError != 0 && findError != ERR_OBJECT_NOT_FOUND)
-      {
-         Print("SilentWolf : recherche des lignes EQH/EQL impossible : ", findError);
-         EqualLiquidityObjectReadError = true;
-         return false;
-      }
-      if(exists != EqualLiquidityDrawn[side])
-         return false;
-      if(!exists)
-         continue;
-      long type, start, end, colour, style, ray, selectable, hidden;
-      double firstPrice, secondPrice;
-      string tooltip;
-      bool crossed = findHigh ? EqualLiquidityHigh > EqualLiquidityLevel[side]
-                              : EqualLiquidityLow < EqualLiquidityLevel[side];
-      string state = EqualLiquiditySwept[side] ? " : prise"
-                     : crossed ? " : cassure sans réintégration" : " : non prise";
-      if(!ObjectGetInteger(0, name, OBJPROP_TYPE, 0, type)
-         || !ObjectGetInteger(0, name, OBJPROP_TIME, 0, start)
-         || !ObjectGetInteger(0, name, OBJPROP_TIME, 1, end)
-         || !ObjectGetDouble(0, name, OBJPROP_PRICE, 0, firstPrice)
-         || !ObjectGetDouble(0, name, OBJPROP_PRICE, 1, secondPrice)
-         || !ObjectGetInteger(0, name, OBJPROP_COLOR, 0, colour)
-         || !ObjectGetInteger(0, name, OBJPROP_STYLE, 0, style)
-         || !ObjectGetInteger(0, name, OBJPROP_RAY_RIGHT, 0, ray)
-         || !ObjectGetInteger(0, name, OBJPROP_SELECTABLE, 0, selectable)
-         || !ObjectGetInteger(0, name, OBJPROP_HIDDEN, 0, hidden)
-         || !ObjectGetString(0, name, OBJPROP_TOOLTIP, 0, tooltip))
-      {
-         Print("SilentWolf : vérification des lignes EQH/EQL impossible : ", GetLastError());
-         EqualLiquidityObjectReadError = true;
-         return false;
-      }
-      if(type != OBJ_TREND || start != (long)EqualLiquiditySignalTime
-         || end != (long)EqualLiquidityEnd || firstPrice != EqualLiquidityLevel[side]
-         || secondPrice != EqualLiquidityLevel[side]
-         || colour != ((findHigh ? EqualLiquidityClose > EqualLiquidityLevel[side]
-                                 : EqualLiquidityClose < EqualLiquidityLevel[side]) && crossed ? clrRed : clrBlue)
-         || style != STYLE_DOT || ray != 0 || selectable != 0 || hidden != 1
-         || tooltip != (findHigh ? "EQH" : "EQL") + state)
-         return false;
-   }
-   return true;
-}
-
-void UpdateEqualLiquidityLinesCached(const int signal, const int rates_total, const datetime &time[],
-                                     const double &high[], const double &low[], const double &close[])
-{
-   bool hasSignal = signal >= 1 && signal < rates_total;
-   datetime signalTime = hasSignal ? time[signal] : 0;
-   datetime oldestTime = hasSignal ? time[rates_total - 1] : 0;
-   datetime end = hasSignal ? SignalBarEndTime(signalTime, signal, 5) : 0;
-   int historyBars = hasSignal ? rates_total - signal : 0;
-   double signalHigh = hasSignal ? high[signal] : 0.0;
-   double signalLow = hasSignal ? low[signal] : 0.0;
-   double signalClose = hasSignal ? close[signal] : 0.0;
-   bool sameKey = signalTime == EqualLiquiditySignalTime && oldestTime == EqualLiquidityOldestTime
-                  && end == EqualLiquidityEnd && historyBars == EqualLiquidityHistoryBars
-                  && signalHigh == EqualLiquidityHigh && signalLow == EqualLiquidityLow
-                  && signalClose == EqualLiquidityClose;
-   if(sameKey && EqualLiquidityCacheValid)
-   {
-      if(EqualLiquidityObjectsIntact())
-      {
-         EqualLiquidityVisualCheck = false;
-         return;
-      }
-      if(EqualLiquidityObjectReadError)
-      {
-         EqualLiquidityCacheValid = false;
-         EqualLiquidityRetryAt = GetTickCount64() + 5000;
-         return;
-      }
-   }
-   ulong now = GetTickCount64();
-   if(sameKey && !EqualLiquidityCacheValid && now < EqualLiquidityRetryAt)
-      return;
-   EqualLiquidityCacheValid = false;
-   EqualLiquiditySignalTime = signalTime;
-   EqualLiquidityOldestTime = oldestTime;
-   EqualLiquidityEnd = end;
-   EqualLiquidityHistoryBars = historyBars;
-   EqualLiquidityHigh = signalHigh;
-   EqualLiquidityLow = signalLow;
-   EqualLiquidityClose = signalClose;
-   UpdateEqualLiquidityLines(signal, rates_total, time, high, low, close);
-   EqualLiquidityVisualCheck = false;
-   if(!EqualLiquidityUpdateError && !EqualLiquidityObjectsIntact())
-   {
-      Print("SilentWolf : tracé EQH/EQL non confirmé ; nouvelle tentative.");
-      EqualLiquidityUpdateError = true;
-   }
-   if(EqualLiquidityUpdateError)
-      EqualLiquidityRetryAt = now + 5000;
-   else
-   {
-      EqualLiquidityCacheValid = true;
-      EqualLiquidityRetryAt = 0;
-   }
-}
 
 void UpdatePatternArrow(const int signal, const int length, const int direction, const int rates_total,
                         const datetime &time[], const double &high[], const double &low[])
@@ -3940,160 +3172,6 @@ void UpdatePatternArrow(const int signal, const int length, const int direction,
    ok = ObjectSetInteger(0, name, OBJPROP_HIDDEN, true) && ok;
    if(!ok)
       Print("SilentWolf : impossible d'actualiser la flèche du pattern : ", GetLastError());
-}
-
-string SweepFromBars(const MqlRates &bars[], const datetime start, const datetime end,
-                     const double previousHigh, const double previousLow)
-{
-   int count = ArraySize(bars);
-   int barSeconds = PeriodSeconds(PERIOD_M5);
-   if(count <= 0 || barSeconds <= 0)
-      return "n/d";
-   bool highSwept = false, lowSwept = false;
-   datetime lastCompleteEnd = 0;
-   for(int i = 0; i < count; ++i)
-   {
-      if(bars[i].time < start || bars[i].time >= end)
-         return "n/d";
-      datetime barEnd = bars[i].time + barSeconds;
-      if(barEnd > end)
-         continue;
-      if(!MathIsValidNumber(bars[i].high) || !MathIsValidNumber(bars[i].low)
-         || !MathIsValidNumber(bars[i].close) || bars[i].high == EMPTY_VALUE
-         || bars[i].low == EMPTY_VALUE || bars[i].close == EMPTY_VALUE
-         || bars[i].high < bars[i].low || bars[i].close > bars[i].high
-         || bars[i].close < bars[i].low)
-         return "n/d";
-      lastCompleteEnd = barEnd;
-      if(bars[i].high > previousHigh && bars[i].close < previousHigh)
-         highSwept = true;
-      if(bars[i].low < previousLow && bars[i].close > previousLow)
-         lowSwept = true;
-   }
-   if(lastCompleteEnd <= 0 || lastCompleteEnd > end || end - lastCompleteEnd >= barSeconds)
-      return "n/d";
-   return StringFormat("H=%d | L=%d", highSwept ? 1 : 0, lowSwept ? 1 : 0);
-}
-
-string SweepAtSignal(const ENUM_TIMEFRAMES period, const datetime signalTime)
-{
-   int signalShift = iBarShift(_Symbol, _Period, signalTime, true);
-   if(signalShift < 1)
-      return "n/d";
-   int periodShift = iBarShift(_Symbol, period, signalTime, false);
-   if(periodShift < 0)
-      return "n/d";
-   MqlRates current[1], previous[1];
-   if(CopyRates(_Symbol, period, periodShift, 1, current) != 1
-      || CopyRates(_Symbol, period, periodShift + 1, 1, previous) != 1
-      || current[0].time <= 0 || current[0].time > signalTime
-      || previous[0].time <= 0 || previous[0].time >= current[0].time
-      || !MathIsValidNumber(previous[0].high) || !MathIsValidNumber(previous[0].low)
-      || previous[0].high == EMPTY_VALUE || previous[0].low == EMPTY_VALUE
-      || previous[0].high < previous[0].low)
-      return "n/d";
-
-   datetime end = SignalBarEndTime(signalTime, signalShift, 1);
-   if(end <= signalTime)
-      return "n/d";
-   long firstDate = 0, synchronized = 0;
-   if(end <= signalTime || !SeriesInfoInteger(_Symbol, PERIOD_M5, SERIES_SYNCHRONIZED, synchronized)
-      || synchronized == 0
-      || !SeriesInfoInteger(_Symbol, PERIOD_M5, SERIES_FIRSTDATE, firstDate)
-      || firstDate <= 0 || firstDate > current[0].time)
-      return "n/d";
-   MqlRates bars[];
-   int count = CopyRates(_Symbol, PERIOD_M5, current[0].time, end - 1, bars);
-   if(count <= 0 || Bars(_Symbol, PERIOD_M5, current[0].time, end - 1) != count)
-      return "n/d";
-   return SweepFromBars(bars, current[0].time, end, previous[0].high, previous[0].low);
-}
-
-string SweepTableText(const int field)
-{
-   if(SweepCacheSignalTime != LatestSignalTime)
-   {
-      SweepCacheSignalTime = LatestSignalTime;
-      for(int i = 0; i < 3; ++i)
-         SweepCache[i] = "";
-   }
-   int index = field - 13;
-   if(SweepCache[index] == "")
-   {
-      ENUM_TIMEFRAMES period = index == 0 ? PERIOD_D1 : index == 1 ? PERIOD_W1 : PERIOD_MN1;
-      string value = SweepAtSignal(period, LatestSignalTime);
-      if(value != "n/d")
-         SweepCache[index] = value;
-      return value;
-   }
-   return SweepCache[index];
-}
-
-string SweepLineName(const int index, const bool high)
-{
-   return "PatternFusionPinBarSweepForex_" + IntegerToString(index) + (high ? "_H" : "_L");
-}
-
-void DeleteSweepLines()
-{
-   for(int i = 0; i < 3; ++i)
-   {
-      ObjectDelete(0, SweepLineName(i, true));
-      ObjectDelete(0, SweepLineName(i, false));
-   }
-}
-
-void SetSweepLine(const string name, const double price, const bool swept, const string label,
-                  const bool broken)
-{
-   if(ObjectFind(0, name) < 0 && !ObjectCreate(0, name, OBJ_HLINE, 0, 0, price))
-   {
-      Print("SilentWolf : impossible de créer la ligne ", name, " : ", GetLastError());
-      return;
-   }
-   bool ok = ObjectSetDouble(0, name, OBJPROP_PRICE, price);
-   ok = ObjectSetInteger(0, name, OBJPROP_COLOR, broken ? clrRed : clrBlue) && ok;
-   ok = ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_DOT) && ok;
-   ok = ObjectSetInteger(0, name, OBJPROP_WIDTH, 1) && ok;
-   ok = ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false) && ok;
-   ok = ObjectSetInteger(0, name, OBJPROP_HIDDEN, true) && ok;
-   ok = ObjectSetString(0, name, OBJPROP_TOOLTIP, label + (swept ? " : prise" : " : non prise")) && ok;
-   if(!ok)
-      Print("SilentWolf : impossible d'actualiser la ligne ", name, " : ", GetLastError());
-}
-
-void UpdateSweepLines()
-{
-   if(LatestSignalTime <= 0)
-   {
-      DeleteSweepLines();
-      return;
-   }
-   ENUM_TIMEFRAMES periods[3] = {PERIOD_D1, PERIOD_W1, PERIOD_MN1};
-   string labels[3] = {"Jour", "Semaine", "Mois"};
-   for(int i = 0; i < 3; ++i)
-   {
-      string state = SweepTableText(13 + i);
-      int shift = iBarShift(_Symbol, periods[i], LatestSignalTime, false);
-      MqlRates previous[1];
-      if((state != "H=0 | L=0" && state != "H=0 | L=1"
-          && state != "H=1 | L=0" && state != "H=1 | L=1")
-         || shift < 0 || CopyRates(_Symbol, periods[i], shift + 1, 1, previous) != 1
-         || !MathIsValidNumber(previous[0].high) || !MathIsValidNumber(previous[0].low)
-         || previous[0].high == EMPTY_VALUE || previous[0].low == EMPTY_VALUE
-         || previous[0].high < previous[0].low)
-      {
-         ObjectDelete(0, SweepLineName(i, true));
-         ObjectDelete(0, SweepLineName(i, false));
-         continue;
-      }
-      SetSweepLine(SweepLineName(i, true), previous[0].high,
-                   StringFind(state, "H=1") == 0, labels[i] + " H",
-                   AutoLiquidityPeriodTime == LatestSignalTime && AutoLiquidityPeriodStates[2 * i] == 2);
-      SetSweepLine(SweepLineName(i, false), previous[0].low,
-                   StringFind(state, "L=1") >= 0, labels[i] + " L",
-                   AutoLiquidityPeriodTime == LatestSignalTime && AutoLiquidityPeriodStates[2 * i + 1] == 2);
-   }
 }
 
 // A2 : nom court pour le panneau.
@@ -4301,9 +3379,6 @@ string TableCellText(const int row, const int column)
    if(field == 13) return SwElderPowerText();
    if(field == 14) return SwForceIndexText();
    if(field == 9) return SwLatestDivergence;
-   if(field == 15) return LatestMarketStructure;
-   if(field == 16) return LatestMarketStructureEvent;
-   if(field == 17) return LatestMarketStructureRange;
    if(LatestSignalTime == 0) return "--";
    if(field == 0) return TimeToString(LatestSignalTime, TIME_DATE | TIME_MINUTES);
    if(field == 1) return ShortPatternName(LatestSignalName);
@@ -4313,7 +3388,6 @@ string TableCellText(const int row, const int column)
    if(field == 5) return RiskText(LatestEntry1Risk);
    if(field == 6) return FinalTakeProfitText();
    if(field == 8) return SwLatestRsi;
-   if(field == 11) return LatestSignalLiquidity;
    if(field == 12) return TableSignalStatusText();
    return "";
 }
@@ -4727,6 +3801,9 @@ int OnInit()
    }
    if(!InitMultiAlerts())
       return INIT_PARAMETERS_INCORRECT;
+   if(!SwDeleteLegacyOverlays(AutoLiquidityPrefix, "SilentWolfLiquidityForex_",
+                              "SilentWolfSwingSweepForex_", "PatternFusionPinBarSweepForex_"))
+      return INIT_FAILED;
    Print("PinBarFusion : seuls les signaux couverts par l'archive chronologique des zones "
          "sont calculés ; l'historique antérieur n'est pas reconstitué.");
 
@@ -4802,39 +3879,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    ArraySetAsSeries(low, true);
    ArraySetAsSeries(close, true);
 
-   bool autoLiquidityUpdated = false;
-   if(prev_calculated == 0)
-   {
-      SignalLiquidityCached = false;
-      AutoLiquidityLastBar = 0;
-      AutoLiquidityTrendEventTime = 0;
-      EqualLiquidityCacheValid = false;
-      EqualLiquidityRetryAt = 0;
-   }
-
-   if(!InpInternalBufferOnly)
-   {
-      if(AutoLiquiditySeenBar != time[0])
-      {
-         AutoLiquidityPendingNotification = AutoLiquiditySeenBar > 0;
-         AutoLiquiditySeenBar = time[0];
-         AutoLiquidityRetryAt = 0;
-      }
-      if(AutoLiquidityLastBar != time[0] && GetTickCount64() >= AutoLiquidityRetryAt)
-      {
-         if(UpdateAutoLiquidity(rates_total, time, high, low, close, AutoLiquidityPendingNotification))
-         {
-            AutoLiquidityLastBar = time[0];
-            AutoLiquidityPendingNotification = false;
-            if(LatestSignalTime == time[1])
-               SignalLiquidityCached = false;
-            autoLiquidityUpdated = true;
-         }
-         else
-            AutoLiquidityRetryAt = GetTickCount64() + 5000;
-      }
-   }
-
    if(!SwSupportsSignals())
    {
       if(prev_calculated == 0)
@@ -4852,8 +3896,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       if(prev_calculated == 0 || LastBarTime != time[0])
       {
          LastBarTime = time[0];
-         if(!InpInternalBufferOnly)
-            UpdateSwingSweepMarkers(rates_total, time, high, low, close);
          SwRefreshInfo();
          if(InpShowTable && !InpInternalBufferOnly) UpdateSignalTable();
       }
@@ -4926,19 +3968,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       }
    }
    if(!recalculateSignals)
-   {
-      if(!InpInternalBufferOnly && (!EqualLiquidityCacheValid || EqualLiquidityVisualCheck
-                                    || autoLiquidityUpdated
-                                    || (AutoLiquidityPeriodPending && GetTickCount64() >= AutoLiquidityPeriodRetryAt)))
-      {
-         int liquidityShift = LatestSignalTime > 0
-                              ? iBarShift(_Symbol, _Period, LatestSignalTime, true) : -1;
-         UpdateEqualLiquidityLinesCached(liquidityShift, rates_total, time, high, low, close);
-         UpdateSignalLiquidity(liquidityShift, rates_total, time, high, low, close);
-         if(InpShowTable) UpdateSignalTable();
-      }
       return rates_total;
-   }
 
    if(!BuildStructuralSwings(rates_total, time, high, low, close))
    {
@@ -4949,7 +3979,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    if(!InpInternalBufferOnly)
    {
       SwUpdateMarketStructureContext(rates_total, time, high, low, close, fullRecalculation);
-      SwSMVUpdateContext(rates_total, time, open, high, low, close);
+      SwSMVUpdateContext(rates_total, time, close);
    }
 
    // C-R1 : l'alerte d'ENTRÉE est armée UNIQUEMENT à l'ouverture d'une
@@ -5269,10 +4299,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
 
    if(!InpInternalBufferOnly)
    {
-      UpdateSweepLines();
-      UpdateEqualLiquidityLinesCached(latestSignalIndex, rates_total, time, high, low, close);
-      UpdateSignalLiquidity(latestSignalIndex, rates_total, time, high, low, close);
-      UpdateSwingSweepMarkers(rates_total, time, high, low, close);
       UpdatePatternArrow(latestSignalIndex, LatestPatternLength, LatestSignalDirection,
                          rates_total, time, high, low);
       UpdateDelayedStructuralMarker();
@@ -5387,14 +4413,13 @@ int OnCalculate(const int rates_total, const int prev_calculated,
 void OnChartEvent(const int id, const long &lparam,
                   const double &dparam, const string &sparam)
 {
-   if(StringFind(sparam, AutoLiquidityPrefix) == 0
-      && (id == CHARTEVENT_OBJECT_CREATE || id == CHARTEVENT_OBJECT_DELETE
-          || id == CHARTEVENT_OBJECT_CHANGE || id == CHARTEVENT_OBJECT_DRAG))
+   bool manualZone = StringFind(sparam, InpBullishZonePrefix) == 0
+                     || StringFind(sparam, InpBearishZonePrefix) == 0;
+   if(!manualZone && (StringFind(sparam, AutoLiquidityPrefix) == 0
+      || StringFind(sparam, "SilentWolfLiquidityForex_") == 0
+      || StringFind(sparam, "SilentWolfSwingSweepForex_") == 0
+      || StringFind(sparam, "PatternFusionPinBarSweepForex_") == 0))
       return;
-   if(!InpInternalBufferOnly && StringFind(sparam, "SilentWolfLiquidityForex_") == 0
-      && (id == CHARTEVENT_OBJECT_CREATE || id == CHARTEVENT_OBJECT_DELETE
-          || id == CHARTEVENT_OBJECT_CHANGE || id == CHARTEVENT_OBJECT_DRAG))
-      EqualLiquidityVisualCheck = true;
    if(!InpInternalBufferOnly)
       DrawingChartEvent(id, lparam, dparam, sparam);
    if(!InpInternalBufferOnly && id == CHARTEVENT_OBJECT_DRAG && sparam == TableHandleName)
@@ -5507,8 +4532,6 @@ void OnDeinit(const int reason)
    EventKillTimer();
    SwReleaseHandles();
    ReleaseMultiAlerts();
-   if(!InpInternalBufferOnly)
-      SwSMVDeleteChartObjects();
    if(InpInternalBufferOnly)
    {
       if(AtrHandle != INVALID_HANDLE)
@@ -5518,12 +4541,8 @@ void OnDeinit(const int reason)
    if(ZoneHistoryWriter == INVALID_HANDLE)
       return;
    ObjectsDeleteAll(0, SessionObjectPrefix);
-   ObjectsDeleteAll(0, "SilentWolfLiquidityForex_");
-   ObjectsDeleteAll(0, AutoLiquidityPrefix);
-   ObjectsDeleteAll(0, "SilentWolfSwingSweepForex_");
    ObjectDelete(0, "SilentWolfPatternArrowForex");
    ObjectDelete(0, "SilentWolfDelayedStructureForex");
-   DeleteSweepLines();
    DrawingDeinit();
    // P5 : on ne restaure QUE ce que cet indicateur a lui-même forcé dans
    // OnInit, et seulement si la propriété est encore vraie (si un autre
@@ -6082,7 +5101,6 @@ void OnTimer()
       NextSessionRetry = TimeLocal() + 30;
    }
    SwRefreshInfo();
-   UpdateSweepLines();
    if(InpShowTable) UpdateSignalTable();
 }
 

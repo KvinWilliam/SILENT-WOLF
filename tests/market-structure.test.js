@@ -76,7 +76,7 @@ for (const path of indicatorPaths) {
   assert.match(source, /InpStructureBreakMode\s*=\s*SW_STRUCTURE_BREAK_CLOSE/);
   assert.match(source,
     /SwUpdateMarketStructureContext\(rates_total, time, high, low, close, fullRecalculation\)/);
-  assert.match(source, /const int FieldCount\s*=\s*14/);
+  assert.match(source, /const int FieldCount\s*=\s*13/);
 }
 
 context.StructuralHighLatest = Array(5).fill(Infinity);
