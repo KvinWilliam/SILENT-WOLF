@@ -67,7 +67,7 @@ const context = {
   IndicatorCreate: () => 42, IND_CUSTOM: 1,
   CopyBuffer: (_, buffer, shift, count, result) => {
     if (!context.readOk) return -1;
-    result[0] = buffer === 7 ? context.ready : buffer === 0 ? context.buy : context.sell;
+    result[0] = buffer === 2 ? context.ready : buffer === 0 ? context.buy : context.sell;
     return 1;
   },
   MathIsValidNumber: Number.isFinite, EnumToString: () => "PERIOD_M5",
@@ -149,8 +149,7 @@ for (const path of [
   assert.equal(inputs[36], "InpZoneHistoryKey");
   assert.equal(inputs[37], "InpAlertTimeframes");
   assert.equal(inputs[38], "InpInternalVisualAlerts");
-  assert.deepEqual(inputs.slice(39, 43), ["InpEnableElderRay", "InpElderEmaPeriod",
-    "InpElderFractalSensitivity", "InpElderMaxSpreadPoints"]);
+  assert.equal(inputs[39], "InpElderEmaPeriod");
   assert.deepEqual(inputs.slice(-2), ["InpForceIndexShortPeriod", "InpForceIndexTrendPeriod"]);
   assert.match(indicator, /input string InpAlertTimeframes\s*=\s*"M5,M15,M30,H1,H4"/);
   assert.match(indicator, /if\(InpInternalBufferOnly\)\s*return INIT_SUCCEEDED;[\s\S]*?if\(!InitMultiAlerts\(\)\)/);
@@ -171,17 +170,15 @@ const prepareCode = source.slice(prepareStart, prepareEnd)
   .replace("StringToLower(lower);", "lower = lower.toLowerCase();");
 const parameterTypes = [...fs.readFileSync("MQL5/Indicators/Forex/silentwolfforex.mq5", "utf8")
   .matchAll(/^input\s+(?!group)(\w+)\s+(\w+)/gm)]
-  .slice(0, 43)
+  .slice(0, 40)
   .map(([, type]) => type.startsWith("ENUM_") ? "TYPE_INT" : `TYPE_${type.toUpperCase()}`);
 const makeParam = type => ({ type, integer_value: 0, double_value: 0, string_value: "" });
 const visualParams = [makeParam("TYPE_STRING"), ...parameterTypes.map(makeParam)];
 visualParams[0].string_value = "Indicators/Forex/silentwolfforex.ex5";
 visualParams[38].string_value = "M15,H1";
-[1, 17, 4, 25].forEach((value, i) => { visualParams[40 + i].integer_value = value; });
-visualParams.push(makeParam("TYPE_INT"));
 visualParams.push(makeParam("TYPE_INT"), makeParam("TYPE_INT"));
-visualParams[45].integer_value = 2;
-visualParams[46].integer_value = 13;
+visualParams[41].integer_value = 2;
+visualParams[42].integer_value = 13;
 const prepare = {
   MultiAlertParameters: [], IND_CUSTOM: 3, INVALID_HANDLE: -1,
   MQL_PROGRAM_NAME: 1, MQLInfoString: () => "silentwolfforex",
@@ -201,28 +198,19 @@ const prepare = {
 vm.createContext(prepare);
 vm.runInContext(prepareCode, prepare);
 assert.equal(prepare.PrepareMultiAlertParameters(), true);
-assert.equal(prepare.MultiAlertParameters.length, 47);
+assert.equal(prepare.MultiAlertParameters.length, 43);
 assert.equal(prepare.MultiAlertParameters[0].string_value, "Forex\\silentwolfforex.ex5");
 assert.equal(prepare.MultiAlertParameters[1].integer_value, 1);
 assert.equal(prepare.MultiAlertParameters[2].integer_value, 123);
 assert.equal(prepare.MultiAlertParameters[38].string_value, "M15,H1");
 assert.equal(prepare.MultiAlertParameters[39].integer_value, 1);
-assert.deepEqual(Array.from(prepare.MultiAlertParameters.slice(40, 44), p => p.integer_value), [1, 17, 4, 25]);
 assert.deepEqual(Array.from(prepare.MultiAlertParameters.slice(-2), p => p.integer_value), [2, 13],
   "internal readers inherit the visual Force Index periods");
-for (let index = 40; index <= 43; index++) {
+for (const index of [40, 41, 42]) {
   const originalType = visualParams[index].type;
   visualParams[index].type = "TYPE_STRING";
   prepare.MultiAlertParameters.length = 0;
-  assert.equal(prepare.PrepareMultiAlertParameters(), false, `invalid Elder parameter ${index} is rejected`);
-  assert.equal(prepare.MultiAlertParameters.length, 0);
-  visualParams[index].type = originalType;
-}
-for (const index of [45, 46]) {
-  const originalType = visualParams[index].type;
-  visualParams[index].type = "TYPE_STRING";
-  prepare.MultiAlertParameters.length = 0;
-  assert.equal(prepare.PrepareMultiAlertParameters(), false, `invalid Force Index parameter ${index} is rejected`);
+  assert.equal(prepare.PrepareMultiAlertParameters(), false, `invalid Elder/Force Index parameter ${index} is rejected`);
   assert.equal(prepare.MultiAlertParameters.length, 0);
   visualParams[index].type = originalType;
 }

@@ -24,7 +24,7 @@ for (const path of [
   const exitContext = {
     LastExitProcessedBarTime: 0, time: [0, 100], confirmationIndex: 1,
     ActiveSignalDirection: 1, ActiveSignalTime: 50, exitDirection: -1,
-    confirmedPatternResult: true, IndicatorDataPending: true, InpEnableElderRay: false,
+    confirmedPatternResult: true, IndicatorDataPending: true,
   };
   vm.runInNewContext(exitBlock, exitContext);
   assert.equal(exitContext.ActiveSignalDirection, 1);

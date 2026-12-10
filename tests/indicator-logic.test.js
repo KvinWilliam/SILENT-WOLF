@@ -8,7 +8,6 @@ const paths = [
   "MQL5/Indicators/Forex/silentwolfforex.mq5",
   "MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5",
 ];
-const robotSource = fs.readFileSync("MQL5/Experts/SWRobots.mq5", "utf8").replace(/\r\n/g, "\n");
 
 function extract(source, name) {
   const start = source.search(new RegExp("\\b(?:string|bool|int|double|void) " + name + "\\("));
@@ -58,7 +57,7 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     .replace(/\b(?:ENUM_INDICATOR_READ|datetime|bool|string|int|double)\s+/g, "let ");
   const context = {
     candidates, statuses, exits, missing: options.missing || [], EMPTY_VALUE: Infinity, target1: 110, target2: 130,
-    InpInternalBufferOnly: true, InpInternalVisualAlerts: false, InpEnableElderRay: false,
+    InpInternalBufferOnly: true, InpInternalVisualAlerts: false,
     ChartZones: hasZones ? [{}] : [], ArraySize: values => values.length,
     ApplyZoneHistoryUntil: () => true,
     time: Array.from({ length: 20 }, (_, i) => 100 - i),
@@ -113,7 +112,7 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
 let baseline;
 for (const path of paths) {
   const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
-  const bodies = ["SwSupportsSignals", "SwEmaDirection", "SwTrendAt", "ContextTargetPrice", "SignalStatus", "SignalIsActive", "SwSignalStrengthScore",
+  const bodies = ["SwSupportsSignals", "SwEmaDirection", "SwTrendAt", "ContextTargetPrice", "SignalStatus", "SignalIsActive",
     "HasOppositeExit", "DisplayedSignalIndex", "TableFieldForRow",
     "TableLabelCellText", "TableCellText", "SwForceIndexText", "SignalCanBeTracked",
     "SwRefreshInfo"].map(name => extract(source, name));
@@ -145,7 +144,6 @@ for (const path of paths) {
     SwLatestDivergence: "n/d",
     SwLatestDiv7: "n/d",
     SwLatestDiv14: "n/d",
-    SwLatestSignalStrength: "n/d",
     DoubleToString: (value, digits) => value.toFixed(digits),
     TableLabelCellText: () => "LABEL",
     PriceText: value => value === Infinity ? "n/d" : String(value),
@@ -214,15 +212,6 @@ for (const path of paths) {
   assert.equal(context.dataIssue, true);
   context.tickSize = 0.00001;
   context._Digits = 5;
-
-  const strength = context.SwSignalStrengthScore;
-  assert.equal(strength(1, 20, 10, "HAUSS.", "HAUSS."), 100);
-  assert.equal(strength(-1, 80, 90, "BAISS.", "BAISS."), 100);
-  assert.equal(strength(1, 19, 21, "AUCUNE", "AUCUNE"), 70);
-  assert.equal(strength(1, 21, 21, "HAUSS.", "BAISS."), 55);
-  assert.equal(strength(1, 10, 10, "n/d", "BAISS. (partiel)"), 70);
-  assert.equal(strength(1, Infinity, 10, "HAUSS.", "HAUSS."), 85);
-  assert.equal(strength(0, 10, 10, "HAUSS.", "HAUSS."), 0);
 
   const status = (high, low, index = 1) =>
     context.SignalStatus(index, 1, 100, 90, context.target1, context.target2, high, low);
@@ -313,7 +302,6 @@ for (const path of paths) {
   context.SwForceIndexText = () => "2: ACHAT | 13: VENTE";
   assert.equal(context.TableCellText(7, 1), "ACHAT");
   assert.equal(context.TableCellText(15, 1), "2: ACHAT | 13: VENTE");
-  assert.equal(context.SwLatestSignalStrength, "n/d");
   context.LatestSignalTime = 0;
   assert.equal(context.TableCellText(5, 1), "50: HAUSS - 100: HAUSS - 200: HAUSS");
   assert.equal(context.TableCellText(1, 1), "--");
@@ -335,116 +323,12 @@ for (const path of paths) {
   assert(!/VWAP|Vwap|vwap/.test(source));
   assert.equal((source.match(/BullishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
   assert.equal((source.match(/BearishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
-  assert(source.includes("#property indicator_buffers 10"));
+  assert(source.includes("#property indicator_buffers 3"));
   assert(source.includes("#property indicator_plots   2"));
-  assert.equal((source.match(/SetIndexBuffer\([0-9],/g) || []).length, 10);
-  assert(source.includes("SignalEntryBuffer[latestSignalIndex] = LatestEntry1Price;"));
-  assert(source.includes("SignalStopBuffer[latestSignalIndex] = LatestStopPrice;"));
-  assert(source.includes("SignalTp1Buffer[latestSignalIndex] = LatestTakeProfit1;"));
-  assert(source.includes("SignalTp2Buffer[latestSignalIndex] = LatestTakeProfit2;"));
-  assert(source.includes("SignalForceBuffer[latestSignalIndex] = SwLatestSignalStrengthValue;"));
-  assert(robotSource.includes("const int SW_BUFFER_BUY = 0;"));
-  assert(robotSource.includes("const int SW_BUFFER_SELL = 1;"));
-  assert(robotSource.includes("const int SW_BUFFER_ENTRY = 2;"));
-  assert(robotSource.includes("const int SW_BUFFER_STOP = 3;"));
-  assert(robotSource.includes("const int SW_BUFFER_TP1 = 4;"));
-  assert(robotSource.includes("const int SW_BUFFER_TP2 = 5;"));
-  assert(robotSource.includes("const int SW_BUFFER_FORCE = 6;"));
-  assert(robotSource.includes("const int SW_BUFFER_ZONE_VERSION = 8;"));
-  assert(robotSource.includes('#property tester_indicator "Silent Wolf Trading\\\\silentwolfforex.ex5"'));
-  assert(robotSource.includes('#property tester_indicator "Silent Wolf Trading\\\\silentwolfindices.ex5"'));
-  assert(robotSource.includes('input string InpMonitoredTimeframes = "M5,M15,M30,H1,H4";'));
-  assert(robotSource.includes("IndicatorCreate(_Symbol, TimeframeStates[stateIndex].timeframe, IND_CUSTOM,"));
-  assert(robotSource.includes("bool HasActiveTradeForSymbol()"));
-  assert(robotSource.includes("CopyBuffer(handle, buffer, shift, 1, data)"));
-  assert(!robotSource.includes("_Period"));
+  assert.equal((source.match(/SetIndexBuffer\([0-9],/g) || []).length, 3);
+  assert.match(source, /SetIndexBuffer\(2, SignalReadyBuffer, INDICATOR_DATA\)/);
+  assert.doesNotMatch(source, /Signal(?:Entry|Stop|Tp1|Tp2|Force|ZoneVersion|ZoneWriter)Buffer/);
+  assert.doesNotMatch(source, /SwSignalStrengthScore|SwLatestSignalStrength/);
   assert(!/SwStats|SwSweep|SwAction|TAUX DE REUSSITE|ACTIONS/.test(source));
   console.log(path + ": signal and strength cases passed");
 }
-
-const orderContext = {
-  EMPTY_VALUE: Infinity, _Point: 0.01, _Digits: 2, _Symbol: "TEST",
-  InpMinimumSignalForce: 55, InpMagicNumber: 1, InpDeviationPoints: 20,
-  IndicatorConfig: Array.from({ length: 44 }, () => ({ integer_value: 0 })),
-  ArraySize: value => value.length, blockedZones: false, INVALID_HANDLE: -1,
-  SW_ZONE_KEY_PARAMETER: 37, zoneVersion: 123, visualCalls: 0, failVisualCall: 0, closedZoneFiles: 0,
-  OpenSignalZoneHistory: version => !orderContext.blockedZones && version === orderContext.zoneVersion ? 1 : -1,
-  VisualZoneHistoryReady: version => ++orderContext.visualCalls !== orderContext.failVisualCall
-    && version === orderContext.zoneVersion,
-  SwZoneCoordinationPath: () => "journal",
-  SwZoneHistoryUnblocked: () => !orderContext.blockedZones,
-  FileClose: () => { orderContext.closedZoneFiles++; }, ResetLastError: () => {}, GetLastError: () => 0,
-  RefreshIndicatorConfiguration: () => true,
-  InpTp1ClosePercent: 50, NormalizeVolumeDown: volume => volume,
-  PartialTargetVolume: volume => volume / 2,
-  SYMBOL_EXPIRATION_MODE: 1, SYMBOL_EXPIRATION_DAY: 1, ORDER_TIME_DAY: 1,
-  TERMINAL_CONNECTED: 1, TERMINAL_TRADE_ALLOWED: 1, MQL_TRADE_ALLOWED: 1,
-  ACCOUNT_TRADE_ALLOWED: 1, MathIsValidNumber: Number.isFinite,
-  IsAlignedToTick: value => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6,
-  IsMarketSessionOpen: () => true, IsDirectionAllowed: () => true,
-  TerminalInfoInteger: () => true, MQLInfoInteger: () => true,
-  AccountInfoInteger: () => true, IsPaused: () => false,
-  HasActiveTradeForSymbol: () => false, SkipSignal: () => {},
-  SW_SUBMISSION_UNKNOWN: 0, SW_SUBMISSION_ABSENT: 1, SW_SUBMISSION_PRESENT: 2,
-  SignalAlreadySubmitted: () => 1,
-  PortfolioRiskAllows: () => true,
-  SymbolInfoTick: (_, tick) => { tick.ask = 101; tick.bid = 99; return true; },
-  calculateVolume: requirePartial => { orderContext.requirePartial = requirePartial; return true; },
-  StoreSignalState: (...args) => { orderContext.stored = args; return true; },
-  SignalComment: () => "signal", TradeResultAccepted: () => true,
-  DoubleToString: value => String(value), PrintFormat: () => {}, Print: () => {},
-  Trade: {
-    SetExpertMagicNumber: () => {}, SetDeviationInPoints: () => {},
-    SetTypeFillingBySymbol: () => {},
-    BuyLimit: (...args) => { orderContext.order = args; return true; },
-    SellLimit: (...args) => { orderContext.order = args; return true; },
-  },
-};
-vm.createContext(orderContext);
-vm.runInContext(translate(extract(robotSource, "ValidSignalPrices")), orderContext);
-let orderCode = extract(robotSource, "PlaceSignalOrderLocked")
-  .replace(/bool PlaceSignalOrderLocked\([\s\S]*?\)\n\{/,
-    "function PlaceSignalOrder(signalTime, timeframe, direction, entry, stop, tp1, tp2, force, zoneVersion = 123)\n{")
-  .replace("MqlTick tick;", "let tick = {};")
-  .replace("MqlTick submissionTick;", "let submissionTick = {};")
-  .replace(/\(double\)\(ulong\)zoneVersion/g, "Math.trunc(zoneVersion)")
-  .replace(/\(int\)/g, "")
-  .replace("SymbolInfoInteger(_Symbol, SYMBOL_EXPIRATION_MODE, expirationMode)",
-    "((expirationMode = SYMBOL_EXPIRATION_DAY), true)")
-  .replace("CalculatePositionVolume(direction, entry, stop, hasSecondTarget, volume)",
-    "((volume = 1), calculateVolume(hasSecondTarget))")
-  .replace(/"\s*\n\s*"/g, '" + "')
-  .replace(/\b(?:bool|int|double|long|string|ENUM_SW_SUBMISSION_CHECK)\s+/g, "let ");
-vm.runInContext(orderCode, orderContext);
-assert.equal(orderContext.ValidSignalPrices(1, 100, 98, 103.99, Infinity), false);
-assert.equal(orderContext.ValidSignalPrices(-1, 100, 102, 96, Infinity), true);
-assert.equal(orderContext.ValidSignalPrices(1, 100, 98, 104, 104), false);
-assert.equal(orderContext.PlaceSignalOrder(1, 5, 1, 100, 98, 104, Infinity, 80), true);
-assert.equal(orderContext.requirePartial, false);
-assert.equal(orderContext.stored[5], 104);
-assert.equal(orderContext.order[4], 104);
-assert.equal(orderContext.PlaceSignalOrder(1, 5, 1, 100, 98, 104, 106, 80), true);
-assert.equal(orderContext.requirePartial, true);
-assert.equal(orderContext.stored[5], 106);
-assert.equal(orderContext.order[4], 106);
-assert.equal(orderContext.PlaceSignalOrder(1, 5, 1, 100, 98, 103, 106, 80), false);
-assert.equal(orderContext.PlaceSignalOrder(1, 5, -1, 100, 102, 96, Infinity, 80), true);
-assert.equal(orderContext.order[4], 96);
-orderContext.blockedZones = true;
-orderContext.order = null;
-assert.equal(orderContext.PlaceSignalOrder(1, 5, 1, 100, 98, 104, Infinity, 80), false);
-assert.equal(orderContext.order, null, "pending zone observations prevent broker submission");
-orderContext.blockedZones = false;
-orderContext.zoneVersion++;
-assert.equal(orderContext.PlaceSignalOrder(1, 5, 1, 100, 98, 104, Infinity, 80), false);
-assert.equal(orderContext.order, null, "a prepared signal cannot use a changed zone journal");
-orderContext.zoneVersion = 123;
-orderContext.visualCalls = 0;
-orderContext.failVisualCall = 2;
-const closedBeforeFailure = orderContext.closedZoneFiles;
-assert.equal(orderContext.PlaceSignalOrder(1, 5, 1, 100, 98, 104, Infinity, 80), false);
-assert.equal(orderContext.order, null, "a source failure after locking prevents submission");
-assert.equal(orderContext.closedZoneFiles, closedBeforeFailure + 2, "both journal handles are released");
-const manageCode = extract(robotSource, "ManageOpenPositionsLocked");
-assert.match(manageCode, /if\(tp2 != tp1 && tp1Reached && !HasPendingEntryForSymbol\(\)\)\s+ManagePartialTarget/);
-console.log("SWRobots: single and two target cases passed");

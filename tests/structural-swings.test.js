@@ -315,5 +315,5 @@ for (const path of [
   const delayedFunction = extract(source, "FindDelayedStructuralSignal");
   assert.doesNotMatch(delayedFunction, /(?:Bullish|Bearish|SignalEntry|SignalStop|SignalTp1|SignalTp2)Buffer/);
   assert.match(source, /if\(!InpInternalBufferOnly && StructuralDirection\[i\] != 0\)/,
-    "delayed visual events are not published to robot-only instances");
+    "delayed visual events are not published to internal reader instances");
 }

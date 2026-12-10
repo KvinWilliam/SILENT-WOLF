@@ -1,7 +1,7 @@
 #property strict
 #property indicator_chart_window
 #property version   "1.00"
-#property indicator_buffers 10
+#property indicator_buffers 3
 #property indicator_plots   2
 
 #property indicator_label1  "Bullish pin bar fusion"
@@ -14,7 +14,7 @@
 #property indicator_color2  clrTomato
 #property indicator_width2  2
 
-// Buffers 2..9 are machine-readable values for SWRobots, not chart plots.
+// Buffer 2 is reserved for internal multi-timeframe alert readiness.
 
 enum ENUM_STOP_BUFFER_MODE
 {
@@ -85,8 +85,8 @@ enum ENUM_INDICATOR_READ
    INDICATOR_READ_UNAVAILABLE = 2
 };
 
-input bool   InpInternalBufferOnly  = false;     // Instance interne SWRobots, sans interface ni alertes
-input long   InpInternalSourceChartId = 0;       // Graphique source des zones pour SWRobots
+input bool   InpInternalBufferOnly  = false;     // Instance interne de surveillance multi-TF
+input long   InpInternalSourceChartId = 0;       // Graphique source des zones pour les lecteurs internes
 input double InpWickBodyRatio       = 2.0;       // Dominant wick / body: strictly greater than this ratio
 input int    InpArrowOffsetPoints    = 20;        // Arrow distance from candle, in points
 input string InpBullishZonePrefix    = "Zone_Haussière_"; // Préfixe des zones d'achat
@@ -132,21 +132,11 @@ input bool   InpAlertOnZoneChange       = false; // C-R1 : alerter aussi en cour
 input string InpZoneHistoryKey          = "main"; // Identifiant stable du jeu de zones archivé
 input string InpAlertTimeframes         = "M5,M15,M30,H1,H4"; // TF surveillés pour les alertes
 input bool   InpInternalVisualAlerts    = false; // Réservé aux instances internes d'alerte
-input bool   InpEnableElderRay          = false; // Ancien paramètre conservé pour compatibilité, sans effet
 input int    InpElderEmaPeriod          = 13;
-input int    InpElderFractalSensitivity = 2;     // Ancien paramètre, sans effet
-input int    InpElderMaxSpreadPoints    = 0;     // Ancien paramètre, sans effet
 
 double BullishBuffer[];
 double BearishBuffer[];
-double SignalEntryBuffer[];
-double SignalStopBuffer[];
-double SignalTp1Buffer[];
-double SignalTp2Buffer[];
-double SignalForceBuffer[];
 double SignalReadyBuffer[];
-double SignalZoneVersionBuffer[];
-double SignalZoneWriterBuffer[];
 int StructuralDirection[];
 int StructuralExtremeIndex[];
 double StructuralHighLatest[], StructuralHighPrevious[];
@@ -223,7 +213,6 @@ datetime SweepCacheSignalTime = 0;
 string SweepCache[3] = {"", "", ""};
 double LatestTakeProfit1 = EMPTY_VALUE;
 double LatestTakeProfit2 = EMPTY_VALUE;
-double SwLatestSignalStrengthValue = EMPTY_VALUE;
 ENUM_REJECTION_REASON CandidateRejection = REJECT_NONE;
 bool CandidatePatternFound = false;
 int RejectedByReason[8];
@@ -866,7 +855,6 @@ string SwLatestRsi;
 string SwLatestDivergence = "n/d";
 string SwLatestDiv7 = "n/d";
 string SwLatestDiv14 = "n/d";
-string SwLatestSignalStrength = "n/d";
 string SwCurrentTrend = "n/d";
 
 string SwTimeframeName()
@@ -1146,42 +1134,6 @@ string SwDivergenceAt(const datetime at, string &rsi7, string &rsi14)
    return "7:" + rsi7 + " 14:" + rsi14;
 }
 
-int SwSignalStrengthScore(const int direction, const double rsi7, const double rsi14,
-                          const string divergence7, const string divergence14)
-{
-   if(direction == 0)
-      return 0;
-
-   int score = 40;
-   bool rsi7Ready = rsi7 != EMPTY_VALUE && MathIsValidNumber(rsi7);
-   bool rsi14Ready = rsi14 != EMPTY_VALUE && MathIsValidNumber(rsi14);
-   bool rsi7Extreme = rsi7Ready && (direction > 0
-                     ? rsi7 <= InpRsiOversold : rsi7 >= InpRsiOverbought);
-   bool rsi14Extreme = rsi14Ready && (direction > 0
-                      ? rsi14 <= InpRsiOversold : rsi14 >= InpRsiOverbought);
-   if(rsi7Extreme) score += 15;
-   if(rsi14Extreme) score += 15;
-
-   bool divergence7Ready = StringFind(divergence7, "n/d") < 0
-                           && StringFind(divergence7, "partiel") < 0;
-   bool divergence14Ready = StringFind(divergence14, "n/d") < 0
-                            && StringFind(divergence14, "partiel") < 0;
-   if(divergence7Ready && divergence14Ready)
-   {
-      bool aligned7 = direction > 0
-                      ? StringFind(divergence7, "HAUSS.") >= 0
-                        && StringFind(divergence7, "BAISS.") < 0
-                      : StringFind(divergence7, "BAISS.") >= 0
-                        && StringFind(divergence7, "HAUSS.") < 0;
-      bool aligned14 = direction > 0
-                       ? StringFind(divergence14, "HAUSS.") >= 0
-                         && StringFind(divergence14, "BAISS.") < 0
-                       : StringFind(divergence14, "BAISS.") >= 0
-                         && StringFind(divergence14, "HAUSS.") < 0;
-      score += aligned7 && aligned14 ? 30 : 15;
-   }
-   return score;
-}
 
 string SwEmaDirection(const int handle, const int shift)
 {
@@ -1264,8 +1216,6 @@ void SwRefreshInfo()
    SwLatestDivergence = "n/d";
    SwLatestDiv7 = "n/d";
    SwLatestDiv14 = "n/d";
-   SwLatestSignalStrength = "n/d";
-   SwLatestSignalStrengthValue = EMPTY_VALUE;
    SwCurrentTrend = SwTrendAt(1);
    int shift = iBarShift(_Symbol, _Period, LatestSignalTime, true);
    if(LatestSignalTime <= 0 || shift < 1)
@@ -1276,10 +1226,6 @@ void SwRefreshInfo()
    double rsi7, rsi14;
    SwLatestRsi = SwRsiAt(at, rsi7, rsi14);
    SwLatestDivergence = SwDivergenceAt(at, SwLatestDiv7, SwLatestDiv14);
-   int score = SwSignalStrengthScore(LatestSignalDirection, rsi7, rsi14,
-                                     SwLatestDiv7, SwLatestDiv14);
-   SwLatestSignalStrengthValue = (double)score;
-   SwLatestSignalStrength = IntegerToString(score) + "%";
 }
 
 bool RefreshChartZonesLocked(const int file)
@@ -4592,24 +4538,10 @@ int OnInit()
 
    SetIndexBuffer(0, BullishBuffer, INDICATOR_DATA);
    SetIndexBuffer(1, BearishBuffer, INDICATOR_DATA);
-   SetIndexBuffer(2, SignalEntryBuffer, INDICATOR_DATA);
-   SetIndexBuffer(3, SignalStopBuffer, INDICATOR_DATA);
-   SetIndexBuffer(4, SignalTp1Buffer, INDICATOR_DATA);
-   SetIndexBuffer(5, SignalTp2Buffer, INDICATOR_DATA);
-   SetIndexBuffer(6, SignalForceBuffer, INDICATOR_DATA);
-   SetIndexBuffer(7, SignalReadyBuffer, INDICATOR_DATA);
-   SetIndexBuffer(8, SignalZoneVersionBuffer, INDICATOR_DATA);
-   SetIndexBuffer(9, SignalZoneWriterBuffer, INDICATOR_DATA);
+   SetIndexBuffer(2, SignalReadyBuffer, INDICATOR_DATA);
    ArraySetAsSeries(BullishBuffer, true);
    ArraySetAsSeries(BearishBuffer, true);
-   ArraySetAsSeries(SignalEntryBuffer, true);
-   ArraySetAsSeries(SignalStopBuffer, true);
-   ArraySetAsSeries(SignalTp1Buffer, true);
-   ArraySetAsSeries(SignalTp2Buffer, true);
-   ArraySetAsSeries(SignalForceBuffer, true);
    ArraySetAsSeries(SignalReadyBuffer, true);
-   ArraySetAsSeries(SignalZoneVersionBuffer, true);
-   ArraySetAsSeries(SignalZoneWriterBuffer, true);
    PlotIndexSetInteger(0, PLOT_ARROW, 233);
    PlotIndexSetInteger(1, PLOT_ARROW, 234);
    PlotIndexSetInteger(0, PLOT_DRAW_TYPE, DRAW_NONE);
@@ -4693,10 +4625,8 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    if(!EnsureZoneWriterIdentity())
    {
       SignalReadyBuffer[1] = 0.0;
-      SignalZoneWriterBuffer[1] = 0.0;
       return 0;
    }
-   SignalZoneWriterBuffer[1] = !InpInternalBufferOnly ? 1.0 : 0.0;
    ArraySetAsSeries(time, true);
    ArraySetAsSeries(open, true);
    ArraySetAsSeries(high, true);
@@ -4742,25 +4672,13 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       {
          ArrayInitialize(BullishBuffer, EMPTY_VALUE);
          ArrayInitialize(BearishBuffer, EMPTY_VALUE);
-         ArrayInitialize(SignalEntryBuffer, EMPTY_VALUE);
-         ArrayInitialize(SignalStopBuffer, EMPTY_VALUE);
-         ArrayInitialize(SignalTp1Buffer, EMPTY_VALUE);
-         ArrayInitialize(SignalTp2Buffer, EMPTY_VALUE);
-         ArrayInitialize(SignalForceBuffer, EMPTY_VALUE);
          ArrayInitialize(SignalReadyBuffer, EMPTY_VALUE);
-         ArrayInitialize(SignalZoneVersionBuffer, EMPTY_VALUE);
       }
       for(int bar = 0; bar < 2; ++bar)
       {
          BullishBuffer[bar] = EMPTY_VALUE;
          BearishBuffer[bar] = EMPTY_VALUE;
-         SignalEntryBuffer[bar] = EMPTY_VALUE;
-         SignalStopBuffer[bar] = EMPTY_VALUE;
-         SignalTp1Buffer[bar] = EMPTY_VALUE;
-         SignalTp2Buffer[bar] = EMPTY_VALUE;
-         SignalForceBuffer[bar] = EMPTY_VALUE;
          SignalReadyBuffer[bar] = 1.0;
-         SignalZoneVersionBuffer[bar] = EMPTY_VALUE;
       }
       if(prev_calculated == 0 || LastBarTime != time[0])
       {
@@ -4900,13 +4818,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       ResetPatternZoneCaches();
       ArrayInitialize(BullishBuffer, EMPTY_VALUE);
       ArrayInitialize(BearishBuffer, EMPTY_VALUE);
-      ArrayInitialize(SignalEntryBuffer, EMPTY_VALUE);
-      ArrayInitialize(SignalStopBuffer, EMPTY_VALUE);
-      ArrayInitialize(SignalTp1Buffer, EMPTY_VALUE);
-      ArrayInitialize(SignalTp2Buffer, EMPTY_VALUE);
-      ArrayInitialize(SignalForceBuffer, EMPTY_VALUE);
       ArrayInitialize(SignalReadyBuffer, EMPTY_VALUE);
-      ArrayInitialize(SignalZoneVersionBuffer, EMPTY_VALUE);
    }
    else
    {
@@ -4915,11 +4827,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       {
          BullishBuffer[previousShift] = EMPTY_VALUE;
          BearishBuffer[previousShift] = EMPTY_VALUE;
-         SignalEntryBuffer[previousShift] = EMPTY_VALUE;
-         SignalStopBuffer[previousShift] = EMPTY_VALUE;
-         SignalTp1Buffer[previousShift] = EMPTY_VALUE;
-         SignalTp2Buffer[previousShift] = EMPTY_VALUE;
-         SignalForceBuffer[previousShift] = EMPTY_VALUE;
       }
       // Seul le dernier signal est publié ; le nouvel emplacement et sa
       // barre précédente suffisent en plus de previousShift ci-dessus.
@@ -4928,11 +4835,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       {
          BullishBuffer[index] = EMPTY_VALUE;
          BearishBuffer[index] = EMPTY_VALUE;
-         SignalEntryBuffer[index] = EMPTY_VALUE;
-         SignalStopBuffer[index] = EMPTY_VALUE;
-         SignalTp1Buffer[index] = EMPTY_VALUE;
-         SignalTp2Buffer[index] = EMPTY_VALUE;
-         SignalForceBuffer[index] = EMPTY_VALUE;
       }
    }
    // C8 : la barre est acquise, l'horodatage peut avancer.
@@ -5289,11 +5191,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
          BullishBuffer[latestSignalIndex] = low[latestSignalIndex] - InpArrowOffsetPoints * _Point;
       else
          BearishBuffer[latestSignalIndex] = high[latestSignalIndex] + InpArrowOffsetPoints * _Point;
-      SignalEntryBuffer[latestSignalIndex] = LatestEntry1Price;
-      SignalStopBuffer[latestSignalIndex] = LatestStopPrice;
-      SignalTp1Buffer[latestSignalIndex] = LatestTakeProfit1;
-      SignalTp2Buffer[latestSignalIndex] = LatestTakeProfit2;
-      SignalForceBuffer[latestSignalIndex] = SwLatestSignalStrengthValue;
    }
 
    // C-R1 : consommation de l'armement quand la passe s'achève sans alerte
@@ -5309,7 +5206,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    else
       NextDataRetryMs = 0;
 
-   SignalZoneVersionBuffer[1] = (double)ZoneHistoryFileBytes;
    SignalReadyBuffer[1] = IndicatorDataPending ? 0.0 : 1.0;
    return rates_total;
 }
