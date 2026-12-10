@@ -36,7 +36,7 @@ for (const path of [
   test(`${path}: power is evaluated at the displayed signal`, () => {
     const indicator = fs.readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
     let code = indicator.slice(indicator.indexOf('string SwElderPowerText()'),
-      indicator.indexOf('string SwForceIndexText()'));
+      indicator.indexOf('string SwForceIndexPlanLabel('));
     code = code.replace('string SwElderPowerText()', 'function SwElderPowerText()')
       .replace('double ema, previousEma, high[2], low[2];',
         'let ema, previousEma, high = [], low = [];')
@@ -66,20 +66,20 @@ for (const path of [
     };
     vm.createContext(c);
     vm.runInContext(code, c);
-    assert.equal(c.SwElderPowerText(), 'ACHAT', 'older signal ignores opposite latest bar');
+    assert.equal(c.SwElderPowerText(), 'HAUSSIER', 'older signal ignores opposite latest bar');
     c.ema[4] = 100;
-    assert.equal(c.SwElderPowerText(), 'ACHAT', 'same signal keeps its initial assessment');
+    assert.equal(c.SwElderPowerText(), 'HAUSSIER', 'same signal keeps its initial assessment');
     c.ema[4] = 101;
     c.LatestSignalDirection = -1;
-    assert.equal(c.SwElderPowerText(), 'ACHAT', 'assessment is independent of signal direction');
+    assert.equal(c.SwElderPowerText(), 'HAUSSIER', 'assessment is independent of signal direction');
     c.signalShift = 1;
     c.LatestSignalName = 'new pattern';
-    assert.equal(c.SwElderPowerText(), 'VENTE', 'sell condition is shown');
+    assert.equal(c.SwElderPowerText(), 'BAISSIER', 'sell condition is shown');
     c.LatestSignalDirection = 1;
-    assert.equal(c.SwElderPowerText(), 'VENTE');
+    assert.equal(c.SwElderPowerText(), 'BAISSIER');
     c.ema[1] = 100;
     c.LatestSignalName = 'another pattern';
-    assert.equal(c.SwElderPowerText(), 'NEUTRE', 'no Elder trigger is neutral');
+    assert.equal(c.SwElderPowerText(), 'INDECIS', 'no Elder trigger is indecisive');
     c.ema[1] = 99;
     c.LatestSignalName = 'unavailable pattern';
     c.signalShift = -1;
@@ -91,9 +91,9 @@ for (const path of [
     delete c.ema[5];
     assert.equal(c.SwElderPowerText(), 'n/d', 'missing prior EMA is not a negative result');
     c.ema[5] = 100;
-    assert.equal(c.SwElderPowerText(), 'ACHAT', 'unavailable data is retried');
+    assert.equal(c.SwElderPowerText(), 'HAUSSIER', 'unavailable data is retried');
     c.LatestSignalTime = 0;
-    assert.equal(c.SwElderPowerText(), '--', 'no signal has no power assessment');
+    assert.equal(c.SwElderPowerText(), 'AUCUN', 'no signal has no power assessment');
     const calculate = indicator.slice(indicator.indexOf('int OnCalculate('), indicator.indexOf('void OnDeinit('));
     assert.doesNotMatch(calculate, /SwElderEvaluate|SwElderDirection|SwElderPowerText/);
     assert.match(calculate, /bool accepted = FindConfirmedSignal\(/);
@@ -105,9 +105,11 @@ for (const path of [
 ]) {
   test(`${path}: Force Index is an informational signal-time snapshot`, () => {
     const indicator = fs.readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
-    let code = indicator.slice(indicator.indexOf('string SwForceIndexText()'),
-      indicator.indexOf('int SwLastClosedShift('));
-    code = code.replace('string SwForceIndexText()', 'function SwForceIndexText()')
+    let code = indicator.slice(indicator.indexOf('string SwForceIndexPlanLabel('),
+      indicator.indexOf('string SwForceIndexTradePlanTooltip()'));
+    code = code.replace(/string SwForceIndexPlanLabel\(const int direction, const double shortForce,\s*const double trendForce\)/,
+        'function SwForceIndexPlanLabel(direction, shortForce, trendForce)')
+      .replace('string SwForceIndexText()', 'function SwForceIndexText()')
       .replace('double shortForce, trendForce;', 'let shortForce, trendForce;')
       .replace(/\bstring (shortDirection|trendDirection|combined) =/g, 'let $1 =')
       .replace(/SwRead\(SwForceIndex\[(\d)\], shift, (\w+)\)/g,
@@ -118,7 +120,9 @@ for (const path of [
       LatestSignalDirection: -1, LatestSignalName: 'pattern', LatestPatternLength: 2,
       InpForceIndexShortPeriod: 2, InpForceIndexTrendPeriod: 13,
       SwForceIndex: [1, 2], SwForceIndexSignalTime: 0,
-      SwForceIndexPatternLength: 0, SwForceIndexSignalName: '', SwForceIndexCached: '',
+      SwForceIndexPatternLength: 0, SwForceIndexSignalDirection: 0,
+      SwForceIndexShortValue: Infinity, SwForceIndexTrendValue: Infinity,
+      SwForceIndexSignalName: '', SwForceIndexCached: '',
       shift: 4, values: { '0:4': 1.5, '1:4': -3.2 },
       iBarShift: () => c.shift,
       iTime: () => 100,
@@ -127,25 +131,31 @@ for (const path of [
         if (!(key in c.values)) return false;
         set(c.values[key]); return true;
       },
-      StringFormat: (_format, shortPeriod, shortDirection, trendPeriod, trendDirection, combined) =>
-        `${shortPeriod}: ${shortDirection} | ${trendPeriod}: ${trendDirection} | ${combined}`,
+      StringFormat: (_format, shortPeriod, shortDirection, trendPeriod, trendDirection) =>
+        `${shortPeriod}: ${shortDirection} | ${trendPeriod}: ${trendDirection}`,
     };
     vm.createContext(c);
     vm.runInContext(code, c);
-    assert.equal(c.SwForceIndexText(), '2: ACHAT | 13: VENTE | VENTE POSSIBLE');
+    assert.equal(c.SwForceIndexText(), '2: HAUSSIER | 13: BAISSIER');
     c.LatestSignalDirection = 1;
     c.values['0:4'] = -1;
-    assert.equal(c.SwForceIndexText(), '2: ACHAT | 13: VENTE | VENTE POSSIBLE',
-      'snapshot is independent of signal direction and later ticks');
+    assert.equal(c.SwForceIndexText(), '2: BAISSIER | 13: BAISSIER',
+      'the MT5 bullish/bearish reading is independent of SENS');
+    assert.equal(c.SwForceIndexPlanLabel(1, -1, 1), 'REPLI POSSIBLE');
+    assert.equal(c.SwForceIndexPlanLabel(-1, 1, -1), 'REPLI POSSIBLE');
+    assert.equal(c.SwForceIndexPlanLabel(1, 1, 1), 'MOMENTUM SANS POURSUITE');
+    assert.equal(c.SwForceIndexPlanLabel(-1, -1, -1), 'MOMENTUM SANS POURSUITE');
+    assert.equal(c.SwForceIndexPlanLabel(1, -1, -1), 'ATTENDRE');
+    assert.equal(c.SwForceIndexPlanLabel(1, Infinity, 1), 'n/d');
     const cases = [
-      [-1, 3, '2: VENTE | 13: ACHAT | ACHAT POSSIBLE'],
-      [1, 3, '2: ACHAT | 13: ACHAT | NEUTRE'],
-      [-1, -3, '2: VENTE | 13: VENTE | NEUTRE'],
-      [0, 3, '2: NEUTRE | 13: ACHAT | NEUTRE'],
-      [0, -3, '2: NEUTRE | 13: VENTE | NEUTRE'],
-      [-1, 0, '2: VENTE | 13: NEUTRE | NEUTRE'],
-      [1, 0, '2: ACHAT | 13: NEUTRE | NEUTRE'],
-      [0, 0, '2: NEUTRE | 13: NEUTRE | NEUTRE'],
+      [-1, 3, '2: BAISSIER | 13: HAUSSIER'],
+      [1, 3, '2: HAUSSIER | 13: HAUSSIER'],
+      [-1, -3, '2: BAISSIER | 13: BAISSIER'],
+      [0, 3, '2: INDECIS | 13: HAUSSIER'],
+      [0, -3, '2: INDECIS | 13: BAISSIER'],
+      [-1, 0, '2: BAISSIER | 13: INDECIS'],
+      [1, 0, '2: HAUSSIER | 13: INDECIS'],
+      [0, 0, '2: INDECIS | 13: INDECIS'],
     ];
     for (const [shortForce, trendForce, expected] of cases) {
       c.LatestSignalTime++;
@@ -161,10 +171,10 @@ for (const path of [
     delete c.values['1:4'];
     assert.equal(c.SwForceIndexText(), 'n/d', 'missing trend data is not a neutral reading');
     c.values['1:4'] = 1;
-    assert.equal(c.SwForceIndexText(), '3: VENTE | 20: ACHAT | ACHAT POSSIBLE',
+    assert.equal(c.SwForceIndexText(), '3: BAISSIER | 20: HAUSSIER',
       'unavailable data is retried and configured periods are displayed');
     c.LatestSignalTime = 0;
-    assert.equal(c.SwForceIndexText(), '--');
+    assert.equal(c.SwForceIndexText(), 'AUCUN');
     c.LatestSignalTime = 102;
     c.iBarShift = () => -1;
     assert.equal(c.SwForceIndexText(), 'n/d');

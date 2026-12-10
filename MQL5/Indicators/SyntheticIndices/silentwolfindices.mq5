@@ -22,6 +22,12 @@ enum ENUM_STOP_BUFFER_MODE
    STOP_BUFFER_ATR = 1
 };
 
+enum ENUM_SW_STRUCTURE_BREAK_MODE
+{
+   SW_STRUCTURE_BREAK_CLOSE = 0,
+   SW_STRUCTURE_BREAK_WICK = 1
+};
+
 enum ENUM_ZONE_MATCH_MODE
 {
    ZONE_BODY_OR_WICK_OVERLAP = 0,
@@ -133,6 +139,20 @@ input string InpZoneHistoryKey          = "main"; // Identifiant stable du jeu d
 input string InpAlertTimeframes         = "M5,M15,M30,H1,H4"; // TF surveillés pour les alertes
 input bool   InpInternalVisualAlerts    = false; // Réservé aux instances internes d'alerte
 input int    InpElderEmaPeriod          = 13;
+input ENUM_SW_STRUCTURE_BREAK_MODE InpStructureBreakMode = SW_STRUCTURE_BREAK_CLOSE;
+input group "Contexte Smart Money Vision"
+input ENUM_TIMEFRAMES InpSMVHigherTimeframe = PERIOD_CURRENT; // PERIOD_CURRENT = auto
+input int InpSMVAutoHigherTimeframeMultiple = 4;
+input int InpSMVPivotBars = 2;
+input int InpSMVRetracementMaxPercent = 20;
+input double InpSMVDojiMaxBodyPercent = 20.0;
+input double InpSMVWickBodyMinRatio = 2.0;
+input double InpSMVDisplacementMinBodyPercent = 50.0;
+input int InpSMVDisplacementWindow = 3;
+input int InpSMVRetestWindow = 10;
+input int InpSMVLookbackBars = 300;
+input bool InpSMVZoneBodyOnly = false;
+input bool InpSMVShowZones = true;
 
 double BullishBuffer[];
 double BearishBuffer[];
@@ -141,6 +161,8 @@ int StructuralDirection[];
 int StructuralExtremeIndex[];
 double StructuralHighLatest[], StructuralHighPrevious[];
 double StructuralLowLatest[], StructuralLowPrevious[];
+#include "..\\SilentWolfMarketStructure.mqh"
+#include "..\\SilentWolfSMVContext.mqh"
 int StructuralReleaseOverride = -1;
 datetime StructuralHistoryStart = 0;
 datetime StructuralNextOldestTime = 0;
@@ -199,7 +221,7 @@ bool ChartEventCreateForced = false;       // P5
 bool ChartEventDeleteForced = false;       // P5
 
 // C12: field indexes determine panel rows and colorization.
-const int FieldCount     = 15;
+const int FieldCount     = 14;
 string LatestSignalLiquidity = "--";
 string LatestLiquidityStop = "--", LatestLiquidityTarget = "--";
 bool SignalLiquidityCached = false;
@@ -797,18 +819,18 @@ int EffectiveMaxSignalAgeBars()
 
 // B2/B3 : métriques du panneau. Largeurs mesurées dans OnInit via TextGetSize
 // sur les textes les plus longs ; valeurs ci-dessous = replis prudents si la
-// mesure échoue (anciennes constantes 108/154, hauteur texte Arial 10 ~13 px).
-string TableFontName = "Arial";
-const int TableFontSizePoints = 10;   // cohérente avec OBJPROP_FONTSIZE 10
-const int TableTextPaddingX = 8;      // B3 : padding horizontal
+// mesure échoue (largeurs de repli, hauteur texte Arial Black 8 ~11 px).
+string TableFontName = "Arial Black";
+const int TableFontSizePoints = 8;
+const int TableTextPaddingX = 6;      // B3 : padding horizontal
 const int TableBottomMargin = 8;      // B3 : marge basse sous la dernière ligne
 const int TableSectionGap = 8;        // B3 : espace vertical entre sections
-const int TableTitleBarHeight = 34;  // B3 : bandeau de titre du panneau
-int TableTextHeight = 13;             // B2 : hauteur de texte mesurée (repli 13)
-int TableHeaderRowHeight = 23;        // B3 : dérivée de TableTextHeight
-int TableRowHeight = 21;              // B3 : dérivée de TableTextHeight
-int TableLabelColumnWidth = 108;      // B2 : largeur mesurée (repli 108)
-int TableValueColumnWidth = 154;      // B2 : largeur mesuree (repli 154)
+const int TableTitleBarHeight = 28;   // B3 : bandeau de titre du panneau
+int TableTextHeight = 12;             // B2 : hauteur de texte mesurée (repli 12)
+int TableHeaderRowHeight = 20;        // B3 : dérivée de TableTextHeight
+int TableRowHeight = 18;              // B3 : dérivée de TableTextHeight
+int TableLabelColumnWidth = 96;       // B2 : largeur mesurée (repli 96)
+int TableValueColumnWidth = 140;      // B2 : largeur mesurée (repli 140)
 
 // C10 : signale une donnée d'indicateur indisponible. Trace limitée à une fois
 // par minute pour ne pas inonder le journal à chaque tick.
@@ -850,11 +872,13 @@ int SwForceIndex[2] = {INVALID_HANDLE, INVALID_HANDLE};
 datetime SwNextHandleRetry = 0;
 datetime SwForceIndexSignalTime = 0;
 int SwForceIndexPatternLength = 0;
+int SwForceIndexSignalDirection = 0;
+double SwForceIndexShortValue = EMPTY_VALUE, SwForceIndexTrendValue = EMPTY_VALUE;
 string SwForceIndexSignalName = "", SwForceIndexCached = "";
 string SwLatestRsi;
-string SwLatestDivergence = "n/d";
-string SwLatestDiv7 = "n/d";
-string SwLatestDiv14 = "n/d";
+string SwLatestDivergence = "AUCUN";
+string SwLatestDiv7 = "AUCUN";
+string SwLatestDiv14 = "AUCUN";
 string SwCurrentTrend = "n/d";
 
 string SwTimeframeName()
@@ -937,7 +961,7 @@ string SwElderPowerText()
    if(LatestSignalTime <= 0)
    {
       SwElderPowerSignalTime = 0;
-      return "--";
+      return "AUCUN";
    }
    if(SwElderPowerSignalTime == LatestSignalTime
       && SwElderPowerSignalDirection == LatestSignalDirection
@@ -964,8 +988,27 @@ string SwElderPowerText()
    SwElderPowerSignalDirection = LatestSignalDirection;
    SwElderPowerPatternLength = LatestPatternLength;
    SwElderPowerSignalName = LatestSignalName;
-   SwElderPowerCached = direction > 0 ? "ACHAT" : direction < 0 ? "VENTE" : "NEUTRE";
+   SwElderPowerCached = direction > 0 ? "HAUSSIER"
+                         : direction < 0 ? "BAISSIER" : "INDECIS";
    return SwElderPowerCached;
+}
+
+string SwForceIndexPlanLabel(const int direction, const double shortForce,
+                             const double trendForce)
+{
+   if((direction != 1 && direction != -1)
+      || !MathIsValidNumber(shortForce) || !MathIsValidNumber(trendForce)
+      || shortForce == EMPTY_VALUE || trendForce == EMPTY_VALUE)
+      return "n/d";
+   if(trendForce * direction < 0.0)
+      return "ATTENDRE";
+   if(trendForce * direction == 0.0)
+      return "ATTENDRE";
+   if(shortForce * direction < 0.0)
+      return "REPLI POSSIBLE";
+   if(shortForce * direction > 0.0)
+      return "MOMENTUM SANS POURSUITE";
+   return "ATTENDRE";
 }
 
 string SwForceIndexText()
@@ -973,12 +1016,18 @@ string SwForceIndexText()
    if(LatestSignalTime <= 0)
    {
       SwForceIndexSignalTime = 0;
-      return "--";
+      SwForceIndexSignalDirection = 0;
+      SwForceIndexShortValue = EMPTY_VALUE;
+      SwForceIndexTrendValue = EMPTY_VALUE;
+      return "AUCUN";
    }
    if(SwForceIndexSignalTime == LatestSignalTime
       && SwForceIndexPatternLength == LatestPatternLength
+      && SwForceIndexSignalDirection == LatestSignalDirection
       && SwForceIndexSignalName == LatestSignalName)
       return SwForceIndexCached;
+   SwForceIndexShortValue = EMPTY_VALUE;
+   SwForceIndexTrendValue = EMPTY_VALUE;
    int shift = iBarShift(_Symbol, _Period, LatestSignalTime, true);
    if(shift < 1)
       return "n/d";
@@ -987,19 +1036,61 @@ string SwForceIndexText()
       || !SwRead(SwForceIndex[1], shift, trendForce)
       || iTime(_Symbol, _Period, shift) != LatestSignalTime)
       return "n/d";
-   string shortDirection = shortForce > 0.0 ? "ACHAT"
-                           : shortForce < 0.0 ? "VENTE" : "NEUTRE";
-   string trendDirection = trendForce > 0.0 ? "ACHAT"
-                           : trendForce < 0.0 ? "VENTE" : "NEUTRE";
-   string combined = trendForce > 0.0 && shortForce < 0.0 ? "ACHAT POSSIBLE"
-                     : trendForce < 0.0 && shortForce > 0.0 ? "VENTE POSSIBLE" : "NEUTRE";
+   string shortDirection = shortForce > 0.0 ? "HAUSSIER"
+                           : shortForce < 0.0 ? "BAISSIER" : "INDECIS";
+   string trendDirection = trendForce > 0.0 ? "HAUSSIER"
+                           : trendForce < 0.0 ? "BAISSIER" : "INDECIS";
    SwForceIndexSignalTime = LatestSignalTime;
    SwForceIndexPatternLength = LatestPatternLength;
+   SwForceIndexSignalDirection = LatestSignalDirection;
    SwForceIndexSignalName = LatestSignalName;
-   SwForceIndexCached = StringFormat("%d: %s | %d: %s | %s",
+   SwForceIndexShortValue = shortForce;
+   SwForceIndexTrendValue = trendForce;
+   SwForceIndexCached = StringFormat("%d: %s | %d: %s",
                                      InpForceIndexShortPeriod, shortDirection,
-                                     InpForceIndexTrendPeriod, trendDirection, combined);
+                                     InpForceIndexTrendPeriod, trendDirection);
    return SwForceIndexCached;
+}
+
+string SwForceIndexTradePlanTooltip()
+{
+   if(LatestSignalTime <= 0)
+      return "Aucun signal confirmé : aucun plan d'entrée/sortie.";
+
+   string forceText = SwForceIndexText();
+   string setup = SwForceIndexPlanLabel(LatestSignalDirection,
+                                        SwForceIndexShortValue,
+                                        SwForceIndexTrendValue);
+   string entryAdvice = "ATTENDRE : FI neutre, indisponible ou contraire à SENS; aucun plan inversé.";
+   if(setup == "REPLI POSSIBLE")
+      entryAdvice = "REPLI POSSIBLE : Type 1 Limit au retour en DZ/SZ; Type 2 sur bougie directionnelle "
+                    "RTF en zone; Type 3 après confirmation à la sortie de zone.";
+   else if(setup == "MOMENTUM SANS POURSUITE")
+      entryAdvice = "MOMENTUM SANS POURSUITE : attendre un retour en zone ou une confirmation RTF "
+                    "(RuleBook), sans poursuivre le prix.";
+
+   return "PLAN THÉORIQUE — aucune exécution d'ordre. SENS: "
+          + (LatestSignalDirection > 0 ? "ACHAT" : "VENTE")
+          + " | LECTURE FI MT5 (instant du signal): " + forceText
+          + " | Lecture: " + entryAdvice
+          + " | Entrée de référence (milieu de la bougie si corps >= 80% de son amplitude, sinon clôture; pas un prix Limit): "
+          + PriceText(LatestEntry1Price)
+          + " | SL initial: " + PriceText(LatestStopPrice)
+          + " | TP final: " + FinalTakeProfitText()
+          + " | Cible RuleBook: zone opposée fraîche LTF (Wick-to-Wick), ITF aux meilleurs emplacements; "
+            "le TP affiché reste celui du calcul existant de l'indicateur."
+          + " | Risque RuleBook: taille = budget de risque par trade / perte monétaire d'un lot "
+            "à la distance entrée-SL; budget journalier "
+            "et nombre moyen de trades sont à définir. RISQUE MIN n'est pas un sizing personnalisé."
+          + " | Gestion RuleBook: à 1:1, SL au prix d'entrée; trailing technique par zones. "
+            "L'indicateur ne déplace pas le SL et ne gère aucune position."
+          + " | SL: le RuleBook conseille de placer le stop au-delà du high/low journalier s'il est proche; "
+            "aucun seuil automatique de proximité n'est défini ici."
+          + " | État théorique: " + TableSignalStatusText()
+          + " | Contexte structure LTF/HTF et range 80/20 (tableau): "
+          + LatestMarketStructure + " / " + LatestMarketStructureRange
+          + ". Ce plan d'entrée/SL correspond uniquement à SENS; un FI opposé ne crée pas de plan inverse. "
+            "Le FI est calculé sur volume tick.";
 }
 
 int SwLastClosedShift(const ENUM_TIMEFRAMES tf, const datetime at)
@@ -1071,10 +1162,10 @@ string SwDivergenceClassify(const double highRecent, const double highOlder,
 {
    bool bullish = lowRecent < lowOlder && rsiLowRecent > rsiLowOlder;
    bool bearish = highRecent > highOlder && rsiHighRecent < rsiHighOlder;
-   if(bullish && bearish) return "HAUSS.+BAISS.";
-   if(bullish) return "HAUSS.";
-   if(bearish) return "BAISS.";
-   return "AUCUNE";
+   if(bullish && bearish) return "INDECIS";
+   if(bullish) return "HAUSSIER";
+   if(bearish) return "BAISSIER";
+   return "AUCUN";
 }
 
 string SwDivergenceFor(const int handle, const MqlRates &bars[], const int firstShift)
@@ -1104,9 +1195,9 @@ string SwDivergenceFor(const int handle, const MqlRates &bars[], const int first
    if(!highReady || !lowReady)
    {
       if(lowReady && bars[lowRecent].low < bars[lowOlder].low && rl1 > rl2)
-         return "HAUSS. (partiel)";
+         return "HAUSSIER (PARTIEL)";
       if(highReady && bars[highRecent].high > bars[highOlder].high && rh1 < rh2)
-         return "BAISS. (partiel)";
+         return "BAISSIER (PARTIEL)";
       return "n/d";
    }
    return SwDivergenceClassify(bars[highRecent].high, bars[highOlder].high,
@@ -1116,8 +1207,8 @@ string SwDivergenceFor(const int handle, const MqlRates &bars[], const int first
 
 string SwDivergenceAt(const datetime at, string &rsi7, string &rsi14)
 {
-   rsi7 = "n/d";
-   rsi14 = "n/d";
+   rsi7 = "AUCUN";
+   rsi14 = "AUCUN";
    int shift = SwLastClosedShift((ENUM_TIMEFRAMES)_Period, at);
    const int count = 104;
    if(shift < 0 || Bars(_Symbol, _Period) <= shift + count + 14)
@@ -1131,7 +1222,7 @@ string SwDivergenceAt(const datetime at, string &rsi7, string &rsi14)
    }
    rsi7 = SwDivergenceFor(SwRsi7[0], bars, shift);
    rsi14 = SwDivergenceFor(SwRsi14[0], bars, shift);
-   return "7:" + rsi7 + " 14:" + rsi14;
+   return "7: " + rsi7 + " 14: " + rsi14;
 }
 
 
@@ -1140,9 +1231,9 @@ string SwEmaDirection(const int handle, const int shift)
    double current, previous;
    if(shift < 1 || !SwRead(handle, shift, current) || !SwRead(handle, shift + 1, previous))
       return "n/d";
-   if(current > previous) return "HAUSS";
-   if(current < previous) return "BAISS";
-   return "PLATE";
+   if(current > previous) return "HAUSSIER";
+   if(current < previous) return "BAISSIER";
+   return "INDECIS";
 }
 
 string SwTrendAt(const int shift)
@@ -1213,9 +1304,9 @@ void SwRefreshInfo()
           || SwForceIndex[0] == INVALID_HANDLE || SwForceIndex[1] == INVALID_HANDLE))
       SwInitHandles();
    SwLatestRsi = "n/d";
-   SwLatestDivergence = "n/d";
-   SwLatestDiv7 = "n/d";
-   SwLatestDiv14 = "n/d";
+   SwLatestDivergence = "AUCUN";
+   SwLatestDiv7 = "AUCUN";
+   SwLatestDiv14 = "AUCUN";
    SwCurrentTrend = SwTrendAt(1);
    int shift = iBarShift(_Symbol, _Period, LatestSignalTime, true);
    if(LatestSignalTime <= 0 || shift < 1)
@@ -2880,6 +2971,17 @@ void UpdateDelayedStructuralMarker()
 
 
 
+double SignalEntryPrice(const int confirmationIndex, const double &open[],
+                        const double &high[], const double &low[],
+                        const double &close[])
+{
+   double range = high[confirmationIndex] - low[confirmationIndex];
+   double body = MathAbs(close[confirmationIndex] - open[confirmationIndex]);
+   if(range > 0.0 && body >= range * 0.80)
+      return low[confirmationIndex] + range * 0.50;
+   return close[confirmationIndex];
+}
+
 double EstimateLoss(const double entryPrice, const double stopPrice,
                     const int direction)
 {
@@ -2948,8 +3050,9 @@ int TableFieldForRow(const int row)
    if(row == 5) return 10;
    if(row == 6) return 11;
    if(row == 7) return 13;
-   if(row == 15) return 14;
-   return row > 7 ? row - 5 : row - 1;
+   if(row == 14) return 14;
+   if(row >= 12 && row <= 13) return row - 4;
+   return row > 7 && row <= 11 ? row - 5 : row - 1;
 }
 
 int TableColumnWidth(const int section, const int column)
@@ -3026,15 +3129,17 @@ string TableLabelCellText(const int field)
    if(field == 3) return "ENTREE";
    if(field == 4) return "STOP";
    if(field == 5) return InpIncludeSpreadInRisk ? "RISQUE MIN (spread)" : "RISQUE MIN";
-   if(field == 6) return "TP1";
-   if(field == 7) return "TP2";
+   if(field == 6) return "TP";
    if(field == 8) return "RSI " + SwTimeframeName();
    if(field == 9) return "DIVERGENCE RSI";
    if(field == 10) return "TENDANCE EMA";
    if(field == 11) return "LIQUIDITE";
    if(field == 12) return "ETAT THEORIQUE";
-   if(field == 13) return "Bulls/Bears Power";
-   if(field == 14) return "Force Index (Elder)";
+   if(field == 13) return "LECTURE ELDER RAY";
+   if(field == 14) return "LECTURE FI (MT5)";
+   if(field == 15) return "STRUCTURE";
+   if(field == 16) return "BOS / CHOCH";
+   if(field == 17) return "SWINGS / EQ50";
    return "";
 }
 
@@ -4041,9 +4146,13 @@ string TakeProfitText(const int number)
       || LatestSignalDirection * (LatestEntry1Price - LatestStopPrice) <= 0
       || LatestSignalDirection * (target - LatestEntry1Price) <= 0)
       return "n/d";
-   double ratio = LatestSignalDirection * (target - LatestEntry1Price)
-                  / MathAbs(LatestEntry1Price - LatestStopPrice);
-   return DoubleToString(target, _Digits) + " (" + DoubleToString(ratio, 2) + " R)";
+   return DoubleToString(target, _Digits);
+}
+
+string FinalTakeProfitText()
+{
+   string target = TakeProfitText(2);
+   return target == "n/d" ? TakeProfitText(1) : target;
 }
 
 // Suivi théorique : les OHLC ne permettent pas de déterminer l'ordre intrabar.
@@ -4112,6 +4221,48 @@ bool HasOppositeExit(const int signalIndex, const int direction, const int rates
    return false;
 }
 
+string TableUppercaseText(string text)
+{
+   StringToUpper(text);
+   return text;
+}
+
+string TableSignalStatusText()
+{
+   if(LatestSignalTime <= 0)
+      return "--";
+   if(LatestSignalStatus == "TP2 ATTEINT" || LatestSignalStatus == "TP1 ATTEINT (FINAL)")
+      return "TP ATTEINT";
+   if(LatestSignalStatus == "TP1 ATTEINT / PÉRIMÉ")
+      return "TP INTERMÉDIAIRE ATTEINT / PÉRIMÉ";
+   if(LatestSignalStatus == "TP1 ATTEINT / STOP TOUCHÉ")
+      return "TP INTERMÉDIAIRE ATTEINT / SL TOUCHÉ";
+   if(LatestSignalStatus == "TP1 ATTEINT")
+      return "TP INTERMÉDIAIRE ATTEINT";
+   if(LatestSignalStatus == "STOP TOUCHÉ")
+      return "SL TOUCHÉ";
+   if(LatestSignalStatus == "ORDRE INTRABAR INCONNU")
+      return "SORTIE INCERTAINE";
+   if(LatestSignalStatus == "PÉRIMÉ")
+      return "SIGNAL PÉRIMÉ";
+   if(LatestSignalStatus == "n/d (ASK)")
+      return "SUIVI ASK INCERTAIN";
+   if(LatestSignalStatus == "ACTIF (TP n/d)")
+      return "ATTENDRE — TP N/D";
+   if(LatestSignalStatus == "n/d (STOP)")
+      return "ATTENDRE — SL N/D";
+   if(LatestSignalStatus == "SORTIE CONTRAIRE")
+      return "SORTIE CONTRAIRE";
+   if(LatestSignalStatus != "ACTIF")
+      return LatestSignalStatus;
+
+   SwForceIndexText();
+   string setup = SwForceIndexPlanLabel(LatestSignalDirection,
+                                        SwForceIndexShortValue,
+                                        SwForceIndexTrendValue);
+   return setup == "n/d" ? "ATTENDRE — LECTURE FI N/D" : setup;
+}
+
 int DisplayedSignalIndex(const int latestIndex, const int previousShift, const int scanLimit)
 {
    if(latestIndex < 0 && previousShift > scanLimit)
@@ -4128,22 +4279,21 @@ string TableCellText(const int row, const int column)
    if(field == 10) return SwCurrentTrend;
    if(field == 13) return SwElderPowerText();
    if(field == 14) return SwForceIndexText();
+   if(field == 9) return SwLatestDivergence;
+   if(field == 15) return LatestMarketStructure;
+   if(field == 16) return LatestMarketStructureEvent;
+   if(field == 17) return LatestMarketStructureRange;
    if(LatestSignalTime == 0) return "--";
    if(field == 0) return TimeToString(LatestSignalTime, TIME_DATE | TIME_MINUTES);
    if(field == 1) return ShortPatternName(LatestSignalName);
    if(field == 2) return LatestSignalDirection > 0 ? "Achat" : "Vente";
    if(field == 3) return PriceText(LatestEntry1Price);
-   if(field == 4)
-      return PriceText(LatestStopPrice) + " | Zone SL "
-             + (LatestLiquidityStop == "n/d" || LatestLiquidityStop == "--" ? ""
-                : LatestSignalDirection > 0 ? "< " : "> ") + LatestLiquidityStop;
+   if(field == 4) return PriceText(LatestStopPrice);
    if(field == 5) return RiskText(LatestEntry1Risk);
-   if(field == 6) return TakeProfitText(1) + " | Zone TP " + LatestLiquidityTarget;
-   if(field == 7) return TakeProfitText(2);
+   if(field == 6) return FinalTakeProfitText();
    if(field == 8) return SwLatestRsi;
-   if(field == 9) return SwLatestDivergence;
    if(field == 11) return LatestSignalLiquidity;
-   if(field == 12) return LatestSignalStatus;
+   if(field == 12) return TableSignalStatusText();
    return "";
 }
 
@@ -4180,40 +4330,31 @@ void DeleteTableObjects()
 // textsetfont, consultée le 2026-11-13) : « bool TextSetFont(const string
 // name, int size, uint flags, int orientation=0) » — « Arial font with the
 // size -120 (12 pt) is used by default », la taille négative étant exprimée
-// en dixièmes de point. La police « Arial » -100 reproduit OBJPROP_FONTSIZE
-// 10 utilisée par les OBJ_LABEL du panneau.
+// en dixièmes de point. FW_BOLD et Arial Black assurent le rendu gras.
 // La doc ne précise PAS si TextGetSize mesure dans les mêmes conditions
 // qu'un OBJ_LABEL (rendu DPI, aliasing) : point NON VÉRIFIÉ. Estimation
 // prudente gardée en repli si la mesure échoue.
 void MeasureTableMetrics()
 {
-   if(!TextSetFont(TableFontName, -TableFontSizePoints * 10, 0)) return;
+   if(!TextSetFont(TableFontName, -TableFontSizePoints * 10, FW_BOLD)) return;
    uint width = 0, height = 0;
-   if(TextGetSize("CONFIRMATION", width, height) && height > 0)
+   if(TextGetSize(TableUppercaseText("CONFIRMATION"), width, height) && height > 0)
       TableTextHeight = (int)height;
    int labelWidth = 0;
-   for(int field = 0; field < FieldCount; ++field)
-      if(TextGetSize(TableLabelCellText(field), width, height) && (int)width > labelWidth)
+   for(int row = 1; row <= FieldCount; ++row)
+      if(TextGetSize(TableUppercaseText(TableLabelCellText(TableFieldForRow(row))),
+                     width, height)
+         && (int)width > labelWidth)
          labelWidth = (int)width;
-   string samples[7] = {"Harami Cross / Étoile filante",
-                        "SURACHAT (100.0 / 100.0)", "1234567.89 (12.34 R)",
-                        "1234567.89 USD", "7:HAUSS. (partiel) 14:BAISS. (partiel)",
-                        "50: HAUSS - 100: HAUSS - 200: HAUSS",
-                        "1000: NEUTRE | 1000: NEUTRE | ACHAT POSSIBLE"};
    int valueWidth = 0;
-   for(int index = 0; index < 7; ++index)
-      if(TextGetSize(samples[index], width, height) && (int)width > valueWidth)
+   for(int row = 0; row < TableSectionRowCount(); ++row)
+      if(TextGetSize(TableUppercaseText(TableCellText(row, 1)), width, height)
+         && (int)width > valueWidth)
          valueWidth = (int)width;
-   if(TextGetSize(LatestSignalLiquidity, width, height) && (int)width > valueWidth)
-      valueWidth = (int)width;
-   if(TextGetSize(TableCellText(9, 1), width, height) && (int)width > valueWidth)
-      valueWidth = (int)width;
-   if(TextGetSize(TableCellText(11, 1), width, height) && (int)width > valueWidth)
-      valueWidth = (int)width;
    if(labelWidth > 0) TableLabelColumnWidth = labelWidth + 2 * TableTextPaddingX;
    if(valueWidth > 0) TableValueColumnWidth = valueWidth + 2 * TableTextPaddingX;
-   TableHeaderRowHeight = TableTextHeight + 10;
-   TableRowHeight = TableTextHeight + 8;
+   TableHeaderRowHeight = TableTextHeight + 8;
+   TableRowHeight = TableTextHeight + 6;
 }
 
 // F2 : décalage vertical COHÉRENT avec l'ancrage. Les cellules utilisent
@@ -4284,7 +4425,9 @@ void SetTableCell(const int section, const int row, const int column,
    // pas grace au ZORDER.
    ObjectSetInteger(0, textName, OBJPROP_ZORDER, 2);
    ObjectSetString(0, textName, OBJPROP_FONT, TableFontName);
-   ObjectSetString(0, textName, OBJPROP_TEXT, text);
+   ObjectSetString(0, textName, OBJPROP_TEXT, TableUppercaseText(text));
+   if(column == 1 && TableFieldForRow(row) == 14)
+      ObjectSetString(0, textName, OBJPROP_TOOLTIP, SwForceIndexTradePlanTooltip());
 }
 
 void UpdateSignalTable()
@@ -4344,7 +4487,7 @@ void UpdateSignalTable()
    ObjectSetInteger(0, TableHandleName, OBJPROP_XDISTANCE, TableX);
    ObjectSetInteger(0, TableHandleName, OBJPROP_YDISTANCE, TableY);
    ObjectSetInteger(0, TableHandleName, OBJPROP_XSIZE, TableTotalWidth());
-   ObjectSetInteger(0, TableHandleName, OBJPROP_YSIZE, 28);
+   ObjectSetInteger(0, TableHandleName, OBJPROP_YSIZE, TableTitleBarHeight);
    ObjectSetInteger(0, TableHandleName, OBJPROP_BGCOLOR, backgroundColor);
    ObjectSetInteger(0, TableHandleName, OBJPROP_COLOR, foregroundColor);
    ObjectSetInteger(0, TableHandleName, OBJPROP_BORDER_TYPE, BORDER_FLAT);
@@ -4357,7 +4500,8 @@ void UpdateSignalTable()
    ObjectSetInteger(0, TableTitleName, OBJPROP_CORNER, CORNER_LEFT_UPPER);
    ObjectSetInteger(0, TableTitleName, OBJPROP_ANCHOR, ANCHOR_CENTER);
    ObjectSetInteger(0, TableTitleName, OBJPROP_XDISTANCE, TableX + TableTotalWidth() / 2);
-   ObjectSetInteger(0, TableTitleName, OBJPROP_YDISTANCE, TableY + 14);
+   ObjectSetInteger(0, TableTitleName, OBJPROP_YDISTANCE,
+                    TableY + TableTitleBarHeight / 2);
    ObjectSetInteger(0, TableTitleName, OBJPROP_COLOR, foregroundColor);
    ObjectSetInteger(0, TableTitleName, OBJPROP_FONTSIZE, TableFontSizePoints);
    ObjectSetInteger(0, TableTitleName, OBJPROP_SELECTABLE, false);
@@ -4460,6 +4604,8 @@ int OnInit()
       return INIT_PARAMETERS_INCORRECT;
    }
    if(InpWickBodyRatio <= 0.0 || InpArrowOffsetPoints < 0
+      || (InpStructureBreakMode != SW_STRUCTURE_BREAK_CLOSE
+          && InpStructureBreakMode != SW_STRUCTURE_BREAK_WICK)
       || InpStopBufferPoints < 0.0
       || InpAtrPeriod < 1 || InpAtrMultiplier < 0.0
       || InpMinRangeAtr < 0.0 || InpMaxSignalAgeBars < 0
@@ -4470,6 +4616,7 @@ int OnInit()
       || InpMinWickRangeRatio < 0.0 || InpMinWickRangeRatio > 1.0
       || InpMaxOppositeWickRatio < 0.0 || InpMaxOppositeWickRatio > 1.0
       || InpHaramiCrossMaxBodyRatio < 0.0 || InpHaramiCrossMaxBodyRatio > 1.0
+      || !SwSMVInputsValid()
       // A1 : validation des nouveaux inputs, même mécanisme que les autres.
        || InpInsideBarMaxRatio <= 0.0
        || InpZoneHistoryKey == "" || StringLen(InpZoneHistoryKey) > 48
@@ -4777,6 +4924,11 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       SignalReadyBuffer[1] = 0.0;
       return 0;
    }
+   if(!InpInternalBufferOnly)
+   {
+      SwUpdateMarketStructureContext(rates_total, time, high, low, close, fullRecalculation);
+      SwSMVUpdateContext(rates_total, time, open, high, low, close);
+   }
 
    // C-R1 : l'alerte d'ENTRÉE est armée UNIQUEMENT à l'ouverture d'une
    // nouvelle barre (newBar, ou premier calcul pour un chargement à chaud).
@@ -4951,7 +5103,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       // C3/C13 : le stop vient de FindConfirmedSignal, déjà calculé avant le
       // tracé de la flèche. Plus de second appel à CalculateStopPrice.
       double stopPrice = signalStopPrice;
-      double entry1 = close[i];
+      double entry1 = SignalEntryPrice(i, open, high, low, close);
       double entry1Risk = stopPrice == EMPTY_VALUE
                           ? EMPTY_VALUE : EstimateLoss(entry1, stopPrice, direction);
 
@@ -5333,6 +5485,8 @@ void OnDeinit(const int reason)
    EventKillTimer();
    SwReleaseHandles();
    ReleaseMultiAlerts();
+   if(!InpInternalBufferOnly)
+      SwSMVDeleteChartObjects();
    if(InpInternalBufferOnly)
    {
       if(AtrHandle != INVALID_HANDLE)

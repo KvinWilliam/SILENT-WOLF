@@ -253,7 +253,7 @@ for (const path of [
     ctx.AutoLiquidityPeriodStates = Array(6).fill(1);
     h[1] = 110; c[1] = 108;
     ctx.UpdateSignalLiquidity(1, count, time, h, l, c);
-    assert.equal(ctx.LatestLiquidityStop, "Swing H 112.00",
+    assert.equal(ctx.LatestLiquidityStop, "Intact SELLER 112.00",
       "a consumed level is not offered as an active SL reference");
     ctx.EqualLiquidityDrawn = [false, false];
     ctx.FindAutoLiquiditySwing = () => false;
@@ -1000,6 +1000,28 @@ for (const path of [
     assert.equal(ctx.UpdateAutoLiquidity(count, time, high, low, close, false), true);
     assert(drawn.some(([suffix]) => suffix === "EQH"));
     assert(drawn.some(([suffix]) => suffix === "EQL"));
+    const intactDescriptions = [];
+    ctx.FindAutoLiquiditySwing = (_signal, _total, _highSide, _time, _high, _low, _close, line) => {
+      line.state = 0;
+      return true;
+    };
+    ctx.DrawAutoLiquidityLine = (suffix, description) => {
+      intactDescriptions.push([suffix, description]);
+      return true;
+    };
+    assert.equal(ctx.UpdateAutoLiquidity(count, time, high, low, close, false), true);
+    assert(intactDescriptions.some(([suffix, description]) =>
+      suffix === "SwingH" && description === "Intact SELLER"));
+    assert(intactDescriptions.some(([suffix, description]) =>
+      suffix === "SwingL" && description === "Intact BUYER"));
+    intactDescriptions.length = 0;
+    ctx.FindAutoLiquiditySwing = (_signal, _total, _highSide, _time, _high, _low, _close, line) => {
+      line.state = 1;
+      return true;
+    };
+    assert.equal(ctx.UpdateAutoLiquidity(count, time, high, low, close, false), true);
+    assert.equal(intactDescriptions.some(([suffix]) => suffix === "SwingH" || suffix === "SwingL"),
+      false, "liquidity already swept at confirmation is not shown as intact");
     Object.assign(ctx, saved);
   }
   {

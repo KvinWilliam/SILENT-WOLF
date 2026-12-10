@@ -427,7 +427,7 @@ string AutoLiquidityReference(const int signal, const int total, const bool high
       && line.state == 0 && (highSide ? line.first > entry : line.first < entry))
    {
       best = line.first;
-      kind = highSide ? "Swing H" : "Swing L";
+      kind = highSide ? "Intact SELLER" : "Intact BUYER";
    }
    int side = highSide ? 0 : 1;
    double equal = EqualLiquidityLevel[side];
@@ -531,8 +531,11 @@ bool UpdateAutoLiquidity(const int total, const datetime &time[], const double &
       bool highSide = side == 0;
       string shortSide = highSide ? "H" : "L";
       AutoLiquidityLine line;
-      if(FindAutoLiquiditySwing(1, total, highSide, time, high, low, close, line))
-         ok = DrawAutoLiquidityLine("Swing" + shortSide, "Swing " + shortSide, line, time) && ok;
+      if(FindAutoLiquiditySwing(1, total, highSide, time, high, low, close, line)
+         && line.state == 0)
+         ok = DrawAutoLiquidityLine("Swing" + shortSide,
+                                    highSide ? "Intact SELLER" : "Intact BUYER",
+                                    line, time) && ok;
       double level;
       bool swept;
       int limit = MathMin(total, 318);
