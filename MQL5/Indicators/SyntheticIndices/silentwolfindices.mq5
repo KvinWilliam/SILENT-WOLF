@@ -136,7 +136,7 @@ input bool   InpAutoCompactTable        = true;  // Adapter le nombre de lignes 
 // (comportement P3 antérieur).
 input bool   InpAlertOnZoneChange       = false; // C-R1 : alerter aussi en cours de barre
 input string InpZoneHistoryKey          = "main"; // Identifiant stable du jeu de zones archivé
-input string InpAlertTimeframes         = "M5,M15,M30,H1,H4"; // TF surveillés pour les alertes
+input string InpAlertTimeframes         = "ALL"; // Compatibilite anciens reglages ; tous les TF sont surveilles
 input bool   InpInternalVisualAlerts    = false; // Réservé aux instances internes d'alerte
 input int    InpElderEmaPeriod          = 13;
 input ENUM_SW_STRUCTURE_BREAK_MODE InpStructureBreakMode = SW_STRUCTURE_BREAK_CLOSE;
@@ -154,9 +154,570 @@ int StructuralDirection[];
 int StructuralExtremeIndex[];
 double StructuralHighLatest[], StructuralHighPrevious[];
 double StructuralLowLatest[], StructuralLowPrevious[];
-#include "..\\SilentWolfMarketStructure.mqh"
-#include "..\\SilentWolfSMVContext.mqh"
-#include "..\\SilentWolfLegacyCleanup.mqh"
+// BEGIN INLINE SilentWolfMarketStructure.mqh
+#ifndef SILENT_WOLF_MARKET_STRUCTURE_MQH
+#define SILENT_WOLF_MARKET_STRUCTURE_MQH
+
+enum ENUM_SW_MARKET_STRUCTURE_EVENT
+{
+   SW_STRUCTURE_EVENT_UNAVAILABLE = -1,
+   SW_STRUCTURE_EVENT_NONE = 0,
+   SW_STRUCTURE_EVENT_BOS_BULLISH = 1,
+   SW_STRUCTURE_EVENT_BOS_BEARISH = 2,
+   SW_STRUCTURE_EVENT_CHOCH_BULLISH = 3,
+   SW_STRUCTURE_EVENT_CHOCH_BEARISH = 4,
+   SW_STRUCTURE_EVENT_RANGE_HIGH = 5,
+   SW_STRUCTURE_EVENT_RANGE_LOW = 6,
+   SW_STRUCTURE_EVENT_AMBIGUOUS = 7
+};
+
+const int SW_MARKET_BIAS_UNAVAILABLE = 2;
+
+string LatestMarketStructure = "n/d";
+string LatestMarketStructureEvent = "Aucun événement";
+string LatestMarketStructureRange = "n/d";
+datetime MarketStructureProcessedBarTime = 0;
+datetime MarketStructureEventTime = 0;
+double MarketStructureEventPrice = EMPTY_VALUE;
+int MarketStructureEventType = SW_STRUCTURE_EVENT_NONE;
+int MarketStructureEffectiveBias = SW_MARKET_BIAS_UNAVAILABLE;
+int MarketStructureObservedBias = SW_MARKET_BIAS_UNAVAILABLE;
+
+bool SwStructurePriceValid(const double price)
+{
+   return MathIsValidNumber(price) && price != EMPTY_VALUE;
+}
+
+int SwMarketStructureBias(const double highLatest, const double highPrevious,
+                          const double lowLatest, const double lowPrevious)
+{
+   if(!SwStructurePriceValid(highLatest) || !SwStructurePriceValid(highPrevious)
+      || !SwStructurePriceValid(lowLatest) || !SwStructurePriceValid(lowPrevious))
+      return SW_MARKET_BIAS_UNAVAILABLE;
+   if(highLatest > highPrevious && lowLatest > lowPrevious)
+      return 1;
+   if(highLatest < highPrevious && lowLatest < lowPrevious)
+      return -1;
+   return 0;
+}
+
+int SwClassifyStructureBreak(const int bias, const double swingHigh, const double swingLow,
+                             const double previousHigh, const double previousLow,
+                             const double previousClose, const double currentHigh,
+                             const double currentLow, const double currentClose,
+                             const int breakMode)
+{
+   if(bias < -1 || bias > 1
+      || (breakMode != SW_STRUCTURE_BREAK_CLOSE && breakMode != SW_STRUCTURE_BREAK_WICK)
+      || !SwStructurePriceValid(swingHigh) || !SwStructurePriceValid(swingLow)
+      || swingHigh <= swingLow || !SwStructurePriceValid(previousHigh)
+      || !SwStructurePriceValid(previousLow) || !SwStructurePriceValid(previousClose)
+      || !SwStructurePriceValid(currentHigh) || !SwStructurePriceValid(currentLow)
+      || !SwStructurePriceValid(currentClose) || previousHigh < previousLow
+      || currentHigh < currentLow || previousClose > previousHigh
+      || previousClose < previousLow || currentClose > currentHigh
+      || currentClose < currentLow)
+      return SW_STRUCTURE_EVENT_UNAVAILABLE;
+
+   bool highBrokenBefore = breakMode == SW_STRUCTURE_BREAK_CLOSE
+                           ? previousClose > swingHigh : previousHigh > swingHigh;
+   bool lowBrokenBefore = breakMode == SW_STRUCTURE_BREAK_CLOSE
+                          ? previousClose < swingLow : previousLow < swingLow;
+   bool highBrokenNow = breakMode == SW_STRUCTURE_BREAK_CLOSE
+                        ? currentClose > swingHigh : currentHigh > swingHigh;
+   bool lowBrokenNow = breakMode == SW_STRUCTURE_BREAK_CLOSE
+                       ? currentClose < swingLow : currentLow < swingLow;
+   bool newHighBreak = highBrokenNow && !highBrokenBefore;
+   bool newLowBreak = lowBrokenNow && !lowBrokenBefore;
+
+   if(newHighBreak && newLowBreak)
+      return SW_STRUCTURE_EVENT_AMBIGUOUS;
+   if(newHighBreak)
+   {
+      if(bias > 0) return SW_STRUCTURE_EVENT_BOS_BULLISH;
+      if(bias < 0) return SW_STRUCTURE_EVENT_CHOCH_BULLISH;
+      return SW_STRUCTURE_EVENT_RANGE_HIGH;
+   }
+   if(newLowBreak)
+   {
+      if(bias < 0) return SW_STRUCTURE_EVENT_BOS_BEARISH;
+      if(bias > 0) return SW_STRUCTURE_EVENT_CHOCH_BEARISH;
+      return SW_STRUCTURE_EVENT_RANGE_LOW;
+   }
+   return SW_STRUCTURE_EVENT_NONE;
+}
+
+string SwMarketStructureBiasText(const int bias)
+{
+   if(bias == SW_MARKET_BIAS_UNAVAILABLE) return "n/d";
+   if(bias > 0) return "Haussière (HH/HL)";
+   if(bias < 0) return "Baissière (LH/LL)";
+   if(bias == 0) return "Neutre";
+   return "n/d";
+}
+
+string SwMarketStructureEventName(const int eventType)
+{
+   if(eventType == SW_STRUCTURE_EVENT_BOS_BULLISH) return "BOS haussier";
+   if(eventType == SW_STRUCTURE_EVENT_BOS_BEARISH) return "BOS baissier";
+   if(eventType == SW_STRUCTURE_EVENT_CHOCH_BULLISH) return "ChoCh haussier";
+   if(eventType == SW_STRUCTURE_EVENT_CHOCH_BEARISH) return "ChoCh baissier";
+   if(eventType == SW_STRUCTURE_EVENT_RANGE_HIGH) return "Cassure haute sans biais";
+   if(eventType == SW_STRUCTURE_EVENT_RANGE_LOW) return "Cassure basse sans biais";
+   if(eventType == SW_STRUCTURE_EVENT_AMBIGUOUS) return "Cassure double ambiguë";
+   return "Aucun événement";
+}
+
+void SwSetMarketStructureEvent(const int eventType, const datetime eventTime,
+                               const double level)
+{
+   if(eventType == SW_STRUCTURE_EVENT_NONE || eventType == SW_STRUCTURE_EVENT_UNAVAILABLE)
+      return;
+   MarketStructureEventType = eventType;
+   MarketStructureEventTime = eventTime;
+   MarketStructureEventPrice = eventType == SW_STRUCTURE_EVENT_AMBIGUOUS
+                               ? EMPTY_VALUE : level;
+   string mode = InpStructureBreakMode == SW_STRUCTURE_BREAK_CLOSE
+                 ? "clôture (type 1)" : "mèche (type 2)";
+   string price = SwStructurePriceValid(MarketStructureEventPrice)
+                  ? " @ " + DoubleToString(MarketStructureEventPrice, _Digits) : "";
+   LatestMarketStructureEvent = SwMarketStructureEventName(eventType) + " " + mode + price
+                                + " | " + TimeToString(eventTime, TIME_DATE | TIME_MINUTES);
+}
+
+void SwUpdateMarketStructureContext(const int ratesTotal, const datetime &time[],
+                                    const double &high[], const double &low[],
+                                    const double &close[], const bool replay)
+{
+   if(ratesTotal < 4 || ArraySize(StructuralHighLatest) != ratesTotal
+      || ArraySize(StructuralHighPrevious) != ratesTotal
+      || ArraySize(StructuralLowLatest) != ratesTotal
+      || ArraySize(StructuralLowPrevious) != ratesTotal)
+   {
+      LatestMarketStructure = "n/d";
+      LatestMarketStructureEvent = "n/d";
+      LatestMarketStructureRange = "n/d";
+      MarketStructureProcessedBarTime = 0;
+      return;
+   }
+
+   if(replay || MarketStructureProcessedBarTime == 0)
+   {
+      MarketStructureEventType = SW_STRUCTURE_EVENT_NONE;
+      MarketStructureEventTime = 0;
+      MarketStructureEventPrice = EMPTY_VALUE;
+      LatestMarketStructureEvent = "Aucun événement";
+      MarketStructureEffectiveBias = SW_MARKET_BIAS_UNAVAILABLE;
+      MarketStructureObservedBias = SW_MARKET_BIAS_UNAVAILABLE;
+
+      for(int bar = ratesTotal - 2; bar >= 1; --bar)
+      {
+         int context = bar + 1;
+         int confirmedBias = SwMarketStructureBias(StructuralHighLatest[context],
+                                                    StructuralHighPrevious[context],
+                                                    StructuralLowLatest[context],
+                                                    StructuralLowPrevious[context]);
+         if(confirmedBias != SW_MARKET_BIAS_UNAVAILABLE)
+         {
+            if(confirmedBias == 0)
+               MarketStructureEffectiveBias = 0;
+            else if(MarketStructureObservedBias == SW_MARKET_BIAS_UNAVAILABLE
+                    || confirmedBias != MarketStructureObservedBias)
+               MarketStructureEffectiveBias = confirmedBias;
+            MarketStructureObservedBias = confirmedBias;
+         }
+
+         int eventType = SwClassifyStructureBreak(MarketStructureEffectiveBias,
+                            StructuralHighLatest[context], StructuralLowLatest[context],
+                            high[context], low[context], close[context],
+                            high[bar], low[bar], close[bar], InpStructureBreakMode);
+         if(eventType == SW_STRUCTURE_EVENT_UNAVAILABLE
+            || eventType == SW_STRUCTURE_EVENT_NONE)
+            continue;
+         double level = eventType == SW_STRUCTURE_EVENT_BOS_BULLISH
+                        || eventType == SW_STRUCTURE_EVENT_CHOCH_BULLISH
+                        || eventType == SW_STRUCTURE_EVENT_RANGE_HIGH
+                        ? StructuralHighLatest[context] : StructuralLowLatest[context];
+         SwSetMarketStructureEvent(eventType, time[bar], level);
+         if(eventType == SW_STRUCTURE_EVENT_CHOCH_BULLISH)
+            MarketStructureEffectiveBias = 1;
+         else if(eventType == SW_STRUCTURE_EVENT_CHOCH_BEARISH)
+            MarketStructureEffectiveBias = -1;
+      }
+   }
+   else if(MarketStructureProcessedBarTime != time[1])
+   {
+      int context = 2;
+      int confirmedBias = SwMarketStructureBias(StructuralHighLatest[context],
+                                                 StructuralHighPrevious[context],
+                                                 StructuralLowLatest[context],
+                                                 StructuralLowPrevious[context]);
+      if(confirmedBias != SW_MARKET_BIAS_UNAVAILABLE)
+      {
+         if(confirmedBias == 0)
+            MarketStructureEffectiveBias = 0;
+         else if(MarketStructureObservedBias == SW_MARKET_BIAS_UNAVAILABLE
+                 || confirmedBias != MarketStructureObservedBias)
+            MarketStructureEffectiveBias = confirmedBias;
+         MarketStructureObservedBias = confirmedBias;
+      }
+
+      int eventType = SwClassifyStructureBreak(MarketStructureEffectiveBias,
+                         StructuralHighLatest[context], StructuralLowLatest[context],
+                         high[context], low[context], close[context],
+                         high[1], low[1], close[1], InpStructureBreakMode);
+      if(eventType != SW_STRUCTURE_EVENT_UNAVAILABLE
+         && eventType != SW_STRUCTURE_EVENT_NONE)
+      {
+         double level = eventType == SW_STRUCTURE_EVENT_BOS_BULLISH
+                        || eventType == SW_STRUCTURE_EVENT_CHOCH_BULLISH
+                        || eventType == SW_STRUCTURE_EVENT_RANGE_HIGH
+                        ? StructuralHighLatest[context] : StructuralLowLatest[context];
+         SwSetMarketStructureEvent(eventType, time[1], level);
+         if(eventType == SW_STRUCTURE_EVENT_CHOCH_BULLISH)
+            MarketStructureEffectiveBias = 1;
+         else if(eventType == SW_STRUCTURE_EVENT_CHOCH_BEARISH)
+            MarketStructureEffectiveBias = -1;
+      }
+   }
+
+   int currentBias = SwMarketStructureBias(StructuralHighLatest[1],
+                                           StructuralHighPrevious[1],
+                                           StructuralLowLatest[1],
+                                           StructuralLowPrevious[1]);
+   if(currentBias != SW_MARKET_BIAS_UNAVAILABLE)
+   {
+      if(currentBias == 0)
+         MarketStructureEffectiveBias = 0;
+      else if(MarketStructureObservedBias == SW_MARKET_BIAS_UNAVAILABLE
+              || currentBias != MarketStructureObservedBias)
+         MarketStructureEffectiveBias = currentBias;
+      MarketStructureObservedBias = currentBias;
+   }
+   LatestMarketStructure = SwMarketStructureBiasText(MarketStructureEffectiveBias);
+
+   double swingHigh = StructuralHighLatest[1];
+   double swingLow = StructuralLowLatest[1];
+   if(SwStructurePriceValid(swingHigh) && SwStructurePriceValid(swingLow)
+      && swingHigh > swingLow)
+   {
+      double equilibrium = swingLow + (swingHigh - swingLow) / 2.0;
+      LatestMarketStructureRange = "H " + DoubleToString(swingHigh, _Digits)
+                                   + " / L " + DoubleToString(swingLow, _Digits)
+                                   + " / EQ50 " + DoubleToString(equilibrium, _Digits);
+   }
+   else
+      LatestMarketStructureRange = "n/d";
+
+   MarketStructureProcessedBarTime = time[1];
+}
+
+#endif
+// END INLINE SilentWolfMarketStructure.mqh
+// BEGIN INLINE SilentWolfSMVContext.mqh
+#ifndef SILENT_WOLF_SMV_CONTEXT_MQH
+#define SILENT_WOLF_SMV_CONTEXT_MQH
+
+datetime SMVHTFClosedBarTime = 0;
+int SMVHTFCachedBias = SW_MARKET_BIAS_UNAVAILABLE;
+MqlRates SMVHTFRates[];
+datetime SMVProcessedBarTime = 0;
+datetime SMVAttemptedBarTime = 0;
+ulong SMVNextRetryAt = 0;
+double SMVRetracementPercent = EMPTY_VALUE;
+
+bool SwSMVInputsValid()
+{
+   if(InpSMVAutoHigherTimeframeMultiple < 1
+      || InpSMVAutoHigherTimeframeMultiple > 12
+      || InpSMVPivotBars < 1 || InpSMVPivotBars > 5
+      || InpSMVRetracementMaxPercent <= 0.0
+      || InpSMVRetracementMaxPercent > 50.0
+      || InpSMVLookbackBars < 30 || InpSMVLookbackBars > 1000)
+      return false;
+
+   if(InpSMVHigherTimeframe != PERIOD_CURRENT)
+   {
+      int chartSeconds = PeriodSeconds((ENUM_TIMEFRAMES)_Period);
+      int higherSeconds = PeriodSeconds(InpSMVHigherTimeframe);
+      if(chartSeconds <= 0 || higherSeconds <= chartSeconds)
+         return false;
+   }
+   return true;
+}
+
+ENUM_TIMEFRAMES SwSMVResolveTimeframe()
+{
+   if(InpSMVHigherTimeframe != PERIOD_CURRENT)
+      return InpSMVHigherTimeframe;
+
+   int chartSeconds = PeriodSeconds((ENUM_TIMEFRAMES)_Period);
+   if(chartSeconds <= 0)
+      return PERIOD_CURRENT;
+   long targetSeconds = (long)chartSeconds * InpSMVAutoHigherTimeframeMultiple;
+   ENUM_TIMEFRAMES timeframes[21] =
+   {
+      PERIOD_M1, PERIOD_M2, PERIOD_M3, PERIOD_M4, PERIOD_M5, PERIOD_M6,
+      PERIOD_M10, PERIOD_M12, PERIOD_M15, PERIOD_M20, PERIOD_M30,
+      PERIOD_H1, PERIOD_H2, PERIOD_H3, PERIOD_H4, PERIOD_H6, PERIOD_H8,
+      PERIOD_H12, PERIOD_D1, PERIOD_W1, PERIOD_MN1
+   };
+   for(int i = 0; i < ArraySize(timeframes); ++i)
+   {
+      int seconds = PeriodSeconds(timeframes[i]);
+      if(seconds > chartSeconds && seconds >= targetSeconds)
+         return timeframes[i];
+   }
+   return PERIOD_CURRENT;
+}
+
+bool SwSMVRatesPivotHigh(const MqlRates &rates[], const int total, const int shift)
+{
+   if(shift < InpSMVPivotBars || shift + InpSMVPivotBars >= total)
+      return false;
+   for(int offset = 1; offset <= InpSMVPivotBars; ++offset)
+   {
+      if(rates[shift].high <= rates[shift - offset].high
+         || rates[shift].high < rates[shift + offset].high)
+         return false;
+   }
+   return true;
+}
+
+bool SwSMVRatesPivotLow(const MqlRates &rates[], const int total, const int shift)
+{
+   if(shift < InpSMVPivotBars || shift + InpSMVPivotBars >= total)
+      return false;
+   for(int offset = 1; offset <= InpSMVPivotBars; ++offset)
+   {
+      if(rates[shift].low >= rates[shift - offset].low
+         || rates[shift].low > rates[shift + offset].low)
+         return false;
+   }
+   return true;
+}
+
+int SwSMVCalculateRatesBias(const MqlRates &rates[], const int total)
+{
+   double highLatest = EMPTY_VALUE, highPrevious = EMPTY_VALUE;
+   double lowLatest = EMPTY_VALUE, lowPrevious = EMPTY_VALUE;
+   int highCount = 0, lowCount = 0;
+   for(int shift = InpSMVPivotBars; shift + InpSMVPivotBars < total
+       && (highCount < 2 || lowCount < 2); ++shift)
+   {
+      if(highCount < 2 && SwSMVRatesPivotHigh(rates, total, shift))
+      {
+         if(highCount == 0) highLatest = rates[shift].high;
+         else highPrevious = rates[shift].high;
+         ++highCount;
+      }
+      if(lowCount < 2 && SwSMVRatesPivotLow(rates, total, shift))
+      {
+         if(lowCount == 0) lowLatest = rates[shift].low;
+         else lowPrevious = rates[shift].low;
+         ++lowCount;
+      }
+   }
+   return SwMarketStructureBias(highLatest, highPrevious, lowLatest, lowPrevious);
+}
+
+int SwSMVGetHigherBias(ENUM_TIMEFRAMES &timeframe)
+{
+   timeframe = SwSMVResolveTimeframe();
+   int chartSeconds = PeriodSeconds((ENUM_TIMEFRAMES)_Period);
+   int higherSeconds = PeriodSeconds(timeframe);
+   if(timeframe == PERIOD_CURRENT || chartSeconds <= 0
+      || higherSeconds <= chartSeconds)
+      return SW_MARKET_BIAS_UNAVAILABLE;
+
+   datetime closedBar = iTime(_Symbol, timeframe, 1);
+   if(closedBar <= 0)
+      return SW_MARKET_BIAS_UNAVAILABLE;
+   if(closedBar == SMVHTFClosedBarTime
+      && SMVHTFCachedBias != SW_MARKET_BIAS_UNAVAILABLE)
+      return SMVHTFCachedBias;
+
+   ArraySetAsSeries(SMVHTFRates, true);
+   int requested = MathMax(InpSMVLookbackBars + InpSMVPivotBars + 3, 30);
+   int copied = CopyRates(_Symbol, timeframe, 1, requested, SMVHTFRates);
+   if(copied < 8)
+      return SW_MARKET_BIAS_UNAVAILABLE;
+   int bias = SwSMVCalculateRatesBias(SMVHTFRates, copied);
+   if(bias == SW_MARKET_BIAS_UNAVAILABLE)
+      return bias;
+   SMVHTFClosedBarTime = closedBar;
+   SMVHTFCachedBias = bias;
+   return bias;
+}
+
+string SwSMVBiasShort(const int bias)
+{
+   if(bias == SW_MARKET_BIAS_UNAVAILABLE) return "n/d";
+   if(bias > 0) return "H";
+   if(bias < 0) return "B";
+   return "N";
+}
+
+string SwSMVTimeframeShort(const ENUM_TIMEFRAMES timeframe)
+{
+   if(timeframe == PERIOD_CURRENT) return "n/d";
+   string text = EnumToString(timeframe);
+   StringReplace(text, "PERIOD_", "");
+   return text;
+}
+
+void SwSMVUpdateContext(const int ratesTotal, const datetime &time[],
+                        const double &close[])
+{
+   if(ratesTotal < 5 || ArraySize(StructuralHighLatest) != ratesTotal
+      || ArraySize(StructuralLowLatest) != ratesTotal)
+      return;
+   if(SMVProcessedBarTime == time[1]
+      || (SMVAttemptedBarTime == time[1] && SMVNextRetryAt > 0
+          && GetTickCount64() < SMVNextRetryAt))
+      return;
+   SMVAttemptedBarTime = time[1];
+
+   ENUM_TIMEFRAMES higherTimeframe = PERIOD_CURRENT;
+   int higherBias = SwSMVGetHigherBias(higherTimeframe);
+   bool higherDataUnavailable = higherTimeframe != PERIOD_CURRENT
+                                && higherBias == SW_MARKET_BIAS_UNAVAILABLE;
+   int ltfBias = MarketStructureEffectiveBias;
+   bool aligned = higherBias != SW_MARKET_BIAS_UNAVAILABLE && ltfBias != 0
+                  && ltfBias != SW_MARKET_BIAS_UNAVAILABLE
+                  && higherBias == ltfBias;
+   bool divergent = higherBias != SW_MARKET_BIAS_UNAVAILABLE && ltfBias != 0
+                    && ltfBias != SW_MARKET_BIAS_UNAVAILABLE
+                    && higherBias != ltfBias;
+   string relation = aligned ? "OF+" : (divergent ? "OF-" : "OF?");
+   LatestMarketStructure = "LTF " + SwSMVBiasShort(ltfBias)
+                           + " / " + SwSMVTimeframeShort(higherTimeframe)
+                           + " " + SwSMVBiasShort(higherBias) + " " + relation;
+
+   SMVRetracementPercent = EMPTY_VALUE;
+   double swingHigh = StructuralHighLatest[1];
+   double swingLow = StructuralLowLatest[1];
+   if(SwStructurePriceValid(swingHigh) && SwStructurePriceValid(swingLow)
+      && swingHigh > swingLow)
+   {
+      double range = swingHigh - swingLow;
+      if(ltfBias > 0)
+         SMVRetracementPercent = MathMax(0.0, swingHigh - close[1]) / range * 100.0;
+      else if(ltfBias < 0)
+         SMVRetracementPercent = MathMax(0.0, close[1] - swingLow) / range * 100.0;
+   }
+
+   if(SwStructurePriceValid(swingHigh) && SwStructurePriceValid(swingLow)
+      && swingHigh > swingLow)
+   {
+      double equilibrium = swingLow + (swingHigh - swingLow) / 2.0;
+      string retracement = MathIsValidNumber(SMVRetracementPercent)
+                           && SMVRetracementPercent != EMPTY_VALUE
+                           ? " / R " + DoubleToString(SMVRetracementPercent, 1)
+                             + "% ("
+                             + (SMVRetracementPercent <= InpSMVRetracementMaxPercent
+                                ? (InpSMVRetracementMaxPercent == 20 ? "80/20"
+                                   : "<= " + IntegerToString(InpSMVRetracementMaxPercent) + "%")
+                                : "> " + IntegerToString(InpSMVRetracementMaxPercent) + "%")
+                             + ")"
+                           : "";
+      LatestMarketStructureRange = "H " + DoubleToString(swingHigh, _Digits)
+                                   + " / L " + DoubleToString(swingLow, _Digits)
+                                   + " / EQ50 " + DoubleToString(equilibrium, _Digits)
+                                   + retracement;
+   }
+   else
+      LatestMarketStructureRange = "n/d";
+
+   if(higherDataUnavailable)
+      SMVNextRetryAt = GetTickCount64() + 5000;
+   else
+   {
+      SMVProcessedBarTime = time[1];
+      SMVNextRetryAt = 0;
+   }
+}
+
+#endif
+// END INLINE SilentWolfSMVContext.mqh
+// BEGIN INLINE SilentWolfLegacyCleanup.mqh
+#ifndef SILENT_WOLF_LEGACY_CLEANUP_MQH
+#define SILENT_WOLF_LEGACY_CLEANUP_MQH
+
+bool SwIsLegacySMVName(const string name, const string prefix)
+{
+   if(StringFind(name, prefix) != 0)
+      return false;
+   string suffix = StringSubstr(name, StringLen(prefix));
+   if(StringLen(suffix) < 10 || StringSubstr(suffix, 8, 1) != "_")
+      return false;
+   for(int i = 0; i < 8; ++i)
+   {
+      ushort ch = StringGetCharacter(suffix, i);
+      if((ch < '0' || ch > '9') && (ch < 'A' || ch > 'F'))
+         return false;
+   }
+   string kind = StringSubstr(suffix, 9);
+   return kind == "Zone" || kind == "IDM" || kind == "MarketShift";
+}
+
+bool SwDeleteLegacyOverlays(const string autoPrefix, const string equalPrefix,
+                            const string swingPrefix, const string periodPrefix)
+{
+   string smvPrefix = "SWV_" + StringFormat("%I64d", ChartID()) + "_"
+                      + MQLInfoString(MQL_PROGRAM_NAME) + "_";
+   int total = ObjectsTotal(0, 0, -1);
+   if(total < 0)
+   {
+      Print("SilentWolf : impossible de lire les anciens objets. Erreur: ", GetLastError());
+      return false;
+   }
+   bool ok = true;
+   for(int i = total - 1; i >= 0; --i)
+   {
+      string name = ObjectName(0, i, 0, -1);
+      if(name == "")
+      {
+         Print("SilentWolf : impossible de lire le nom d'un objet. Erreur: ", GetLastError());
+         ok = false;
+         continue;
+      }
+      if(StringFind(name, InpBullishZonePrefix) == 0
+         || StringFind(name, InpBearishZonePrefix) == 0)
+         continue;
+      bool autoLine = StringFind(name, autoPrefix) == 0;
+      bool equalLine = StringFind(name, equalPrefix) == 0;
+      bool swingMarker = StringFind(name, swingPrefix) == 0;
+      bool periodLine = StringFind(name, periodPrefix) == 0;
+      bool smvObject = SwIsLegacySMVName(name, smvPrefix);
+      if(!autoLine && !equalLine && !swingMarker && !periodLine && !smvObject)
+         continue;
+      long type, hidden, selectable;
+      if(!ObjectGetInteger(0, name, OBJPROP_TYPE, 0, type)
+         || !ObjectGetInteger(0, name, OBJPROP_HIDDEN, 0, hidden)
+         || !ObjectGetInteger(0, name, OBJPROP_SELECTABLE, 0, selectable))
+      {
+         Print("SilentWolf : impossible de vérifier l'ancien objet ", name, ". Erreur: ", GetLastError());
+         ok = false;
+         continue;
+      }
+      if(hidden != 1 || selectable != 0)
+         continue;
+      bool expectedType = ((autoLine || equalLine) && type == OBJ_TREND)
+                          || (swingMarker && type == OBJ_ARROW)
+                          || (periodLine && type == OBJ_HLINE)
+                          || (smvObject && (type == OBJ_TREND || type == OBJ_RECTANGLE));
+      if(expectedType && !ObjectDelete(0, name))
+      {
+         Print("SilentWolf : impossible de supprimer l'ancien objet ", name, ". Erreur: ", GetLastError());
+         ok = false;
+      }
+   }
+   return ok;
+}
+
+#endif
+// END INLINE SilentWolfLegacyCleanup.mqh
 int StructuralReleaseOverride = -1;
 datetime StructuralHistoryStart = 0;
 datetime StructuralNextOldestTime = 0;
@@ -215,7 +776,7 @@ bool ChartEventCreateForced = false;       // P5
 bool ChartEventDeleteForced = false;       // P5
 
 // C12: field indexes determine panel rows and colorization.
-const int FieldCount     = 13;
+const int FieldCount     = 12;
 double LatestTakeProfit1 = EMPTY_VALUE;
 double LatestTakeProfit2 = EMPTY_VALUE;
 ENUM_REJECTION_REASON CandidateRejection = REJECT_NONE;
@@ -236,7 +797,52 @@ ChartZone ChartZones[];
 ChartZone LiveChartZones[];
 ChartZone ZoneHistoryCurrentZones[];
 ZoneHistoryRecord ZoneHistoryEvents[];
-#include "..\\SilentWolfZoneCoordination.mqh"
+// BEGIN INLINE SilentWolfZoneCoordination.mqh
+uint SwZoneCoordinationHash(const string value)
+{
+   uint hash = 2166136261;
+   for(int i = 0; i < StringLen(value); ++i)
+      hash = (hash ^ (uint)StringGetCharacter(value, i)) * 16777619;
+   return hash;
+}
+
+string SwZoneCoordinationPath(const string symbol, const string key)
+{
+   string identity = IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)) + "_"
+                     + IntegerToString((int)SwZoneCoordinationHash(AccountInfoString(ACCOUNT_SERVER))) + "_"
+                     + IntegerToString((int)SwZoneCoordinationHash(symbol));
+   return "SilentWolf\\ZoneHistory\\" + identity + "_"
+          + IntegerToString((int)SwZoneCoordinationHash(key)) + ".v1.bin";
+}
+
+int SwAcquireZoneWriter(const string path)
+{
+   ResetLastError();
+   int handle = FileOpen(path + ".writer", FILE_READ | FILE_WRITE | FILE_BIN | FILE_COMMON);
+   if(handle == INVALID_HANDLE)
+      Print("SilentWolf : source de zones déjà active ou verrou inaccessible : ", GetLastError());
+   return handle;
+}
+
+bool SwZoneHistoryUnblocked(const string path)
+{
+   string name;
+   ResetLastError();
+   long search = FileFindFirst(path + ".pending.*", name, FILE_COMMON);
+   if(search != INVALID_HANDLE)
+   {
+      FileFindClose(search);
+      return false;
+   }
+   int error = GetLastError();
+   if(error != 0 && error != 5019)
+   {
+      Print("SilentWolf : vérification des événements de zone impossible : ", error);
+      return false;
+   }
+   return true;
+}
+// END INLINE SilentWolfZoneCoordination.mqh
 int PendingZoneHistoryKinds[];
 ChartZone PendingZoneHistoryEvents[];
 datetime PendingZoneHistoryTimes[];
@@ -851,12 +1457,37 @@ int SwRsi14[1] = {INVALID_HANDLE};
 int SwEma[3] = {INVALID_HANDLE, INVALID_HANDLE, INVALID_HANDLE};
 int SwElderEma = INVALID_HANDLE;
 int SwForceIndex[2] = {INVALID_HANDLE, INVALID_HANDLE};
-#include "..\\SilentWolfElderRay.mqh"
+// BEGIN INLINE SilentWolfElderRay.mqh
+// Pure Elder Ray calculations use series indices: smaller indices are newer.
+int SwElderDirection(const double ema, const double previousEma,
+                     const double high, const double previousHigh,
+                     const double low, const double previousLow)
+{
+   if(!MathIsValidNumber(ema) || !MathIsValidNumber(previousEma)
+      || !MathIsValidNumber(high) || !MathIsValidNumber(previousHigh)
+      || !MathIsValidNumber(low) || !MathIsValidNumber(previousLow)
+      || ema == EMPTY_VALUE || previousEma == EMPTY_VALUE
+      || high == EMPTY_VALUE || previousHigh == EMPTY_VALUE
+      || low == EMPTY_VALUE || previousLow == EMPTY_VALUE
+      || ema <= 0.0 || previousEma <= 0.0
+      || low <= 0.0 || previousLow <= 0.0
+      || high < low || previousHigh < previousLow)
+      return 0;
+   double bears = low - ema;
+   double previousBears = previousLow - previousEma;
+   double bulls = high - ema;
+   double previousBulls = previousHigh - previousEma;
+   if(ema > previousEma && previousBears < 0.0 && bears > previousBears)
+      return 1;
+   if(ema < previousEma && previousBulls > 0.0 && bulls < previousBulls)
+      return -1;
+   return 0;
+}
+// END INLINE SilentWolfElderRay.mqh
 datetime SwNextHandleRetry = 0;
 datetime SwForceIndexSignalTime = 0;
 int SwForceIndexPatternLength = 0;
 int SwForceIndexSignalDirection = 0;
-double SwForceIndexShortValue = EMPTY_VALUE, SwForceIndexTrendValue = EMPTY_VALUE;
 string SwForceIndexSignalName = "", SwForceIndexCached = "";
 string SwLatestRsi;
 string SwLatestDivergence = "AUCUN";
@@ -976,32 +1607,12 @@ string SwElderPowerText()
    return SwElderPowerCached;
 }
 
-string SwForceIndexPlanLabel(const int direction, const double shortForce,
-                             const double trendForce)
-{
-   if((direction != 1 && direction != -1)
-      || !MathIsValidNumber(shortForce) || !MathIsValidNumber(trendForce)
-      || shortForce == EMPTY_VALUE || trendForce == EMPTY_VALUE)
-      return "n/d";
-   if(trendForce * direction < 0.0)
-      return "ATTENDRE";
-   if(trendForce * direction == 0.0)
-      return "ATTENDRE";
-   if(shortForce * direction < 0.0)
-      return "REPLI POSSIBLE";
-   if(shortForce * direction > 0.0)
-      return "MOMENTUM SANS POURSUITE";
-   return "ATTENDRE";
-}
-
 string SwForceIndexText()
 {
    if(LatestSignalTime <= 0)
    {
       SwForceIndexSignalTime = 0;
       SwForceIndexSignalDirection = 0;
-      SwForceIndexShortValue = EMPTY_VALUE;
-      SwForceIndexTrendValue = EMPTY_VALUE;
       return "AUCUN";
    }
    if(SwForceIndexSignalTime == LatestSignalTime
@@ -1009,8 +1620,6 @@ string SwForceIndexText()
       && SwForceIndexSignalDirection == LatestSignalDirection
       && SwForceIndexSignalName == LatestSignalName)
       return SwForceIndexCached;
-   SwForceIndexShortValue = EMPTY_VALUE;
-   SwForceIndexTrendValue = EMPTY_VALUE;
    int shift = iBarShift(_Symbol, _Period, LatestSignalTime, true);
    if(shift < 1)
       return "n/d";
@@ -1027,8 +1636,6 @@ string SwForceIndexText()
    SwForceIndexPatternLength = LatestPatternLength;
    SwForceIndexSignalDirection = LatestSignalDirection;
    SwForceIndexSignalName = LatestSignalName;
-   SwForceIndexShortValue = shortForce;
-   SwForceIndexTrendValue = trendForce;
    SwForceIndexCached = StringFormat("%d: %s | %d: %s",
                                      InpForceIndexShortPeriod, shortDirection,
                                      InpForceIndexTrendPeriod, trendDirection);
@@ -1041,21 +1648,11 @@ string SwForceIndexTradePlanTooltip()
       return "Aucun signal confirmé : aucun plan d'entrée/sortie.";
 
    string forceText = SwForceIndexText();
-   string setup = SwForceIndexPlanLabel(LatestSignalDirection,
-                                        SwForceIndexShortValue,
-                                        SwForceIndexTrendValue);
-   string entryAdvice = "ATTENDRE : FI neutre, indisponible ou contraire à SENS; aucun plan inversé.";
-   if(setup == "REPLI POSSIBLE")
-      entryAdvice = "REPLI POSSIBLE : Type 1 Limit au retour en DZ/SZ; Type 2 sur bougie directionnelle "
-                    "RTF en zone; Type 3 après confirmation à la sortie de zone.";
-   else if(setup == "MOMENTUM SANS POURSUITE")
-      entryAdvice = "MOMENTUM SANS POURSUITE : attendre un retour en zone ou une confirmation RTF "
-                    "(RuleBook), sans poursuivre le prix.";
-
    return "PLAN THÉORIQUE — aucune exécution d'ordre. SENS: "
           + (LatestSignalDirection > 0 ? "ACHAT" : "VENTE")
           + " | LECTURE FI MT5 (instant du signal): " + forceText
-          + " | Lecture: " + entryAdvice
+          + " | RuleBook: Type 1 Limit au retour en DZ/SZ; Type 2 sur bougie directionnelle "
+            "RTF en zone; Type 3 après confirmation à la sortie de zone."
           + " | Entrée de référence (milieu de la bougie si corps >= 80% de son amplitude, sinon clôture; pas un prix Limit): "
           + PriceText(LatestEntry1Price)
           + " | SL initial: " + PriceText(LatestStopPrice)
@@ -1069,7 +1666,6 @@ string SwForceIndexTradePlanTooltip()
             "L'indicateur ne déplace pas le SL et ne gère aucune position."
           + " | SL: le RuleBook conseille de placer le stop au-delà du high/low journalier s'il est proche; "
             "aucun seuil automatique de proximité n'est défini ici."
-          + " | État théorique: " + TableSignalStatusText()
           + " | Contexte structure LTF/HTF et range 80/20 : "
           + LatestMarketStructure + " / " + LatestMarketStructureRange
           + ". Ce plan d'entrée/SL correspond uniquement à SENS; un FI opposé ne crée pas de plan inverse. "
@@ -3029,12 +3625,11 @@ int TableSectionRowCount()
 
 int TableFieldForRow(const int row)
 {
-   if(row == 4) return 12;
-   if(row == 5) return 10;
-   if(row == 6) return 13;
-   if(row == 13) return 14;
-   if(row >= 11 && row <= 12) return row - 3;
-   return row > 6 && row <= 10 ? row - 4 : row - 1;
+   if(row == 4) return 10;
+   if(row == 5) return 13;
+   if(row == 12) return 14;
+   if(row >= 10 && row <= 11) return row - 2;
+   return row >= 6 && row <= 9 ? row - 3 : row - 1;
 }
 
 int TableColumnWidth(const int section, const int column)
@@ -3115,7 +3710,6 @@ string TableLabelCellText(const int field)
    if(field == 8) return "RSI " + SwTimeframeName();
    if(field == 9) return "DIVERGENCE RSI";
    if(field == 10) return "TENDANCE EMA";
-   if(field == 12) return "ETAT THEORIQUE";
    if(field == 13) return "LECTURE ELDER RAY";
    if(field == 14) return "LECTURE FI (MT5)";
    return "";
@@ -3305,42 +3899,6 @@ string TableUppercaseText(string text)
    return text;
 }
 
-string TableSignalStatusText()
-{
-   if(LatestSignalTime <= 0)
-      return "--";
-   if(LatestSignalStatus == "TP2 ATTEINT" || LatestSignalStatus == "TP1 ATTEINT (FINAL)")
-      return "TP ATTEINT";
-   if(LatestSignalStatus == "TP1 ATTEINT / PÉRIMÉ")
-      return "TP INTERMÉDIAIRE ATTEINT / PÉRIMÉ";
-   if(LatestSignalStatus == "TP1 ATTEINT / STOP TOUCHÉ")
-      return "TP INTERMÉDIAIRE ATTEINT / SL TOUCHÉ";
-   if(LatestSignalStatus == "TP1 ATTEINT")
-      return "TP INTERMÉDIAIRE ATTEINT";
-   if(LatestSignalStatus == "STOP TOUCHÉ")
-      return "SL TOUCHÉ";
-   if(LatestSignalStatus == "ORDRE INTRABAR INCONNU")
-      return "SORTIE INCERTAINE";
-   if(LatestSignalStatus == "PÉRIMÉ")
-      return "SIGNAL PÉRIMÉ";
-   if(LatestSignalStatus == "n/d (ASK)")
-      return "SUIVI ASK INCERTAIN";
-   if(LatestSignalStatus == "ACTIF (TP n/d)")
-      return "ATTENDRE — TP N/D";
-   if(LatestSignalStatus == "n/d (STOP)")
-      return "ATTENDRE — SL N/D";
-   if(LatestSignalStatus == "SORTIE CONTRAIRE")
-      return "SORTIE CONTRAIRE";
-   if(LatestSignalStatus != "ACTIF")
-      return LatestSignalStatus;
-
-   SwForceIndexText();
-   string setup = SwForceIndexPlanLabel(LatestSignalDirection,
-                                        SwForceIndexShortValue,
-                                        SwForceIndexTrendValue);
-   return setup == "n/d" ? "ATTENDRE — LECTURE FI N/D" : setup;
-}
-
 int DisplayedSignalIndex(const int latestIndex, const int previousShift, const int scanLimit)
 {
    if(latestIndex < 0 && previousShift > scanLimit)
@@ -3367,7 +3925,6 @@ string TableCellText(const int row, const int column)
    if(field == 5) return RiskText(LatestEntry1Risk);
    if(field == 6) return FinalTakeProfitText();
    if(field == 8) return SwLatestRsi;
-   if(field == 12) return TableSignalStatusText();
    return "";
 }
 
@@ -3502,6 +4059,8 @@ void SetTableCell(const int section, const int row, const int column,
    ObjectSetString(0, textName, OBJPROP_TEXT, TableUppercaseText(text));
    if(column == 1 && TableFieldForRow(row) == 14)
       ObjectSetString(0, textName, OBJPROP_TOOLTIP, SwForceIndexTradePlanTooltip());
+   else
+      ObjectSetString(0, textName, OBJPROP_TOOLTIP, "");
 }
 
 void UpdateSignalTable()
@@ -3666,7 +4225,714 @@ void RaiseAlert(const string message)
 }
 
 #define SW_ALERT_PUSH_SPLIT
-#include "..\\SilentWolfMultiAlerts.mqh"
+// BEGIN INLINE SilentWolfMultiAlerts.mqh
+// The visual indicator owns these readers; internal readers never start monitors.
+struct MultiAlertState
+{
+   ENUM_TIMEFRAMES timeframe;
+   int handle;
+   datetime observedBar;
+   datetime pendingBar;
+};
+
+MultiAlertState MultiAlertStates[];
+MqlParam MultiAlertParameters[];
+datetime MultiAlertWarningTime = 0;
+// Interface optionnelle : définir SW_ALERT_PUSH_SPLIT avant l'inclusion et fournir
+// void RaiseAlertWithoutPush(const string message) (popup/son/email, sans SendNotification).
+// Ce fichier envoie alors lui-même le push et le retente en cas d'échec, sans rediffuser
+// les autres canaux. Sans cette macro, RaiseAlert est appelé une fois (pas de reprise).
+// Les autres canaux ne sont jamais rejoués par la file persistante.
+#ifdef SW_ALERT_PUSH_SPLIT
+struct MultiAlertPush
+{
+   string message;
+   int attempts;
+   datetime created;
+   datetime next;
+};
+
+MultiAlertPush MultiAlertQueue[];
+MultiAlertPush MultiAlertStaging[];
+datetime MultiAlertSentTimes[];
+long MultiAlertGeneration = 0;
+long MultiAlertObservedGeneration = 0;
+bool MultiAlertStorageObserved = false;
+const int MULTI_ALERT_QUEUE_MAX = 64;
+const int MULTI_ALERT_MAX_PER_MINUTE = 8;
+const int MULTI_ALERT_MAX_ATTEMPTS = 8;
+const int MULTI_ALERT_MAX_AGE_SECONDS = 900;
+const string MULTI_ALERT_LOCK = "SilentWolfMultiAlerts.lock";
+const string MULTI_ALERT_FILE0 = "SilentWolfMultiAlerts.0";
+const string MULTI_ALERT_FILE1 = "SilentWolfMultiAlerts.1";
+#else
+struct MultiAlertItem
+{
+   string message;
+   bool channelsDone;
+   int attempts;
+   ulong nextTick;
+   ulong createdTick;
+};
+
+MultiAlertItem MultiAlertQueue[];
+ulong MultiAlertSentTicks[];
+const int MULTI_ALERT_QUEUE_MAX = 64;
+const int MULTI_ALERT_MAX_PER_MINUTE = 8;
+const ulong MULTI_ALERT_MIN_GAP_MS = 1000;
+const int MULTI_ALERT_MAX_ATTEMPTS = 8;
+const ulong MULTI_ALERT_MAX_AGE_MS = 900000;
+#endif
+void MultiAlertWarning(const string message)
+{
+   datetime now = TimeLocal();
+   if(MultiAlertWarningTime == 0 || now - MultiAlertWarningTime >= 60)
+   {
+      Print("SilentWolf alertes multi-TF : ", message, " Erreur: ", GetLastError());
+      MultiAlertWarningTime = now;
+   }
+}
+
+#ifdef SW_ALERT_PUSH_SPLIT
+// Le verrou du fichier est limité au répertoire de données de ce terminal.
+int MultiAlertLock()
+{
+   ResetLastError();
+   return FileOpen(MULTI_ALERT_LOCK, FILE_BIN | FILE_READ | FILE_WRITE);
+}
+
+uint MultiAlertChecksum(const string text)
+{
+   ulong hash = 1;
+   for(int i = 0; i < StringLen(text); ++i)
+      hash = (hash * 131 + StringGetCharacter(text, i)) % 2147483647;
+   return (uint)hash;
+}
+
+string MultiAlertEncode(const string text)
+{
+   string result = "";
+   for(int i = 0; i < StringLen(text); ++i)
+      result += StringFormat("%04X", StringGetCharacter(text, i));
+   return result;
+}
+
+bool MultiAlertNumber(const string value, long &number)
+{
+   if(value == "" || StringLen(value) > 18)
+      return false;
+   for(int i = 0; i < StringLen(value); ++i)
+      if(StringGetCharacter(value, i) < '0' || StringGetCharacter(value, i) > '9')
+         return false;
+   number = StringToInteger(value);
+   return number >= 0 && IntegerToString(number) == value;
+}
+
+bool MultiAlertDecode(const string text, string &result)
+{
+   result = "";
+   if(StringLen(text) == 0 || StringLen(text) > 1020 || StringLen(text) % 4 != 0)
+      return false;
+   for(int i = 0; i < StringLen(text); i += 4)
+   {
+      int value = 0;
+      for(int j = 0; j < 4; ++j)
+      {
+         int c = StringGetCharacter(text, i + j);
+         if(c >= '0' && c <= '9') value = value * 16 + c - '0';
+         else if(c >= 'A' && c <= 'F') value = value * 16 + c - 'A' + 10;
+         else return false;
+      }
+      if(value == 0)
+         return false;
+      result += ShortToString((ushort)value);
+   }
+   return true;
+}
+
+string MultiAlertSnapshot(const long generation)
+{
+   string text = "SW1|" + IntegerToString(generation) + "|" + IntegerToString(ArraySize(MultiAlertSentTimes));
+   for(int i = 0; i < ArraySize(MultiAlertSentTimes); ++i)
+      text += "|" + IntegerToString((long)MultiAlertSentTimes[i]);
+   text += "|" + IntegerToString(ArraySize(MultiAlertQueue));
+   for(int i = 0; i < ArraySize(MultiAlertQueue); ++i)
+      text += "|" + IntegerToString(MultiAlertQueue[i].attempts)
+              + "|" + IntegerToString((long)MultiAlertQueue[i].created)
+              + "|" + IntegerToString((long)MultiAlertQueue[i].next)
+              + "|" + MultiAlertEncode(MultiAlertQueue[i].message);
+   return text + "|" + IntegerToString((long)MultiAlertChecksum(text));
+}
+
+bool MultiAlertParse(const string text, long &generation)
+{
+   int last = -1;
+   for(int i = StringLen(text) - 1; i >= 0; --i)
+      if(StringGetCharacter(text, i) == '|') { last = i; break; }
+   if(last < 0)
+      return false;
+   string payload = StringSubstr(text, 0, last);
+   long checksum;
+   if(!MultiAlertNumber(StringSubstr(text, last + 1), checksum)
+      || checksum != (long)MultiAlertChecksum(payload))
+      return false;
+   string fields[];
+   int count = StringSplit(payload, '|', fields);
+   int pos = 0;
+   long n;
+   if(count < 4 || fields[pos++] != "SW1" || !MultiAlertNumber(fields[pos++], generation)
+      || generation <= 0 || !MultiAlertNumber(fields[pos++], n)
+      || n > MULTI_ALERT_MAX_PER_MINUTE || pos + (int)n >= count)
+      return false;
+   if(ArrayResize(MultiAlertSentTimes, (int)n) != (int)n)
+      return false;
+   for(int i = 0; i < (int)n; ++i)
+   {
+      long value;
+      if(!MultiAlertNumber(fields[pos++], value) || value <= 0)
+         return false;
+      MultiAlertSentTimes[i] = (datetime)value;
+   }
+   if(!MultiAlertNumber(fields[pos++], n) || n > MULTI_ALERT_QUEUE_MAX
+      || count - pos != (int)n * 4 || ArrayResize(MultiAlertQueue, (int)n) != (int)n)
+      return false;
+   for(int i = 0; i < (int)n; ++i)
+   {
+      long attempts, created, next;
+      if(!MultiAlertNumber(fields[pos++], attempts) || attempts >= MULTI_ALERT_MAX_ATTEMPTS
+         || !MultiAlertNumber(fields[pos++], created) || created <= 0
+         || !MultiAlertNumber(fields[pos++], next) || next <= 0
+         || !MultiAlertDecode(fields[pos++], MultiAlertQueue[i].message))
+         return false;
+      MultiAlertQueue[i].attempts = (int)attempts;
+      MultiAlertQueue[i].created = (datetime)created;
+      MultiAlertQueue[i].next = (datetime)next;
+   }
+   return true;
+}
+
+bool MultiAlertRead(const string path, string &text)
+{
+   int file = FileOpen(path, FILE_READ | FILE_BIN | FILE_ANSI);
+   if(file == INVALID_HANDLE)
+      return false;
+   long size = (long)FileSize(file);
+   if(size <= 0 || size > 100000)
+   {
+      FileClose(file);
+      return false;
+   }
+   text = FileReadString(file, (int)size);
+   FileClose(file);
+   return StringLen(text) == size;
+}
+
+bool MultiAlertFileState(const string path, bool &exists)
+{
+   ResetLastError();
+   exists = FileIsExist(path);
+   if(exists)
+      return true;
+   return GetLastError() == 5019;
+}
+
+bool MultiAlertSave();
+
+// Une copie absente ou illisible bloque la file : revenir à une ancienne
+// copie pourrait répéter un envoi déjà réservé avant une interruption.
+bool MultiAlertLoad()
+{
+   bool exists0 = false, exists1 = false;
+   if(!MultiAlertFileState(MULTI_ALERT_FILE0, exists0)
+      || !MultiAlertFileState(MULTI_ALERT_FILE1, exists1))
+   {
+      MultiAlertWarning("accès au stockage push impossible ; reprise bloquée.");
+      return false;
+   }
+   if(!exists0 && !exists1)
+   {
+      if(MultiAlertStorageObserved)
+      {
+         MultiAlertWarning("stockage push disparu ; reprise bloquée.");
+         return false;
+      }
+      ArrayResize(MultiAlertQueue, 0);
+      ArrayResize(MultiAlertSentTimes, 0);
+      MultiAlertGeneration = 0;
+      if(!MultiAlertSave() || !MultiAlertSave())
+      {
+         MultiAlertWarning("initialisation du stockage push impossible ; reprise bloquée.");
+         return false;
+      }
+      return true;
+   }
+   if(!exists0 || !exists1)
+   {
+      MultiAlertWarning("une copie du stockage push manque ; reprise bloquée.");
+      return false;
+   }
+   string a = "", b = "";
+   long ga = 0, gb = 0, ignored = 0;
+   if(!MultiAlertRead(MULTI_ALERT_FILE0, a) || !MultiAlertParse(a, ga)
+      || !MultiAlertRead(MULTI_ALERT_FILE1, b) || !MultiAlertParse(b, gb)
+      || ga % 2 != 0 || gb % 2 != 1
+      || (ga != gb + 1 && gb != ga + 1)
+      || (MultiAlertStorageObserved && (ga > gb ? ga : gb) < MultiAlertObservedGeneration))
+   {
+      MultiAlertWarning("stockage push illisible ; reprise bloquée pour éviter un renvoi.");
+      return false;
+   }
+   MultiAlertGeneration = ga > gb ? ga : gb;
+   if(!MultiAlertParse(ga > gb ? a : b, ignored))
+      return false;
+   MultiAlertStorageObserved = true;
+   MultiAlertObservedGeneration = MultiAlertGeneration;
+   return true;
+}
+
+bool MultiAlertSave()
+{
+   if(MultiAlertGeneration >= 999999999999999999)
+      return false;
+   long generation = MultiAlertGeneration + 1;
+   string path = generation % 2 == 0 ? MULTI_ALERT_FILE0 : MULTI_ALERT_FILE1;
+   string text = MultiAlertSnapshot(generation);
+   ResetLastError();
+   int file = FileOpen(path, FILE_WRITE | FILE_BIN | FILE_ANSI);
+   if(file == INVALID_HANDLE)
+      return false;
+   uint written = FileWriteString(file, text, StringLen(text));
+   FileFlush(file);
+   int error = GetLastError();
+   FileClose(file);
+   string verified = "";
+   if(written != (uint)StringLen(text) || error != 0
+      || !MultiAlertRead(path, verified) || verified != text)
+      return false;
+   MultiAlertGeneration = generation;
+   MultiAlertStorageObserved = true;
+   MultiAlertObservedGeneration = generation;
+   return true;
+}
+
+void EnqueueMultiAlert(const string message)
+{
+   RaiseAlertWithoutPush(message);
+   if(!InpEnablePush)
+      return;
+   if(MQLInfoInteger(MQL_TESTER))
+   {
+      Print("Notification impossible : SendNotification ne fonctionne pas dans le testeur MT5.");
+      return;
+   }
+   datetime now = TimeLocal();
+   if(now <= 0 || message == "")
+   {
+      Print("SilentWolf alertes multi-TF : push invalide, abandonné : ", message);
+      return;
+   }
+   int n = ArraySize(MultiAlertStaging);
+   if(n >= MULTI_ALERT_QUEUE_MAX || ArrayResize(MultiAlertStaging, n + 1) != n + 1)
+   {
+      Print("SilentWolf alertes multi-TF : file locale saturée, push perdu : ", message);
+      return;
+   }
+   MultiAlertStaging[n].message = StringSubstr(message, 0, 255);
+   MultiAlertStaging[n].attempts = 0;
+   MultiAlertStaging[n].created = now;
+   MultiAlertStaging[n].next = MultiAlertStaging[n].created;
+}
+
+void DrainMultiAlerts()
+{
+   if(MQLInfoInteger(MQL_TESTER))
+      return;
+   int lock = MultiAlertLock();
+   if(lock == INVALID_HANDLE)
+   {
+      if(ArraySize(MultiAlertStaging) > 0)
+         MultiAlertWarning("verrou push indisponible ; alertes en attente en mémoire.");
+      return;
+   }
+   if(!MultiAlertLoad())
+   {
+      FileClose(lock);
+      return;
+   }
+   datetime now = TimeLocal();
+   int staged = ArraySize(MultiAlertStaging);
+   if(staged > 0)
+   {
+      int n = ArraySize(MultiAlertQueue);
+      int accepted = MathMin(staged, MULTI_ALERT_QUEUE_MAX - n);
+      if(accepted > 0 && ArrayResize(MultiAlertQueue, n + accepted) == n + accepted)
+      {
+         for(int i = 0; i < accepted; ++i)
+            MultiAlertQueue[n + i] = MultiAlertStaging[i];
+         bool saved = MultiAlertSave();
+         for(int i = accepted; i < staged; ++i)
+            MultiAlertStaging[i - accepted] = MultiAlertStaging[i];
+         ArrayResize(MultiAlertStaging, staged - accepted);
+         if(!saved)
+         {
+            MultiAlertWarning("écriture push incertaine ; alertes locales abandonnées pour éviter un doublon.");
+            FileClose(lock);
+            return;
+         }
+      }
+      if(ArraySize(MultiAlertStaging) > 0)
+         MultiAlertWarning("file push pleine ou mémoire insuffisante ; attente en mémoire.");
+   }
+   int kept = 0;
+   for(int i = 0; i < ArraySize(MultiAlertSentTimes); ++i)
+      if(now < MultiAlertSentTimes[i] || now - MultiAlertSentTimes[i] < 60)
+         MultiAlertSentTimes[kept++] = MultiAlertSentTimes[i];
+   ArrayResize(MultiAlertSentTimes, kept);
+   if(now <= 0 || kept >= MULTI_ALERT_MAX_PER_MINUTE
+      || (kept > 0 && now <= MultiAlertSentTimes[kept - 1]))
+   {
+      FileClose(lock);
+      return;
+   }
+   int index = -1;
+   for(int i = 0; i < ArraySize(MultiAlertQueue); ++i)
+      if(MultiAlertQueue[i].next <= now) { index = i; break; }
+   if(index < 0)
+   {
+      FileClose(lock);
+      return;
+   }
+   MultiAlertPush item = MultiAlertQueue[index];
+   int n = ArraySize(MultiAlertQueue);
+   for(int i = index + 1; i < n; ++i)
+      MultiAlertQueue[i - 1] = MultiAlertQueue[i];
+   ArrayResize(MultiAlertQueue, n - 1);
+   bool available = TerminalInfoInteger(TERMINAL_NOTIFICATIONS_ENABLED) != 0;
+   bool expired = now >= item.created && now - item.created >= MULTI_ALERT_MAX_AGE_SECONDS;
+   if(available && !expired)
+   {
+      if(ArrayResize(MultiAlertSentTimes, kept + 1) != kept + 1)
+      {
+         FileClose(lock);
+         return;
+      }
+      MultiAlertSentTimes[kept] = now;
+   }
+   // La réservation durable précède l'appel externe : après crash, l'issue
+   // inconnue est abandonnée plutôt que réémise automatiquement.
+   if(!MultiAlertSave())
+   {
+      MultiAlertWarning("réservation push impossible ; aucun envoi.");
+      FileClose(lock);
+      return;
+   }
+   if(!available || expired)
+   {
+      Print("SilentWolf alertes multi-TF : push abandonné (indisponible ou expiré) : ", item.message);
+      FileClose(lock);
+      return;
+   }
+   ResetLastError();
+   bool sent = SendNotification(item.message);
+   int error = sent ? 0 : GetLastError();
+   if(!sent)
+   {
+      ++item.attempts;
+      if(error != 4516 && error != 4517 && item.attempts < MULTI_ALERT_MAX_ATTEMPTS)
+      {
+         int delay = error == 4518 ? 15 : 5 * (1 << MathMin(item.attempts - 1, 4));
+         item.next = now + delay;
+         n = ArraySize(MultiAlertQueue);
+         if(ArrayResize(MultiAlertQueue, n + 1) == n + 1)
+         {
+            MultiAlertQueue[n] = item;
+            if(MultiAlertSave())
+               Print("SilentWolf alertes multi-TF : push échoué, reprise dans ", delay, " s : ", item.message);
+            else
+               MultiAlertWarning("reprogrammation push impossible ; issue abandonnée.");
+         }
+         else
+            Print("SilentWolf alertes multi-TF : mémoire insuffisante, push abandonné : ", item.message);
+      }
+      else
+         Print("SilentWolf alertes multi-TF : push abandonné, erreur ", error, " : ", item.message);
+   }
+   FileClose(lock);
+}
+#else
+void EnqueueMultiAlert(const string message)
+{
+   int n = ArraySize(MultiAlertQueue);
+   if(n >= MULTI_ALERT_QUEUE_MAX)
+   {
+      Print("SilentWolf alertes multi-TF : file saturée, alerte abandonnée : ", MultiAlertQueue[0].message);
+      for(int i = 1; i < n; ++i)
+         MultiAlertQueue[i - 1] = MultiAlertQueue[i];
+      --n;
+   }
+   else if(ArrayResize(MultiAlertQueue, n + 1) != n + 1)
+   {
+      Print("SilentWolf alertes multi-TF : mémoire insuffisante, alerte perdue : ", message);
+      return;
+   }
+   ulong now = GetTickCount64();
+   MultiAlertQueue[n].message = message;
+   MultiAlertQueue[n].channelsDone = false;
+   MultiAlertQueue[n].attempts = 0;
+   MultiAlertQueue[n].nextTick = now;
+   MultiAlertQueue[n].createdTick = now;
+}
+
+void RemoveMultiAlert(const int index)
+{
+   int n = ArraySize(MultiAlertQueue);
+   for(int i = index + 1; i < n; ++i)
+      MultiAlertQueue[i - 1] = MultiAlertQueue[i];
+   ArrayResize(MultiAlertQueue, n - 1);
+}
+
+// Une alerte à la fois, espacée ; le push échoué est reprogrammé avec un délai croissant.
+void DrainMultiAlerts()
+{
+   if(ArraySize(MultiAlertQueue) == 0)
+      return;
+   ulong now = GetTickCount64();
+   int kept = 0;
+   for(int i = 0; i < ArraySize(MultiAlertSentTicks); ++i)
+      if(now - MultiAlertSentTicks[i] < 60000)
+         MultiAlertSentTicks[kept++] = MultiAlertSentTicks[i];
+   ArrayResize(MultiAlertSentTicks, kept);
+   if(kept >= MULTI_ALERT_MAX_PER_MINUTE
+      || (kept > 0 && now - MultiAlertSentTicks[kept - 1] < MULTI_ALERT_MIN_GAP_MS))
+      return;
+   int index = -1;
+   for(int i = 0; i < ArraySize(MultiAlertQueue); ++i)
+      if(MultiAlertQueue[i].nextTick <= now)
+      {
+         index = i;
+         break;
+      }
+   if(index < 0)
+      return;
+   string message = MultiAlertQueue[index].message;
+#ifdef SW_ALERT_PUSH_SPLIT
+   if(!MultiAlertQueue[index].channelsDone)
+   {
+      MultiAlertQueue[index].channelsDone = true;
+      RaiseAlertWithoutPush(message);
+   }
+   if(!InpEnablePush)
+   {
+      RemoveMultiAlert(index);
+      return;
+   }
+   if(MQLInfoInteger(MQL_TESTER) || !TerminalInfoInteger(TERMINAL_NOTIFICATIONS_ENABLED))
+   {
+      Print("SilentWolf alertes multi-TF : push ignoré (notifications indisponibles) : ", message);
+      RemoveMultiAlert(index);
+      return;
+   }
+   ResetLastError();
+   bool sent = SendNotification(StringSubstr(message, 0, 255));
+   int error = sent ? 0 : GetLastError();
+   if(ArrayResize(MultiAlertSentTicks, kept + 1) == kept + 1)
+      MultiAlertSentTicks[kept] = now;
+   if(sent)
+   {
+      RemoveMultiAlert(index);
+      return;
+   }
+   int attempts = ++MultiAlertQueue[index].attempts;
+   bool permanent = error == 4516 || error == 4517;
+   if(permanent || attempts >= MULTI_ALERT_MAX_ATTEMPTS
+      || now - MultiAlertQueue[index].createdTick >= MULTI_ALERT_MAX_AGE_MS)
+   {
+      Print("SilentWolf alertes multi-TF : push abandonné après ", attempts,
+            " tentative(s), erreur ", error, " : ", message);
+      RemoveMultiAlert(index);
+      return;
+   }
+   ulong delay = error == 4518 ? 15000 : 5000 * ((ulong)1 << MathMin(attempts - 1, 4));
+   MultiAlertQueue[index].nextTick = now + delay;
+   Print("SilentWolf alertes multi-TF : push échoué (erreur ", error, "), nouvelle tentative ",
+         attempts, "/", MULTI_ALERT_MAX_ATTEMPTS, " dans ", delay / 1000, " s.");
+#else
+   if(ArrayResize(MultiAlertSentTicks, kept + 1) == kept + 1)
+      MultiAlertSentTicks[kept] = now;
+   RemoveMultiAlert(index);
+   RaiseAlert(message);
+#endif
+}
+#endif
+bool InitMultiAlerts()
+{
+   ENUM_TIMEFRAMES supported[] = {
+      PERIOD_M1, PERIOD_M2, PERIOD_M3, PERIOD_M4, PERIOD_M5, PERIOD_M6,
+      PERIOD_M10, PERIOD_M12, PERIOD_M15, PERIOD_M20, PERIOD_M30, PERIOD_H1,
+      PERIOD_H2, PERIOD_H3, PERIOD_H4, PERIOD_H6, PERIOD_H8, PERIOD_H12,
+      PERIOD_D1, PERIOD_W1, PERIOD_MN1
+   };
+   for(int i = 0; i < ArraySize(supported); ++i)
+   {
+      ENUM_TIMEFRAMES period = supported[i];
+      if(period == _Period)
+         continue;
+      int n = ArraySize(MultiAlertStates);
+      if(ArrayResize(MultiAlertStates, n + 1) != n + 1)
+      {
+         Print("SilentWolf : mémoire insuffisante pour les alertes multi-TF.");
+         return false;
+      }
+      MultiAlertStates[n].timeframe = period;
+      MultiAlertStates[n].handle = INVALID_HANDLE;
+      MultiAlertStates[n].observedBar = 0;
+      MultiAlertStates[n].pendingBar = 0;
+   }
+   return true;
+}
+
+void ReleaseMultiAlerts()
+{
+   for(int i = 0; i < ArraySize(MultiAlertStates); ++i)
+   {
+      if(MultiAlertStates[i].handle != INVALID_HANDLE)
+         IndicatorRelease(MultiAlertStates[i].handle);
+      MultiAlertStates[i].handle = INVALID_HANDLE;
+   }
+}
+
+bool PrepareMultiAlertParameters()
+{
+   if(ArraySize(MultiAlertParameters) > 0)
+      return true;
+   string ownName = MQLInfoString(MQL_PROGRAM_NAME);
+   int found = 0;
+   for(int i = 0; i < ChartIndicatorsTotal(0, 0); ++i)
+      if(ChartIndicatorName(0, 0, i) == ownName)
+         ++found;
+   if(found != 1)
+   {
+      MultiAlertWarning("un seul indicateur du même type doit être attaché au graphique.");
+      return false;
+   }
+   int visual = ChartIndicatorGet(0, 0, ownName);
+   if(visual == INVALID_HANDLE)
+   {
+      MultiAlertWarning("lecture des paramètres de l'indicateur impossible.");
+      return false;
+   }
+   ENUM_INDICATOR kind = IND_CUSTOM;
+   MqlParam parameters[];
+   int count = IndicatorParameters(visual, kind, parameters);
+   IndicatorRelease(visual);
+   if(kind != IND_CUSTOM || count < 43 || ArraySize(parameters) < count
+      || parameters[0].type != TYPE_STRING || parameters[1].type != TYPE_BOOL
+      || parameters[2].type != TYPE_LONG || parameters[38].type != TYPE_STRING
+      || parameters[39].type != TYPE_BOOL || parameters[40].type != TYPE_INT
+      || parameters[count - 2].type != TYPE_INT
+      || parameters[count - 1].type != TYPE_INT || parameters[1].integer_value != 0)
+   {
+      MultiAlertWarning("paramètres incompatibles ; recompilez l'indicateur.");
+      return false;
+   }
+   string path = parameters[0].string_value;
+   StringReplace(path, "/", "\\");
+   string lower = path;
+   StringToLower(lower);
+   if(StringFind(lower, "indicators\\") == 0)
+      path = StringSubstr(path, StringLen("indicators\\"));
+   parameters[0].string_value = path;
+   parameters[1].integer_value = 1;
+   parameters[2].integer_value = ChartID();
+   parameters[39].integer_value = 1;
+   if(ArrayResize(MultiAlertParameters, count) != count)
+   {
+      ArrayResize(MultiAlertParameters, 0);
+      MultiAlertWarning("copie des paramètres impossible.");
+      return false;
+   }
+   for(int i = 0; i < count; ++i)
+      MultiAlertParameters[i] = parameters[i];
+   return true;
+}
+
+void UpdateMultiAlerts()
+{
+   if(MQLInfoInteger(MQL_TESTER))
+      return;
+   DrainMultiAlerts();
+   if(ArraySize(MultiAlertStates) == 0)
+      return;
+   for(int i = 0; i < ArraySize(MultiAlertStates); ++i)
+   {
+      ENUM_TIMEFRAMES period = MultiAlertStates[i].timeframe;
+      datetime current = iTime(_Symbol, period, 0);
+      if(current <= 0)
+      {
+         MultiAlertWarning("historique indisponible sur " + EnumToString(period) + ".");
+         continue;
+      }
+      if(MultiAlertStates[i].observedBar == 0)
+         MultiAlertStates[i].observedBar = current;
+      else if(current != MultiAlertStates[i].observedBar)
+      {
+         if(MultiAlertStates[i].pendingBar != 0)
+            MultiAlertWarning("bougie non évaluée sur " + EnumToString(period) + ".");
+         int shift = iBarShift(_Symbol, period, MultiAlertStates[i].observedBar, true);
+         if(shift > 1 || shift < 0)
+            MultiAlertWarning("des bougies intermédiaires ne sont pas alertées sur " + EnumToString(period) + ".");
+         MultiAlertStates[i].observedBar = current;
+         MultiAlertStates[i].pendingBar = current;
+      }
+      if(MultiAlertStates[i].handle == INVALID_HANDLE)
+      {
+         if(!PrepareMultiAlertParameters())
+            continue;
+         ResetLastError();
+         MultiAlertStates[i].handle = IndicatorCreate(_Symbol, period, IND_CUSTOM,
+                                                       ArraySize(MultiAlertParameters), MultiAlertParameters);
+         if(MultiAlertStates[i].handle == INVALID_HANDLE)
+         {
+            MultiAlertWarning("création impossible sur " + EnumToString(period) + ".");
+            continue;
+         }
+      }
+      double ready[1], buy[1], sell[1];
+      int handle = MultiAlertStates[i].handle;
+      if(CopyBuffer(handle, 2, 1, 1, ready) != 1 || ready[0] != 1.0
+         || CopyBuffer(handle, 0, 1, 1, buy) != 1
+         || CopyBuffer(handle, 1, 1, 1, sell) != 1)
+      {
+         if(MultiAlertStates[i].pendingBar != 0)
+            MultiAlertWarning("calcul en attente sur " + EnumToString(period) + ".");
+         continue;
+      }
+      if(MultiAlertStates[i].pendingBar == 0 || iTime(_Symbol, period, 0) != current)
+         continue;
+      if((buy[0] != EMPTY_VALUE && !MathIsValidNumber(buy[0]))
+         || (sell[0] != EMPTY_VALUE && !MathIsValidNumber(sell[0])))
+      {
+         MultiAlertWarning("buffer invalide sur " + EnumToString(period) + ".");
+         continue;
+      }
+      bool isBuy = buy[0] != EMPTY_VALUE;
+      bool isSell = sell[0] != EMPTY_VALUE;
+      if(isBuy && isSell)
+      {
+         MultiAlertWarning("signaux contradictoires sur " + EnumToString(period) + ".");
+         continue;
+      }
+      MultiAlertStates[i].pendingBar = 0;
+      if(isBuy || isSell)
+      {
+         EnqueueMultiAlert(StringFormat("ENTRÉE %s : signal confirmé sur %s (%s)",
+                                      isBuy ? "achat" : "vente", _Symbol, EnumToString(period)));
+         DrainMultiAlerts();
+      }
+   }
+   DrainMultiAlerts();
+}
+// END INLINE SilentWolfMultiAlerts.mqh
 
 int OnInit()
 {

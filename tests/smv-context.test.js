@@ -2,7 +2,9 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
 
-const source = fs.readFileSync("MQL5/Indicators/SilentWolfSMVContext.mqh", "utf8");
+const inlineModule = require("./inline-module");
+
+const source = inlineModule("SilentWolfSMVContext");
 function extract(name) {
   const start = source.search(new RegExp("\\b(?:bool|int) " + name + "\\("));
   assert(start >= 0, name + " missing");

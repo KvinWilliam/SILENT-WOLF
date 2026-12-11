@@ -8,7 +8,9 @@ for (const path of [
   "MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5",
 ]) {
   const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
-  assert.equal((source.match(/\bRaiseAlert\(message\);/g) || []).length, 1);
+  const alertModule = /\/\/ BEGIN INLINE SilentWolfMultiAlerts\.mqh[\s\S]*?\/\/ END INLINE SilentWolfMultiAlerts\.mqh/;
+  assert.match(source, alertModule);
+  assert.equal((source.replace(alertModule, "").match(/\bRaiseAlert\(message\);/g) || []).length, 1);
   const exitStart = source.indexOf("if(LastExitProcessedBarTime != time[confirmationIndex])");
   const entryStart = source.indexOf("// P3 (a) + C-R1", exitStart);
   assert(exitStart >= 0 && entryStart > exitStart);

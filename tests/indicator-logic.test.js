@@ -116,7 +116,7 @@ for (const path of paths) {
   const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
   const bodies = ["SwSupportsSignals", "SwEmaDirection", "SwTrendAt", "ContextTargetPrice", "SignalEntryPrice", "SignalStatus", "SignalIsActive",
     "HasOppositeExit", "DisplayedSignalIndex", "TableFieldForRow", "TakeProfitText",
-    "FinalTakeProfitText", "TableUppercaseText", "TableSignalStatusText", "SwDivergenceClassify",
+    "FinalTakeProfitText", "TableUppercaseText", "SwDivergenceClassify",
     "TableLabelCellText", "TableCellText", "SwForceIndexText", "SignalCanBeTracked",
     "SwRefreshInfo"].map(name => extract(source, name));
   if (baseline) assert.deepEqual(bodies, baseline);
@@ -322,53 +322,29 @@ for (const path of paths) {
     { index: -1, time: 0, direction: 0, status: "--" });
   assert.deepEqual(runSelection(source, { 1: recent }, { 1: "ACTIF" }, -1, {}, false),
     { index: -1, time: 0, direction: 0, status: "--" });
-  assert.deepEqual(Array.from({ length: 13 }, (_, i) => context.TableFieldForRow(i + 1)),
-    [0, 1, 2, 12, 10, 13, 3, 4, 5, 6, 8, 9, 14]);
+  assert.deepEqual(Array.from({ length: 12 }, (_, i) => context.TableFieldForRow(i + 1)),
+    [0, 1, 2, 10, 13, 3, 4, 5, 6, 8, 9, 14]);
   context._Digits = 2;
   context.SwRefreshInfo();
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(6)), "LECTURE ELDER RAY");
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(13)), "LECTURE FI (MT5)");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(5)), "LECTURE ELDER RAY");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(12)), "LECTURE FI (MT5)");
   assert.equal(context.TableLabelCellText(6), "TP");
   context.SwElderPowerText = () => "AUCUN";
   context.SwForceIndexText = () => "AUCUN";
   assert.equal(context.SwLatestDivergence, "AUCUN");
-  assert.equal(context.TableCellText(6, 1), "AUCUN");
+  assert.equal(context.TableCellText(5, 1), "AUCUN");
+  assert.equal(context.TableCellText(11, 1), "AUCUN");
   assert.equal(context.TableCellText(12, 1), "AUCUN");
-  assert.equal(context.TableCellText(13, 1), "AUCUN");
   context.SwForceIndexText = () => "2: HAUSSIER | 13: BAISSIER";
-  assert.equal(context.TableCellText(13, 1), "2: HAUSSIER | 13: BAISSIER");
+  assert.equal(context.TableCellText(12, 1), "2: HAUSSIER | 13: BAISSIER");
   assert.equal(context.TableUppercaseText("Étoile filante"), "ÉTOILE FILANTE");
   assert.equal(context.FinalTakeProfitText(), "120.00");
   context.LatestTakeProfit2 = Infinity;
   assert.equal(context.FinalTakeProfitText(), "110.00",
     "the first target is displayed only when no final target is available");
   context.LatestTakeProfit2 = 120;
-  context.LatestSignalTime = 123;
-  context.LatestSignalStatus = "TP2 ATTEINT";
-  assert.equal(context.TableSignalStatusText(), "TP ATTEINT");
-  context.LatestSignalStatus = "TP1 ATTEINT";
-  assert.equal(context.TableSignalStatusText(), "TP INTERMÉDIAIRE ATTEINT");
-  context.LatestSignalStatus = "TP1 ATTEINT / STOP TOUCHÉ";
-  assert.equal(context.TableSignalStatusText(), "TP INTERMÉDIAIRE ATTEINT / SL TOUCHÉ");
-  context.LatestSignalStatus = "TP1 ATTEINT (FINAL)";
-  assert.equal(context.TableSignalStatusText(), "TP ATTEINT");
-  context.SwForceIndexPlanLabel = (direction, shortForce, trendForce) =>
-    trendForce * direction < 0 ? "ATTENDRE"
-      : shortForce * direction < 0 ? "REPLI POSSIBLE"
-        : shortForce * direction > 0 ? "MOMENTUM SANS POURSUITE" : "ATTENDRE";
-  context.SwForceIndexShortValue = -1;
-  context.SwForceIndexTrendValue = 1;
-  context.LatestSignalStatus = "ACTIF";
-  assert.equal(context.TableSignalStatusText(), "REPLI POSSIBLE");
-  context.SwForceIndexShortValue = 1;
-  assert.equal(context.TableSignalStatusText(), "MOMENTUM SANS POURSUITE");
-  context.SwForceIndexTrendValue = -1;
-  assert.equal(context.TableSignalStatusText(), "ATTENDRE");
-  context.LatestSignalStatus = "PÉRIMÉ";
-  assert.equal(context.TableSignalStatusText(), "SIGNAL PÉRIMÉ");
-  context.LatestSignalTime = 0;
-  assert.equal(context.TableSignalStatusText(), "--");
-  assert.match(source, /const int FieldCount\s*=\s*13;/);
+  assert.match(source, /const int FieldCount\s*=\s*12;/);
+  assert.doesNotMatch(source, /SwForceDivergence|SwForceIndexPlanLabel|TableSignalStatus(?:Text|Detail)|DIVERGENCE FI|ETAT THEORIQUE/);
   const calculate = extract(source, "OnCalculate");
   assert.doesNotMatch(calculate, /UpdateAutoLiquidity|UpdateSweepLines|UpdateSignalLiquidity|UpdateEqualLiquidityLinesCached|UpdateSwingSweepMarkers/);
   const init = extract(source, "OnInit");
@@ -389,7 +365,7 @@ for (const path of paths) {
   assert(source.includes("Risque RuleBook: taille = budget de risque par trade"));
   assert(source.includes("Gestion RuleBook: à 1:1, SL au prix d'entrée; trailing technique par zones."));
   assert(source.includes("milieu de la bougie si corps >= 80% de son amplitude, sinon clôture"));
-  assert.equal(context.TableCellText(5, 1), "50: HAUSSIER - 100: HAUSSIER - 200: HAUSSIER");
+  assert.equal(context.TableCellText(4, 1), "50: HAUSSIER - 100: HAUSSIER - 200: HAUSSIER");
   assert.equal(context.TableCellText(1, 1), "--");
   assert.equal(context.TableCellText(8, 1), "--");
   assert.equal(context.TableCellText(10, 1), "--");
@@ -398,11 +374,11 @@ for (const path of paths) {
     LatestEntry1Price: 117300.00, LatestTakeProfit1: 115500.00, LatestTakeProfit2: 115399.17,
     LatestLiquidityStop: "Intact SELLER 117695.31", LatestLiquidityTarget: "Jour L 116898.25",
   });
-  assert.equal(context.TableCellText(8, 1), "117400");
-  assert.equal(context.TableCellText(10, 1), "115399.17");
+  assert.equal(context.TableCellText(7, 1), "117400");
+  assert.equal(context.TableCellText(9, 1), "115399.17");
   context.LatestSignalDirection = 1;
   context.LatestLiquidityStop = "Intact BUYER 100.00";
-  assert.equal(context.TableCellText(8, 1), "117400");
+  assert.equal(context.TableCellText(7, 1), "117400");
   assert(!/VWAP|Vwap|vwap/.test(source));
   assert.equal((source.match(/BullishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
   assert.equal((source.match(/BearishBuffer\[latestSignalIndex\] =/g) || []).length, 1);

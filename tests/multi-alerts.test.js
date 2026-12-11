@@ -2,7 +2,9 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
 
-const source = fs.readFileSync("MQL5/Indicators/SilentWolfMultiAlerts.mqh", "utf8").replace(/\r\n/g, "\n");
+const inlineModule = require("./inline-module");
+
+const source = inlineModule("SilentWolfMultiAlerts").replace(/\r\n/g, "\n");
 const initStart = source.indexOf("bool InitMultiAlerts()");
 const initEnd = source.indexOf("void ReleaseMultiAlerts()", initStart);
 const initCode = source.slice(initStart, initEnd)
@@ -18,7 +20,7 @@ const initCode = source.slice(initStart, initEnd)
 const symbols = ["M1", "M2", "M3", "M4", "M5", "M6", "M10", "M12", "M15",
   "M20", "M30", "H1", "H2", "H3", "H4", "H6", "H8", "H12", "D1", "W1", "MN1"];
 const init = {
-  InpAlertTimeframes: "M5, m15 / H1;M5", MultiAlertStates: [], PERIOD_CURRENT: 0,
+  InpAlertTimeframes: "M5,M15,M30,H1,H4", MultiAlertStates: [], PERIOD_CURRENT: 0,
   INVALID_HANDLE: -1, _Period: 12, ArraySize: a => a.length, Print: () => {},
   StringSplit: (s, sep, out) => { out.push(...s.split(sep)); return out.length; },
   StringSubstr: (s, n) => s.slice(n), EnumToString: period => `PERIOD_${symbols[period - 1]}`,
@@ -28,10 +30,20 @@ symbols.forEach((s, i) => { init[`PERIOD_${s}`] = i + 1; });
 vm.createContext(init);
 vm.runInContext(initCode, init);
 assert.equal(init.InitMultiAlerts(), true);
-assert.deepEqual(init.MultiAlertStates.map(x => x.timeframe), [5, 9], "H1 chart monitors M5 and M15 without duplicates");
+assert.deepEqual(init.MultiAlertStates.map(x => x.timeframe),
+  symbols.map((_, i) => i + 1).filter(period => period !== init._Period),
+  "every standard timeframe except the chart timeframe is monitored once");
 init.MultiAlertStates = [];
 init.InpAlertTimeframes = "M5,BOGUS";
-assert.equal(init.InitMultiAlerts(), false, "unsupported TFs are rejected");
+assert.equal(init.InitMultiAlerts(), true, "legacy settings do not restrict monitoring");
+assert.equal(init.MultiAlertStates.length, symbols.length - 1);
+init.MultiAlertStates = [];
+init._Period = 0;
+assert.equal(init.InitMultiAlerts(), true);
+assert.equal(init.MultiAlertStates.length, symbols.length, "all standard timeframes on a nonstandard chart");
+init.MultiAlertStates = [];
+init.ArrayResize = () => -1;
+assert.equal(init.InitMultiAlerts(), false, "allocation errors are reported");
 
 const queueStart = source.indexOf("#else\nvoid EnqueueMultiAlert") + "#else\n".length;
 const queueEnd = source.indexOf("\n#endif\nbool InitMultiAlerts()", queueStart);
@@ -151,7 +163,7 @@ for (const path of [
   assert.equal(inputs[38], "InpInternalVisualAlerts");
   assert.equal(inputs[39], "InpElderEmaPeriod");
   assert.deepEqual(inputs.slice(-2), ["InpForceIndexShortPeriod", "InpForceIndexTrendPeriod"]);
-  assert.match(indicator, /input string InpAlertTimeframes\s*=\s*"M5,M15,M30,H1,H4"/);
+  assert.match(indicator, /input string InpAlertTimeframes\s*=\s*"ALL"/);
   assert.match(indicator, /if\(InpInternalBufferOnly\)\s*return INIT_SUCCEEDED;[\s\S]*?if\(!InitMultiAlerts\(\)\)/);
   assert.match(indicator, /if\(!zonesReady \|\| zonesChanged\)\s*ReleaseMultiAlerts\(\);/);
   assert.match(indicator, /if\(zonesReady && !ZoneHistoryObservationFailed\)\s*UpdateMultiAlerts\(\);/);

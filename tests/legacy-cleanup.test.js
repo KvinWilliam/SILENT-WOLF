@@ -2,7 +2,9 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
 
-const source = fs.readFileSync("MQL5/Indicators/SilentWolfLegacyCleanup.mqh", "utf8");
+const inlineModule = require("./inline-module");
+
+const source = inlineModule("SilentWolfLegacyCleanup");
 const code = source.replace(/^#.*$/gm, "")
   .replace(/bool SwIsLegacySMVName\(const string name, const string prefix\)/,
     "function SwIsLegacySMVName(name, prefix)")

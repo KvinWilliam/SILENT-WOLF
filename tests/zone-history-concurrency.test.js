@@ -2,6 +2,10 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
 
+const inlineModule = require("./inline-module");
+
+const helper = inlineModule("SilentWolfZoneCoordination");
+
 function extract(source, name) {
   const start = source.search(new RegExp(`(?:bool|int|void) ${name}\\(`));
   assert(start >= 0, name);
@@ -16,7 +20,6 @@ function extract(source, name) {
 }
 
 {
-  const helper = fs.readFileSync("MQL5/Indicators/SilentWolfZoneCoordination.mqh", "utf8");
   const code = extract(helper, "SwZoneHistoryUnblocked")
     .replace("bool SwZoneHistoryUnblocked(const string path)", "function SwZoneHistoryUnblocked(path)")
     .replace(/\b(?:string|long|int)\s+/g, "let ");
@@ -45,7 +48,6 @@ function extract(source, name) {
 }
 
 {
-  const helper = fs.readFileSync("MQL5/Indicators/SilentWolfZoneCoordination.mqh", "utf8");
   const code = extract(helper, "SwAcquireZoneWriter")
     .replace("int SwAcquireZoneWriter(const string path)", "function SwAcquireZoneWriter(path)")
     .replace(/\bint\s+/g, "let ");

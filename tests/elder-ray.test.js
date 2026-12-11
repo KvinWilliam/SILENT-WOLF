@@ -3,7 +3,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const source = fs.readFileSync('MQL5/Indicators/SilentWolfElderRay.mqh', 'utf8')
+const inlineModule = require('./inline-module');
+
+const source = inlineModule('SilentWolfElderRay')
   .replace(/^(?:int|bool)\s+(\w+)\(([\s\S]*?)\)\s*\n\{/gm, (_, name, args) => {
     const names = args.split(',').map(arg => arg.trim()
       .replace(/^(?:const\s+)?(?:int|double|bool)\s+&?/, '').replace(/\[\]$/, ''));
@@ -36,7 +38,7 @@ for (const path of [
   test(`${path}: power is evaluated at the displayed signal`, () => {
     const indicator = fs.readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
     let code = indicator.slice(indicator.indexOf('string SwElderPowerText()'),
-      indicator.indexOf('string SwForceIndexPlanLabel('));
+      indicator.indexOf('string SwForceIndexText()'));
     code = code.replace('string SwElderPowerText()', 'function SwElderPowerText()')
       .replace('double ema, previousEma, high[2], low[2];',
         'let ema, previousEma, high = [], low = [];')
@@ -105,11 +107,9 @@ for (const path of [
 ]) {
   test(`${path}: Force Index is an informational signal-time snapshot`, () => {
     const indicator = fs.readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
-    let code = indicator.slice(indicator.indexOf('string SwForceIndexPlanLabel('),
+    let code = indicator.slice(indicator.indexOf('string SwForceIndexText()'),
       indicator.indexOf('string SwForceIndexTradePlanTooltip()'));
-    code = code.replace(/string SwForceIndexPlanLabel\(const int direction, const double shortForce,\s*const double trendForce\)/,
-        'function SwForceIndexPlanLabel(direction, shortForce, trendForce)')
-      .replace('string SwForceIndexText()', 'function SwForceIndexText()')
+    code = code.replace('string SwForceIndexText()', 'function SwForceIndexText()')
       .replace('double shortForce, trendForce;', 'let shortForce, trendForce;')
       .replace(/\bstring (shortDirection|trendDirection|combined) =/g, 'let $1 =')
       .replace(/SwRead\(SwForceIndex\[(\d)\], shift, (\w+)\)/g,
@@ -121,7 +121,6 @@ for (const path of [
       InpForceIndexShortPeriod: 2, InpForceIndexTrendPeriod: 13,
       SwForceIndex: [1, 2], SwForceIndexSignalTime: 0,
       SwForceIndexPatternLength: 0, SwForceIndexSignalDirection: 0,
-      SwForceIndexShortValue: Infinity, SwForceIndexTrendValue: Infinity,
       SwForceIndexSignalName: '', SwForceIndexCached: '',
       shift: 4, values: { '0:4': 1.5, '1:4': -3.2 },
       iBarShift: () => c.shift,
@@ -141,12 +140,6 @@ for (const path of [
     c.values['0:4'] = -1;
     assert.equal(c.SwForceIndexText(), '2: BAISSIER | 13: BAISSIER',
       'the MT5 bullish/bearish reading is independent of SENS');
-    assert.equal(c.SwForceIndexPlanLabel(1, -1, 1), 'REPLI POSSIBLE');
-    assert.equal(c.SwForceIndexPlanLabel(-1, 1, -1), 'REPLI POSSIBLE');
-    assert.equal(c.SwForceIndexPlanLabel(1, 1, 1), 'MOMENTUM SANS POURSUITE');
-    assert.equal(c.SwForceIndexPlanLabel(-1, -1, -1), 'MOMENTUM SANS POURSUITE');
-    assert.equal(c.SwForceIndexPlanLabel(1, -1, -1), 'ATTENDRE');
-    assert.equal(c.SwForceIndexPlanLabel(1, Infinity, 1), 'n/d');
     const cases = [
       [-1, 3, '2: BAISSIER | 13: HAUSSIER'],
       [1, 3, '2: HAUSSIER | 13: HAUSSIER'],

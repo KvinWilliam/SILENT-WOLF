@@ -2,11 +2,12 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
 
-const includePath = "MQL5/Indicators/SilentWolfMarketStructure.mqh";
 const indicatorPaths = [
   "MQL5/Indicators/Forex/silentwolfforex.mq5",
   "MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5",
 ];
+
+const inlineModule = require("./inline-module");
 
 function translate(source) {
   return source
@@ -49,7 +50,7 @@ const context = {
   TimeToString: value => String(value),
 };
 vm.createContext(context);
-vm.runInContext(translate(fs.readFileSync(includePath, "utf8")), context);
+vm.runInContext(translate(inlineModule("SilentWolfMarketStructure")), context);
 
 assert.equal(context.SwMarketStructureBias(110, 100, 90, 80), 1);
 assert.equal(context.SwMarketStructureBias(90, 100, 70, 80), -1);
@@ -72,11 +73,10 @@ assert.equal(classify(1, 110, 90, 109, 95, 100, 112, 88, 100, 1),
 
 for (const path of indicatorPaths) {
   const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
-  assert.match(source, /#include "\.\.\\\\SilentWolfMarketStructure\.mqh"/);
   assert.match(source, /InpStructureBreakMode\s*=\s*SW_STRUCTURE_BREAK_CLOSE/);
   assert.match(source,
     /SwUpdateMarketStructureContext\(rates_total, time, high, low, close, fullRecalculation\)/);
-  assert.match(source, /const int FieldCount\s*=\s*13/);
+  assert.match(source, /const int FieldCount\s*=\s*12/);
 }
 
 context.StructuralHighLatest = Array(5).fill(Infinity);
