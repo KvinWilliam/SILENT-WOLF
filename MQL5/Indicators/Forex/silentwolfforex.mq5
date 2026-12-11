@@ -1,4 +1,4 @@
-#property strict
+﻿#property strict
 #property indicator_chart_window
 #property version   "1.00"
 #property indicator_buffers 3
@@ -858,7 +858,7 @@ bool SwZoneHistoryUnblocked(const string path)
       return false;
    }
    int error = GetLastError();
-   if(error != 0 && error != 5019)
+   if(error != 0 && error != 5019 && error != 5004)
    {
       Print("SilentWolf : vérification des événements de zone impossible : ", error);
       return false;

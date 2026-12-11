@@ -40,6 +40,8 @@ function extract(source, name) {
   assert.equal(c.SwZoneHistoryUnblocked("journal"), true);
   c.searchError = 5019;
   assert.equal(c.SwZoneHistoryUnblocked("journal"), true);
+  c.searchError = 5004;
+  assert.equal(c.SwZoneHistoryUnblocked("journal"), true, "no match reported as 5004 by some terminals");
   c.searchError = 5001;
   assert.equal(c.SwZoneHistoryUnblocked("journal"), false, "an uncertain search fails closed");
   c.matches = true;
