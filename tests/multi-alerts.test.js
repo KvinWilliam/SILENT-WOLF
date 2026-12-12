@@ -165,6 +165,14 @@ for (const path of [
   assert.deepEqual(inputs.slice(-2), ["InpForceIndexShortPeriod", "InpForceIndexTrendPeriod"]);
   assert.match(indicator, /input string InpAlertTimeframes\s*=\s*"ALL"/);
   assert.match(indicator, /if\(InpInternalBufferOnly\)\s*return INIT_SUCCEEDED;[\s\S]*?if\(!InitMultiAlerts\(\)\)/);
+  const onInit = indicator.slice(indicator.indexOf("int OnInit()"), indicator.indexOf("int OnCalculate("));
+  const onCalculate = indicator.slice(indicator.indexOf("int OnCalculate("), indicator.indexOf("void OnChartEvent("));
+  assert.match(onInit, /if\(!InpInternalBufferOnly\)\s*SwInitHandles\(\);/,
+    "internal readers do not create the visual panel's indicator handles");
+  assert.equal((onCalculate.match(/if\(!InpInternalBufferOnly\) SwRefreshInfo\(\);/g) || []).length, 2,
+    "internal readers do not compute visual-only RSI, EMA and divergence information");
+  assert.match(onCalculate, /if\(!InpInternalBufferOnly\)\s*\{[^{}]*SwRead\(SwRsi7\[0\]/,
+    "internal readers do not fetch RSI for a message they do not send");
   assert.match(indicator, /if\(!zonesReady \|\| zonesChanged\)\s*ReleaseMultiAlerts\(\);/);
   assert.match(indicator, /if\(zonesReady && !ZoneHistoryObservationFailed\)\s*UpdateMultiAlerts\(\);/);
 }

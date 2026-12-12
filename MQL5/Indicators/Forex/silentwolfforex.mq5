@@ -1142,16 +1142,6 @@ bool LoadZoneHistory(const int file)
    return true;
 }
 
-bool ReloadZoneHistoryIfChanged()
-{
-   int file = OpenZoneHistory();
-   if(file == INVALID_HANDLE)
-      return false;
-   bool ok = SwZoneHistoryUnblocked(ZoneHistoryPath()) && LoadZoneHistory(file)
-             && SwZoneHistoryUnblocked(ZoneHistoryPath());
-   return CloseZoneHistory(file, ok);
-}
-
 bool EnsurePendingZoneHistoryMarker()
 {
    if(PendingZoneHistoryMarker != "")
@@ -2209,6 +2199,157 @@ bool IsInsideBar(const int i, const double &high[], const double &low[])
    return (high[i] - low[i]) < InpInsideBarMaxRatio * motherRange;
 }
 
+bool FindTweezers(const int i, const double &open[], const double &high[],
+                  const double &low[], const double &close[], int &direction)
+{
+   direction = 0;
+   double tick = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tick <= 0.0)
+      tick = _Point;
+   if(tick <= 0.0 || high[i] <= low[i] || high[i + 1] <= low[i + 1])
+      return false;
+   if(close[i + 1] < open[i + 1] && close[i] > open[i]
+      && MathAbs(low[i] - low[i + 1]) <= tick)
+      direction = 1;
+   else if(close[i + 1] > open[i + 1] && close[i] < open[i]
+           && MathAbs(high[i] - high[i + 1]) <= tick)
+      direction = -1;
+   return direction != 0;
+}
+
+// Prices are reflected for bearish patterns so the same comparisons apply.
+bool FindOtherContinuation(const int i, const int rates_total,
+                           const double &open[], const double &high[],
+                           const double &low[], const double &close[],
+                           int &direction, int &length, string &name)
+{
+   direction = 0;
+   length = 0;
+   name = "";
+   double tick = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tick <= 0.0) tick = _Point;
+   if(tick <= 0.0 || i + 1 >= rates_total)
+      return false;
+   for(int side = 1; side >= -1; side -= 2)
+   {
+      double o0 = side * open[i], c0 = side * close[i];
+      double o1 = side * open[i + 1], c1 = side * close[i + 1];
+      double h0 = side > 0 ? high[i] : -low[i];
+      double l0 = side > 0 ? low[i] : -high[i];
+      double h1 = side > 0 ? high[i + 1] : -low[i + 1];
+      double l1 = side > 0 ? low[i + 1] : -high[i + 1];
+      if(h0 <= l0 || h1 <= l1)
+         continue;
+      if(i + 4 < rates_total)
+      {
+         int first = i + 4;
+         double of = side * open[first], cf = side * close[first];
+         double hf = side > 0 ? high[first] : -low[first];
+         double lf = side > 0 ? low[first] : -high[first];
+         bool impulse = hf > lf && cf > of && 2.0 * (cf - of) > hf - lf;
+         bool contained = true, aboveMid = true, flag = true;
+         double consolidationHigh = -DBL_MAX;
+         for(int bar = i + 3; bar > i; --bar)
+         {
+            double h = side > 0 ? high[bar] : -low[bar];
+            double l = side > 0 ? low[bar] : -high[bar];
+            if(h <= l) { contained = false; aboveMid = false; flag = false; break; }
+            if(h >= hf || l <= lf || side * close[bar] >= side * open[bar]
+               || 2.0 * MathAbs(close[bar] - open[bar]) >= cf - of)
+               contained = false;
+            if(l <= (of + cf) / 2.0
+               || 2.0 * MathAbs(close[bar] - open[bar]) >= cf - of)
+               aboveMid = false;
+            if(side * close[bar] >= side * open[bar]
+               || MathAbs(close[bar] - open[bar]) >= cf - of
+               || (bar == i + 3 && l <= hf)
+               || (bar < i + 3
+                   && (h >= (side > 0 ? high[bar + 1] : -low[bar + 1])
+                       || l >= (side > 0 ? low[bar + 1] : -high[bar + 1]))))
+               flag = false;
+            consolidationHigh = MathMax(consolidationHigh, h);
+         }
+         if(impulse && c0 > o0 && c0 > cf && contained)
+         {
+            direction = side; length = 5; name = "Continuation : trois methodes";
+            return true;
+         }
+         if(impulse && flag && c0 > o0 && l0 > h1)
+         {
+            direction = side; length = 5; name = "Continuation : porte-drapeau";
+            return true;
+         }
+         if(impulse && aboveMid && c0 > o0 && l0 > consolidationHigh)
+         {
+            direction = side; length = 5; name = "Continuation : gapping play";
+            return true;
+         }
+      }
+      if(i + 3 < rates_total)
+      {
+         double o2 = side * open[i + 2], c2 = side * close[i + 2];
+         double o3 = side * open[i + 3], c3 = side * close[i + 3];
+         double l3 = side > 0 ? low[i + 3] : -high[i + 3];
+         if(c3 > o3 && c2 > o2 && c1 > o1 && c2 > c3 && c1 > c2
+            && o0 > c1 && c0 < l3 && 2.0 * (o0 - c0) > h0 - l0)
+         {
+            direction = side; length = 4; name = "Continuation : trois lignes brisees";
+            return true;
+         }
+      }
+      if(i + 2 < rates_total)
+      {
+         double o2 = side * open[i + 2], c2 = side * close[i + 2];
+         double h2 = side > 0 ? high[i + 2] : -low[i + 2];
+         double l2 = side > 0 ? low[i + 2] : -high[i + 2];
+         if(h2 > l2 && c2 > o2 && c1 > o1 && l1 > h2
+            && c0 < o0 && o0 > o1 && o0 < c1 && c0 > h2 && c0 < l1)
+         {
+            direction = side; length = 3; name = "Continuation : tasuki gap";
+            return true;
+         }
+         if(h2 > l2 && c2 > o2 && l1 > h2 && l0 > h2 && c1 > o1 && c0 > o0
+            && MathAbs(o0 - o1) <= tick && MathAbs((c0 - o0) - (c1 - o1)) <= tick)
+         {
+            direction = side; length = 3; name = "Continuation : jumeaux";
+            return true;
+         }
+         if(side < 0 && h2 > l2 && c2 > o2 && l1 > h2 && l0 > h2
+            && c1 < o1 && c0 < o0 && MathAbs(o0 - o1) <= tick
+            && MathAbs((c0 - o0) - (c1 - o1)) <= tick)
+         {
+            direction = side; length = 3; name = "Continuation : lignes blanches cote a cote";
+            return true;
+         }
+      }
+      if(c1 > o1 && c0 < o0 && o0 >= c1 - tick && c0 > (o1 + c1) / 2.0)
+      {
+         if(MathAbs(c0 - h1) <= tick)
+            name = "Continuation : irikubi";
+         else if(MathAbs(c0 - c1) <= tick)
+            name = "Continuation : atekubi";
+         else if(c0 < c1 - tick)
+            name = "Continuation : ligne de poussee";
+         if(name != "")
+         {
+            direction = side; length = 2;
+            return true;
+         }
+      }
+      if(c1 < o1 && c0 > o0 && MathAbs(o0 - o1) <= tick && c0 > o1)
+      {
+         direction = side; length = 2; name = "Continuation : ligne de separation";
+         return true;
+      }
+      if(c1 > o1 && c0 > o0 && l0 > h1)
+      {
+         direction = side; length = 2; name = "Continuation : gap";
+         return true;
+      }
+   }
+   return false;
+}
+
 bool FindThreeContinuation(const int i, const int rates_total,
                            const double &open[], const double &close[],
                            int &direction, string &name)
@@ -2241,7 +2382,7 @@ bool FindThreeContinuation(const int i, const int rates_total,
 
 bool IsContinuationName(const string name)
 {
-   return name == "Inside bar continuation"
+   return StringFind(name, "Continuation : ") == 0 || name == "Inside bar continuation"
           || name == "Trois soldats blancs" || name == "Trois corbeaux noirs";
 }
 
@@ -2281,6 +2422,12 @@ bool FindPattern(const int i, const int rates_total,
       {
          patternLength = 2;
          patternName = "Inside bar";
+         return true;
+      }
+      if(FindTweezers(i, open, high, low, close, direction))
+      {
+         patternLength = 2;
+         patternName = direction > 0 ? "Creux en pinces" : "Sommet en pinces";
          return true;
       }
       if(IsBullishEngulfing(i, open, close))
@@ -2635,14 +2782,16 @@ bool FindSinglePinBar(const int i, const int rates_total,
       return false;
    }
 
-   if(patternSwingDirection > 0)
+   if((patternSwingDirection > 0 && !lowerWickPin)
+      || (patternSwingDirection < 0 && !upperWickPin))
    {
-      direction = 1;
-      patternName = lowerWickPin ? "Marteau" : "Marteau inverse";
-      return true;
+      CandidateRejection = REJECT_GEOMETRY;
+      return false;
    }
-   direction = -1;
-   patternName = lowerWickPin ? "Pendu" : "Etoile filante";
+   direction = patternSwingDirection;
+   bool doji = body <= InpHaramiCrossMaxBodyRatio * range;
+   patternName = direction > 0 ? (doji ? "Doji dragon" : "Marteau")
+                               : (doji ? "Doji pierre tombale" : "Etoile filante");
    return true;
 }
 
@@ -2682,20 +2831,10 @@ bool IsConfirmedPinBar(const int i, const int patternLength,
    lowerWickPin = lowerWickPin && PassesWickGeometry(lower, upper, range);
    upperWickPin = upperWickPin && PassesWickGeometry(upper, lower, range);
 
-   if(direction > 0)
-   {
-      if(lowerWickPin)
-         pinShape = "Marteau";
-      else if(upperWickPin)
-         pinShape = "Marteau inverse";
-   }
-   else
-   {
-      if(lowerWickPin)
-         pinShape = "Pendu";
-      else if(upperWickPin)
-         pinShape = "Etoile filante";
-   }
+   if(direction > 0 && lowerWickPin && lower > range * 0.5)
+      pinShape = "Marteau";
+   else if(direction < 0 && upperWickPin && upper > range * 0.5)
+      pinShape = "Etoile filante";
 
    return pinShape != "";
 }
@@ -2715,6 +2854,9 @@ datetime PatternZoneTime1 = 0, PatternZoneTime2 = 0, PatternZoneTime3 = 0;
 ChartZone DelayedPatternZoneCache1[], DelayedPatternZoneCache2[], DelayedPatternZoneCache3[];
 int DelayedPatternZoneCursor1 = 0, DelayedPatternZoneCursor2 = 0, DelayedPatternZoneCursor3 = 0;
 datetime DelayedPatternZoneTime1 = 0, DelayedPatternZoneTime2 = 0, DelayedPatternZoneTime3 = 0;
+ChartZone PatternZoneCache4[], PatternZoneCache5[], DelayedPatternZoneCache4[], DelayedPatternZoneCache5[];
+int PatternZoneCursor4 = 0, PatternZoneCursor5 = 0, DelayedPatternZoneCursor4 = 0, DelayedPatternZoneCursor5 = 0;
+datetime PatternZoneTime4 = 0, PatternZoneTime5 = 0, DelayedPatternZoneTime4 = 0, DelayedPatternZoneTime5 = 0;
 
 void ResetPatternZoneCaches()
 {
@@ -2724,6 +2866,11 @@ void ResetPatternZoneCaches()
    ArrayResize(DelayedPatternZoneCache1, 0);
    ArrayResize(DelayedPatternZoneCache2, 0);
    ArrayResize(DelayedPatternZoneCache3, 0);
+   ArrayResize(PatternZoneCache4, 0); ArrayResize(PatternZoneCache5, 0);
+   ArrayResize(DelayedPatternZoneCache4, 0); ArrayResize(DelayedPatternZoneCache5, 0);
+   PatternZoneCursor4 = 0; PatternZoneCursor5 = 0; PatternZoneTime4 = 0; PatternZoneTime5 = 0;
+   DelayedPatternZoneCursor4 = 0; DelayedPatternZoneCursor5 = 0;
+   DelayedPatternZoneTime4 = 0; DelayedPatternZoneTime5 = 0;
    PatternZoneCursor1 = 0; PatternZoneCursor2 = 0; PatternZoneCursor3 = 0;
    PatternZoneTime1 = 0; PatternZoneTime2 = 0; PatternZoneTime3 = 0;
    DelayedPatternZoneCursor1 = 0; DelayedPatternZoneCursor2 = 0; DelayedPatternZoneCursor3 = 0;
@@ -2753,7 +2900,7 @@ bool PatternZonesAt(const int length, const datetime snapshotTime, ChartZone &re
 {
    if(ArrayResize(result, 0) != 0)
       return false;
-   if(length < 1 || length > 3)
+   if(length < 1 || length > 5)
    {
       int cursor = 0;
       datetime lastTime = 0;
@@ -2781,6 +2928,20 @@ bool PatternZonesAt(const int length, const datetime snapshotTime, ChartZone &re
       count = ArraySize(DelayedPatternZoneCache3);
       if(count > 0) copied = ArrayCopy(result, DelayedPatternZoneCache3);
    }
+   else if(DelayedZoneConfirmationTime > 0 && length == 4)
+   {
+      if(!AdvancePatternZoneCache(snapshotTime, DelayedPatternZoneCache4, DelayedPatternZoneCursor4, DelayedPatternZoneTime4))
+         return false;
+      count = ArraySize(DelayedPatternZoneCache4);
+      if(count > 0) copied = ArrayCopy(result, DelayedPatternZoneCache4);
+   }
+   else if(DelayedZoneConfirmationTime > 0 && length == 5)
+   {
+      if(!AdvancePatternZoneCache(snapshotTime, DelayedPatternZoneCache5, DelayedPatternZoneCursor5, DelayedPatternZoneTime5))
+         return false;
+      count = ArraySize(DelayedPatternZoneCache5);
+      if(count > 0) copied = ArrayCopy(result, DelayedPatternZoneCache5);
+   }
    else if(length == 1)
    {
       if(!AdvancePatternZoneCache(snapshotTime, PatternZoneCache1, PatternZoneCursor1, PatternZoneTime1))
@@ -2795,12 +2956,26 @@ bool PatternZonesAt(const int length, const datetime snapshotTime, ChartZone &re
       count = ArraySize(PatternZoneCache2);
       if(count > 0) copied = ArrayCopy(result, PatternZoneCache2);
    }
-   else
+   else if(length == 3)
    {
       if(!AdvancePatternZoneCache(snapshotTime, PatternZoneCache3, PatternZoneCursor3, PatternZoneTime3))
          return false;
       count = ArraySize(PatternZoneCache3);
       if(count > 0) copied = ArrayCopy(result, PatternZoneCache3);
+   }
+   else if(length == 4)
+   {
+      if(!AdvancePatternZoneCache(snapshotTime, PatternZoneCache4, PatternZoneCursor4, PatternZoneTime4))
+         return false;
+      count = ArraySize(PatternZoneCache4);
+      if(count > 0) copied = ArrayCopy(result, PatternZoneCache4);
+   }
+   else
+   {
+      if(!AdvancePatternZoneCache(snapshotTime, PatternZoneCache5, PatternZoneCursor5, PatternZoneTime5))
+         return false;
+      count = ArraySize(PatternZoneCache5);
+      if(count > 0) copied = ArrayCopy(result, PatternZoneCache5);
    }
    return copied == count;
 }
@@ -3317,7 +3492,8 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
                                     applyStopCheck, patternIndex, patternLength,
                                     direction, patternName, pinShape, stopPrice))
       {
-         patternName = pinShape;
+         if(StringFind(patternName, "Doji ") != 0)
+            patternName = pinShape;
          signalPatternIndex = patternIndex;
          return true;
       }
@@ -3428,7 +3604,34 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
       stopPrice = EMPTY_VALUE;
    }
 
-   if(!applyStopCheck || mergedPattern || threePattern || patternIndex + 1 >= rates_total)
+   bool otherPattern = applyStopCheck
+                       && FindOtherContinuation(patternIndex, rates_total, open, high, low, close,
+                                                direction, patternLength, patternName);
+   if(otherPattern)
+   {
+      CandidatePatternFound = true;
+      int continuationSwing;
+      string unusedShape;
+      bool continuationSwingMatches = FindPatternSwingDirection(patternIndex, patternLength, rates_total,
+                                                                 high, low, continuationSwing)
+                                      && continuationSwing == direction;
+      if(!continuationSwingMatches)
+         CandidateRejection = REJECT_SWING;
+      if(continuationSwingMatches
+         && IsConfirmedSignalCandidate(confirmationIndex, rates_total, time, open, high, low, close,
+                                       requireZone, applyStopCheck, patternIndex, patternLength,
+                                       direction, patternName, unusedShape, stopPrice))
+      {
+         signalPatternIndex = patternIndex;
+         return true;
+      }
+      direction = 0;
+      patternLength = 0;
+      patternName = "";
+      stopPrice = EMPTY_VALUE;
+   }
+
+   if(!applyStopCheck || mergedPattern || threePattern || otherPattern || patternIndex + 1 >= rates_total)
       return false;
 
    int recognizedDirection, recognizedLength;
@@ -3469,7 +3672,7 @@ bool FindDelayedStructuralSignal(const int releaseIndex, const int rates_total,
    int side = StructuralDirection[releaseIndex];
    if(side == 0 || extreme < 2)
       return false;
-   for(int candidate = extreme; candidate >= extreme - 2; --candidate)
+   for(int candidate = extreme; candidate >= extreme - 4; --candidate)
    {
       int confirmation = candidate - 1;
       if(confirmation <= releaseIndex || confirmation < 1)
@@ -5038,7 +5241,8 @@ int OnInit()
       return INIT_FAILED;
    }
 
-   SwInitHandles();
+   if(!InpInternalBufferOnly)
+      SwInitHandles();
    if(InpEnablePush && MQLInfoInteger(MQL_TESTER))
       Print("Notifications push indisponibles dans le testeur MT5.");
    else if(InpEnablePush && !TerminalInfoInteger(TERMINAL_NOTIFICATIONS_ENABLED))
@@ -5162,7 +5366,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       if(prev_calculated == 0 || LastBarTime != time[0])
       {
          LastBarTime = time[0];
-         SwRefreshInfo();
+         if(!InpInternalBufferOnly) SwRefreshInfo();
          if(InpShowTable && !InpInternalBufferOnly) UpdateSignalTable();
       }
       return rates_total;
@@ -5545,7 +5749,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       SignalReadyBuffer[1] = 0.0;
       return 0;
    }
-   SwRefreshInfo();
+   if(!InpInternalBufferOnly) SwRefreshInfo();
    if(!IndicatorDataPending && ActiveSignalDirection != 0
       && (!trackedSignalFound || !trackedSignalActive))
    {
@@ -5620,11 +5824,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       // de la même barre est réglée.
       LastExitProcessedBarTime = time[confirmationIndex];
       EntryAlertArmedBarTime = 0;
-      int direction = currentBarEntryDirection;
-      string patternName = currentBarEntryName;
-      // A7 : libellé dirigé pour l'inside bar dans le message d'alerte.
-      string patternLabel = SignalDisplayName(patternName, direction);
-      string side = direction > 0 ? "achat" : "vente";
       if(LatestSignalTime == time[confirmationIndex] && SignalCanBeTracked(LatestSignalStatus))
       {
          ActiveSignalDirection = LatestSignalDirection;
@@ -5635,20 +5834,26 @@ int OnCalculate(const int rates_total, const int prev_calculated,
          ActiveSignalDirection = 0;
          ActiveSignalTime = 0;
       }
-      double rsi7 = EMPTY_VALUE, rsi14 = EMPTY_VALUE;
-      SwRead(SwRsi7[0], currentBarEntryPatternIndex, rsi7);
-      SwRead(SwRsi14[0], currentBarEntryPatternIndex, rsi14);
-      bool strengthened = IsRsiStrengthened(direction, rsi7, rsi14);
-      string rsiStatus = rsi7 == EMPTY_VALUE || rsi14 == EMPTY_VALUE
-                         ? "qualité RSI indisponible"
-                         : (strengthened ? "signal renforcé" : "signal standard");
-      string rsi7Text = rsi7 == EMPTY_VALUE ? "n/d" : DoubleToString(rsi7, 1);
-      string rsi14Text = rsi14 == EMPTY_VALUE ? "n/d" : DoubleToString(rsi14, 1);
-      string message = StringFormat("ENTRÉE %s : %s confirmé sur %s (%s), RSI7=%s RSI14=%s, %s",
-                                    side, patternLabel, _Symbol,
-                                    EnumToString((ENUM_TIMEFRAMES)_Period),
-                                    rsi7Text, rsi14Text, rsiStatus);
-      if(!InpInternalBufferOnly) RaiseAlert(message);
+      if(!InpInternalBufferOnly)
+      {
+         int direction = currentBarEntryDirection;
+         string patternLabel = SignalDisplayName(currentBarEntryName, direction);
+         string side = direction > 0 ? "achat" : "vente";
+         double rsi7 = EMPTY_VALUE, rsi14 = EMPTY_VALUE;
+         SwRead(SwRsi7[0], currentBarEntryPatternIndex, rsi7);
+         SwRead(SwRsi14[0], currentBarEntryPatternIndex, rsi14);
+         bool strengthened = IsRsiStrengthened(direction, rsi7, rsi14);
+         string rsiStatus = rsi7 == EMPTY_VALUE || rsi14 == EMPTY_VALUE
+                            ? "qualité RSI indisponible"
+                            : (strengthened ? "signal renforcé" : "signal standard");
+         string rsi7Text = rsi7 == EMPTY_VALUE ? "n/d" : DoubleToString(rsi7, 1);
+         string rsi14Text = rsi14 == EMPTY_VALUE ? "n/d" : DoubleToString(rsi14, 1);
+         string message = StringFormat("ENTRÉE %s : %s confirmé sur %s (%s), RSI7=%s RSI14=%s, %s",
+                                       side, patternLabel, _Symbol,
+                                       EnumToString((ENUM_TIMEFRAMES)_Period),
+                                       rsi7Text, rsi14Text, rsiStatus);
+         RaiseAlert(message);
+      }
    }
 
    if(latestSignalIndex >= 1)

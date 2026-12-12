@@ -191,6 +191,11 @@ for (const path of [
     "delayed release also examines an extreme on the first of three candles");
   assert.equal(ctx.StructuralReleaseOverride, -1, "release override is restored");
   ctx.calls = [];
+  ctx.acceptConfirmation = 2;
+  assert.equal(ctx.FindDelayedStructuralSignal(1, 10, [10,9,8,7,6,5,4,3,2,1], [], [], [], []), true);
+  assert.deepEqual(ctx.calls.map(call => call[0]), [6, 5, 4, 3, 2],
+    "delayed release examines the first candle of a five-candle pattern");
+  ctx.calls = [];
   ctx.acceptConfirmation = -1;
   assert.equal(ctx.FindDelayedStructuralSignal(1, 10, [], [], [], [], []), false,
     "a structural event alone cannot replace the original confirmation");

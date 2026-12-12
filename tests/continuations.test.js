@@ -79,8 +79,9 @@ for (const path of [
   for (const [direction, name, good, bad] of [
     [1, "Trois soldats blancs", 15, 14], [-1, "Trois corbeaux noirs", 5, 6],
     [1, "Inside bar continuation", 14, 13], [-1, "Inside bar continuation", 6, 7],
+    [1, "Continuation : gap", 14, 13], [-1, "Continuation : gap", 6, 7],
   ]) {
-    const length = name.startsWith("Inside") ? 2 : 3;
+    const length = name.startsWith("Inside") || name.startsWith("Continuation : ") ? 2 : 3;
     assert.equal(check(direction, name, length, good), true, `${name}: accepted`);
     assert.equal(ctx.pinCalls, 0, `${name}: no artificial pin requirement`);
     assert.equal(check(direction, name, length, bad), false, `${name}: breakout required`);
@@ -98,4 +99,49 @@ for (const path of [
       "reversal inside still requires breakout");
     assert.equal(check(direction, "Inside bar", 2, good, { zone: false, pin: true }), false);
   }
+
+  let other = extract(source, "bool", "FindOtherContinuation")
+    .replace(/bool FindOtherContinuation\([\s\S]*?\)\n\{/,
+      "function FindOtherContinuation(i, rates_total, open, high, low, close)\n{ let direction, length, name;")
+    .replace(/return true;/g, "return [direction, length, name];")
+    .replace(/\b(?:int|double|bool|string)\s+/g, "let ");
+  Object.assign(ctx, {
+    SymbolInfoDouble: () => 0.01, SYMBOL_TRADE_TICK_SIZE: 1,
+    _Symbol: "X", _Point: 0.01, DBL_MAX: Number.MAX_VALUE,
+    MathAbs: Math.abs,
+  });
+  vm.runInContext(other, ctx);
+  const detect = (candles, mirrored = false) => {
+    const bars = candles.map(([o, h, l, c]) => mirrored ? [-o, -l, -h, -c] : [o, h, l, c]).reverse();
+    const field = n => [0, ...bars.map(bar => bar[n])];
+    return ctx.FindOtherContinuation(1, bars.length + 1, field(0), field(1), field(2), field(3));
+  };
+  const cases = [
+    ["trois methodes", [[10,19,9,18], [17,18,15,16], [16,17,14,15], [15,16,13,14], [14,21,13,20]]],
+    ["porte-drapeau", [[10,19,9,18], [24,25,23,23.5], [23.5,24,22,22.5], [22.5,23,21,21.5], [25,28,24,27]]],
+    ["gapping play", [[10,19,9,18], [17,18,16,17.2], [17,18,16,17.1], [17,18,16,17.2], [20,23,20,22]]],
+    ["trois lignes brisees", [[10,14,9,13], [13,17,12,16], [16,20,15,19], [21,22,7,8]]],
+    ["tasuki gap", [[10,15,9,14], [17,21,16,20], [19,20,15.3,15.5]]],
+    ["jumeaux", [[10,15,9,14], [17,21,16,20], [17,22,16,20]]],
+    ["irikubi", [[10,19,9,18], [20,21,18.5,19]]],
+    ["atekubi", [[10,19,9,18], [19,20,17.5,18]]],
+    ["ligne de poussee", [[10,19,9,18], [19,20,15.5,16]]],
+    ["ligne de separation", [[15,16,9,10], [15,21,14,20]]],
+    ["gap", [[10,15,9,14], [17,21,16,20]]],
+  ];
+  for (const [label, candles] of cases) {
+    for (const mirrored of [false, true]) {
+      const actual = detect(candles, mirrored);
+      assert(actual, `${label} detected`);
+      assert.equal(actual[0], mirrored ? -1 : 1, `${label}: direction`);
+      assert.equal(actual[1], candles.length, `${label}: length`);
+      assert.equal(actual[2], `Continuation : ${label}`);
+    }
+    const whiteBearish = detect([[20,21,15,16], [12,14,11,13], [12,14,11,13]]);
+    assert(whiteBearish);
+    assert.equal(whiteBearish[0], -1);
+    assert.equal(whiteBearish[2], "Continuation : lignes blanches cote a cote");
+  }
+  assert.equal(detect([[10,15,9,14], [14,21,14,20]]), false, "no gap when ranges touch or overlap");
+  assert.equal(detect([[10,19,9,18], [19,20,13,13.5]]), false, "deep penetration is not a pushing line");
 }

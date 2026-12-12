@@ -88,12 +88,12 @@ for (const path of [
     DelayedZoneConfirmationTime: 0, DelayedZoneReleaseTime: 0,
     DelayedObservationStart: 1, StructuralReleaseOverride: -1,
     InpInternalBufferOnly: true, InpInternalVisualAlerts: false, LiveChartZones: [],
-    PatternZoneCache1: [], PatternZoneCache2: [], PatternZoneCache3: [],
-    DelayedPatternZoneCache1: [], DelayedPatternZoneCache2: [], DelayedPatternZoneCache3: [],
+    PatternZoneCache1: [], PatternZoneCache2: [], PatternZoneCache3: [], PatternZoneCache4: [], PatternZoneCache5: [],
+    DelayedPatternZoneCache1: [], DelayedPatternZoneCache2: [], DelayedPatternZoneCache3: [], DelayedPatternZoneCache4: [], DelayedPatternZoneCache5: [],
     patternStates: [{ cursor: 0, lastTime: 0 }, { cursor: 0, lastTime: 0 },
-      { cursor: 0, lastTime: 0 }],
+      { cursor: 0, lastTime: 0 }, { cursor: 0, lastTime: 0 }, { cursor: 0, lastTime: 0 }],
     delayedStates: [{ cursor: 0, lastTime: 0 }, { cursor: 0, lastTime: 0 },
-      { cursor: 0, lastTime: 0 }],
+      { cursor: 0, lastTime: 0 }, { cursor: 0, lastTime: 0 }, { cursor: 0, lastTime: 0 }],
     ArrayCopy: (dest, src) => { dest.splice(0, dest.length, ...src.map(z => ({ ...z }))); return src.length; },
   });
   const advance = extract(source, "bool", "AdvancePatternZoneCache")
@@ -105,9 +105,9 @@ for (const path of [
       "function PatternZonesAt(length, snapshotTime, result)\n{")
     .replace("int cursor = 0;\n      datetime lastTime = 0;", "let delayedState = { cursor: 0, lastTime: 0 };")
     .replace("result, cursor, lastTime", "result, delayedState")
-    .replace(/DelayedPatternZoneCursor([123]), DelayedPatternZoneTime[123]/g,
+    .replace(/DelayedPatternZoneCursor([12345]), DelayedPatternZoneTime[12345]/g,
       (_, n) => `delayedStates[${Number(n) - 1}]`)
-    .replace(/PatternZoneCursor([123]), PatternZoneTime[123]/g,
+    .replace(/PatternZoneCursor([12345]), PatternZoneTime[12345]/g,
       (_, n) => `patternStates[${Number(n) - 1}]`)
     .replace(/\bint\s+/g, "let ");
   vm.runInContext(advance + "\n" + zonesAt, ctx);
@@ -121,6 +121,10 @@ for (const path of [
   const resetCaches = () => {
     ctx.PatternZoneCache1.length = ctx.PatternZoneCache2.length = ctx.PatternZoneCache3.length = 0;
     ctx.DelayedPatternZoneCache1.length = ctx.DelayedPatternZoneCache2.length = ctx.DelayedPatternZoneCache3.length = 0;
+    for (const n of [4, 5]) {
+      ctx[`PatternZoneCache${n}`].length = 0;
+      ctx[`DelayedPatternZoneCache${n}`].length = 0;
+    }
     for (const state of ctx.patternStates) Object.assign(state, { cursor: 0, lastTime: 0 });
     for (const state of ctx.delayedStates) Object.assign(state, { cursor: 0, lastTime: 0 });
   };
@@ -264,7 +268,7 @@ for (const path of [
     ctx.ApplyZoneHistoryRecord = (...args) => { cachedApplications++; return replayApply(...args); };
     for (let step = 1; step <= n; step++) {
       const time = 1000 + step;
-      for (let length = 1; length <= 3; length++) {
+      for (let length = 1; length <= 5; length++) {
         const out = [];
         assert.equal(ctx.PatternZonesAt(length, time, out), true);
         assert.deepEqual(normalize(out), bruteSnapshot(ctx.ZoneHistoryEvents, time),
@@ -272,7 +276,7 @@ for (const path of [
         bruteApplications += ctx.ZoneHistoryEvents.filter(event => event.eventTime < time).length;
       }
     }
-    assert.equal(cachedApplications, 3 * n, "each delayed cache processes each event once");
+    assert.equal(cachedApplications, 5 * n, "each delayed cache processes each event once");
     measured.push({ n, cachedApplications, bruteApplications });
   }
   assert.equal(measured[2].cachedApplications, 4 * measured[0].cachedApplications);
@@ -285,7 +289,7 @@ for (const path of [
   for (let i = 0; i < 600; i++) {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     const time = 990 + (seed % 100);
-    const length = 1 + ((seed >>> 9) % 3);
+    const length = 1 + ((seed >>> 9) % 5);
     ctx.DelayedZoneConfirmationTime = (seed & 0x1000) ? 1 : 0;
     const out = [{ id: 999 }];
     assert.equal(ctx.PatternZonesAt(length, time, out), true);
@@ -313,7 +317,7 @@ for (const path of [
   assert.equal(snapshot[0].low, 20, "copy failure leaves a retryable cache");
   ctx.DelayedZoneConfirmationTime = 0;
   const cacheReset = extract(source, "void", "ResetPatternZoneCaches");
-  for (const length of [1, 2, 3]) {
+  for (const length of [1, 2, 3, 4, 5]) {
     assert(cacheReset.includes(`ArrayResize(DelayedPatternZoneCache${length}, 0)`));
     assert(cacheReset.includes(`DelayedPatternZoneCursor${length} = 0`));
     assert(cacheReset.includes(`DelayedPatternZoneTime${length} = 0`));

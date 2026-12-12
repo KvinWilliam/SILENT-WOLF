@@ -122,7 +122,7 @@ for (const path of [
     assert.equal(c.SignalsDirty, true);
   }
   const names = ["OpenZoneHistory", "CloseZoneHistory", "SameZoneHistoryRecord", "LoadZoneHistory",
-    "ReloadZoneHistoryIfChanged", "EnsurePendingZoneHistoryMarker", "AppendZoneHistoryRecordLocked",
+    "EnsurePendingZoneHistoryMarker", "AppendZoneHistoryRecordLocked",
     "AppendZoneHistoryRecord", "FlushPendingZoneHistoryEvents",
     "SynchronizeZoneHistoryLocked", "RefreshChartZones"];
   const code = names.map(name => extract(source, name)).join("\n")
@@ -235,6 +235,13 @@ for (const path of [
     };
     vm.createContext(c);
     vm.runInContext(code, c);
+    c.ReloadZoneHistoryIfChanged = () => {
+      const file = c.OpenZoneHistory();
+      if (file === c.INVALID_HANDLE) return false;
+      const ok = c.SwZoneHistoryUnblocked(c.ZoneHistoryPath()) && c.LoadZoneHistory(file)
+        && c.SwZoneHistoryUnblocked(c.ZoneHistoryPath());
+      return c.CloseZoneHistory(file, ok);
+    };
     return c;
   }
   const zone = id => ({ id, start: 10, end: 20, low: 10, high: 12, direction: 1 });
