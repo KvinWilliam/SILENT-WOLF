@@ -150,6 +150,45 @@ assert.deepEqual(dispatchOrder, ["drain", "enqueue", "drain", "enqueue", "drain"
 context.EnqueueMultiAlert = savedEnqueue;
 context.DrainMultiAlerts = savedDrain;
 
+for (const [chartPeriod, monitoredPeriod] of [[5, 1], [1, 5]]) {
+  const tf = `PERIOD_M${monitoredPeriod}`;
+  const cross = {
+    MultiAlertStates: [{ timeframe: monitoredPeriod, handle: -1, observedBar: 0, pendingBar: 0 }],
+    MultiAlertParameters: [1], _Symbol: "TEST", _Period: chartPeriod,
+    INVALID_HANDLE: -1, MQL_TESTER: 1, EMPTY_VALUE: Infinity, IND_CUSTOM: 1,
+    barTime: 100, ready: 1, buy: Infinity, sell: Infinity, alerts: [],
+    ArraySize: a => a.length, MQLInfoInteger: () => false,
+    iTime: (_symbol, period) => {
+      assert.equal(period, monitoredPeriod, "reads the monitored timeframe, not the chart");
+      return cross.barTime;
+    },
+    iBarShift: () => 1, PrepareMultiAlertParameters: () => true, ResetLastError: () => {},
+    IndicatorCreate: (_symbol, period) => period,
+    CopyBuffer: (handle, buffer, _shift, _count, output) => {
+      assert.equal(handle, monitoredPeriod);
+      output[0] = buffer === 2 ? cross.ready : buffer === 0 ? cross.buy : cross.sell;
+      return 1;
+    },
+    MathIsValidNumber: Number.isFinite, EnumToString: () => tf,
+    MultiAlertWarning: () => {}, StringFormat: (_, side, symbol, period) => `${side} ${symbol} ${period}`,
+  };
+  vm.createContext(cross);
+  vm.runInContext(body, cross);
+  cross.EnqueueMultiAlert = message => cross.alerts.push(message);
+  cross.DrainMultiAlerts = () => {};
+  cross.UpdateMultiAlerts();
+  cross.barTime = 200;
+  cross.buy = 1;
+  cross.ready = 0;
+  cross.UpdateMultiAlerts();
+  assert.deepEqual(cross.alerts, [], "a reader waits for the monitored bar to finish calculating");
+  cross.ready = 1;
+  cross.UpdateMultiAlerts();
+  cross.UpdateMultiAlerts();
+  assert.deepEqual(cross.alerts, [`achat TEST ${tf}`],
+    `M${chartPeriod} chart alerts once for an M${monitoredPeriod} signal`);
+}
+
 for (const path of [
   "MQL5/Indicators/Forex/silentwolfforex.mq5",
   "MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5",
@@ -158,10 +197,11 @@ for (const path of [
   const inputs = [...indicator.matchAll(/^input\s+(?:\w+)\s+(\w+)\s*=/gm)].map(m => m[1]);
   assert.equal(inputs[0], "InpInternalBufferOnly");
   assert.equal(inputs[1], "InpInternalSourceChartId");
-  assert.equal(inputs[36], "InpZoneHistoryKey");
-  assert.equal(inputs[37], "InpAlertTimeframes");
-  assert.equal(inputs[38], "InpInternalVisualAlerts");
-  assert.equal(inputs[39], "InpElderEmaPeriod");
+  assert.equal(inputs[35], "InpZoneHistoryKey");
+  assert.equal(inputs[36], "InpAlertTimeframes");
+  assert.equal(inputs[37], "InpInternalVisualAlerts");
+  assert.equal(inputs[38], "InpElderEmaPeriod");
+  assert(!inputs.includes("InpPiercingBeforeHarami"));
   assert.deepEqual(inputs.slice(-2), ["InpForceIndexShortPeriod", "InpForceIndexTrendPeriod"]);
   assert.match(indicator, /input string InpAlertTimeframes\s*=\s*"ALL"/);
   assert.match(indicator, /if\(InpInternalBufferOnly\)\s*return INIT_SUCCEEDED;[\s\S]*?if\(!InitMultiAlerts\(\)\)/);
@@ -195,7 +235,7 @@ const parameterTypes = [...fs.readFileSync("MQL5/Indicators/Forex/silentwolffore
 const makeParam = type => ({ type, integer_value: 0, double_value: 0, string_value: "" });
 const visualParams = [makeParam("TYPE_STRING"), ...parameterTypes.map(makeParam)];
 visualParams[0].string_value = "Indicators/Forex/silentwolfforex.ex5";
-visualParams[38].string_value = "M15,H1";
+visualParams[37].string_value = "M15,H1";
 visualParams.push(makeParam("TYPE_INT"), makeParam("TYPE_INT"));
 visualParams[41].integer_value = 2;
 visualParams[42].integer_value = 13;
@@ -222,11 +262,11 @@ assert.equal(prepare.MultiAlertParameters.length, 43);
 assert.equal(prepare.MultiAlertParameters[0].string_value, "Forex\\silentwolfforex.ex5");
 assert.equal(prepare.MultiAlertParameters[1].integer_value, 1);
 assert.equal(prepare.MultiAlertParameters[2].integer_value, 123);
-assert.equal(prepare.MultiAlertParameters[38].string_value, "M15,H1");
-assert.equal(prepare.MultiAlertParameters[39].integer_value, 1);
+assert.equal(prepare.MultiAlertParameters[37].string_value, "M15,H1");
+assert.equal(prepare.MultiAlertParameters[38].integer_value, 1);
 assert.deepEqual(Array.from(prepare.MultiAlertParameters.slice(-2), p => p.integer_value), [2, 13],
   "internal readers inherit the visual Force Index periods");
-for (const index of [40, 41, 42]) {
+for (const index of [39, 41, 42]) {
   const originalType = visualParams[index].type;
   visualParams[index].type = "TYPE_STRING";
   prepare.MultiAlertParameters.length = 0;

@@ -41,6 +41,37 @@ for (const path of [
   vm.runInNewContext(exitBlock, exitContext);
   assert.equal(exitContext.ActiveSignalDirection, 1);
 
+  const alertStart = source.indexOf("if(!IndicatorDataPending && currentBarEntrySignal", entryStart);
+  const alertEnd = source.indexOf("\n   if(latestSignalIndex >= 1)", alertStart);
+  assert(alertStart >= 0 && alertEnd > alertStart);
+  const alertBlock = source.slice(alertStart, alertEnd)
+    .replace(/\(ENUM_TIMEFRAMES\)/g, "")
+    .replace(/\b(?:int|string|double|bool)\s+/g, "let ");
+  const alertContext = {
+    IndicatorDataPending: false, ContextDataPending: true, currentBarEntrySignal: true,
+    EntryAlertArmedBarTime: 100, LastEntryAlertBarTime: 0,
+    LastExitProcessedBarTime: 0, time: [0, 100], confirmationIndex: 1,
+    LatestSignalTime: 100, LatestSignalStatus: "n/d (HISTORIQUE)",
+    LatestSignalDirection: 1, ActiveSignalDirection: 0, ActiveSignalTime: 0,
+    InpInternalBufferOnly: false, currentBarEntryDirection: 1,
+    currentBarEntryName: "Marteau", currentBarEntryPatternIndex: 2,
+    EMPTY_VALUE: Infinity, SwRsi7: [0], SwRsi14: [1], _Symbol: "TEST", _Period: 1,
+    SwRead: () => false, SignalCanBeTracked: () => false,
+    SignalDisplayName: name => name, IsRsiStrengthened: () => false,
+    DoubleToString: String, EnumToString: () => "PERIOD_M1",
+    StringFormat: () => "entry", messages: [],
+    RaiseAlert: message => alertContext.messages.push(message),
+  };
+  vm.runInNewContext(alertBlock, alertContext);
+  vm.runInNewContext(alertBlock, alertContext);
+  assert.deepEqual(alertContext.messages, ["entry"],
+    "an informational-context failure does not suppress or duplicate a valid alert");
+  alertContext.IndicatorDataPending = true;
+  alertContext.EntryAlertArmedBarTime = alertContext.time[1] = 200;
+  vm.runInNewContext(alertBlock, alertContext);
+  assert.deepEqual(alertContext.messages, ["entry"],
+    "a required signal-data failure still blocks the alert");
+
   const start = source.indexOf("void RaiseAlert(");
   assert(start >= 0);
   const open = source.indexOf("{", start);
