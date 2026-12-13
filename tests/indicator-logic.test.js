@@ -131,7 +131,7 @@ for (const path of paths) {
     SYMBOL_TRADE_TICK_SIZE: 1,
     tickSize: 0.00001,
     SymbolInfoDouble: () => context.tickSize,
-    ReportDataIssue: () => { context.dataIssue = true; },
+    ReportContextIssue: () => { context.dataIssue = true; },
     MathCeil: Math.ceil,
     MathFloor: Math.floor,
     NormalizeDouble: (value, digits) => Number(value.toFixed(digits)),

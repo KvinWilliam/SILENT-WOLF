@@ -354,7 +354,11 @@ for (const path of [
   gui.UpdateDelayedStructuralMarker();
   assert.deepEqual(gui.position, [110, 11], "marker is anchored at the structural extreme");
   assert.match(gui.tooltip, /confirmation 160/, "actual release time remains visible");
-  assert.match(calculate, /int delayedExtreme = StructuralExtremeIndex\[i\];[\s\S]*?LatestDelayedExtremeTime = time\[delayedExtreme\];[\s\S]*?low\[delayedExtreme\] - InpArrowOffsetPoints \* _Point[\s\S]*?high\[delayedExtreme\] \+ InpArrowOffsetPoints \* _Point/);
+  assert.match(calculate, /int delayedExtreme = StructuralExtremeIndex\[i\];[\s\S]*?LatestDelayedExtremeTime = time\[delayedExtreme\];[\s\S]*?low\[delayedExtreme\] - AdaptiveArrowOffset\(high\[delayedExtreme\] - low\[delayedExtreme\]\)[\s\S]*?high\[delayedExtreme\] \+ AdaptiveArrowOffset\(high\[delayedExtreme\] - low\[delayedExtreme\]\)/);
+  const offsetCode = extract(source, "double", "AdaptiveArrowOffset")
+    .replace(/double AdaptiveArrowOffset\([\s\S]*?\)\n\{/,
+      "function AdaptiveArrowOffset(candleRange)\n{")
+    .replace(/\bdouble\s+/g, "let ");
   const assignStart = calculate.indexOf("LatestDelayedRelease = confirmationCloseTime;");
   const assignEnd = calculate.indexOf("LatestDelayedName = delayedName;", assignStart)
     + "LatestDelayedName = delayedName;".length;
@@ -363,18 +367,25 @@ for (const path of [
     confirmationCloseTime: 160, delayedPatternIndex: 2, i: 1,
     StructuralExtremeIndex: [0, 3], time: [180, 140, 120, 110],
     high: [0, 0, 12, 14], low: [0, 0, 8, 6],
-    InpArrowOffsetPoints: 2, _Point: 0.1, delayedName: "pattern", delayedDirection: 1,
+    InpArrowOffsetRangeRatio: 0.1, _Point: 0.1, _Symbol: "X",
+    SYMBOL_TRADE_TICK_SIZE: 1, SymbolInfoDouble: () => 0.1, MathMax: Math.max,
+    delayedName: "pattern", delayedDirection: 1,
     LatestDelayedRelease: 0, LatestDelayedPattern: 0, LatestDelayedExtremeTime: 0,
     LatestDelayedPrice: 0, LatestDelayedDirection: 0, LatestDelayedName: "",
   };
   vm.createContext(delayedAssignment);
+  vm.runInContext(offsetCode, delayedAssignment);
+  assert.equal(delayedAssignment.AdaptiveArrowOffset(10), 1,
+    "arrow offset scales with candle range");
+  assert.equal(delayedAssignment.AdaptiveArrowOffset(0.5), 0.1,
+    "arrow offset never falls below one tick");
   vm.runInContext(assignCode, delayedAssignment);
   assert.equal(delayedAssignment.LatestDelayedExtremeTime, 110);
-  assert.equal(delayedAssignment.LatestDelayedPrice, 5.8, "buy marks structural low with offset");
+  assert.equal(delayedAssignment.LatestDelayedPrice, 5.2, "buy marks structural low with adaptive offset");
   assert.equal(delayedAssignment.LatestDelayedRelease, 160);
   delayedAssignment.delayedDirection = -1;
   vm.runInContext(assignCode.replace("let delayedExtreme", "delayedExtreme"), delayedAssignment);
-  assert.equal(delayedAssignment.LatestDelayedPrice, 14.2, "sell marks structural high with offset");
+  assert.equal(delayedAssignment.LatestDelayedPrice, 14.8, "sell marks structural high with adaptive offset");
   assert.doesNotMatch(assignCode, /Buffer|Trade\./, "informational marker does not publish an order");
   for (const fail of ["create", "move", "integer-2", "integer-3", "integer-4", "integer-5", "tooltip"]) {
     Object.assign(gui, { fail, present: false, SignalsDirty: false, logs: [] });

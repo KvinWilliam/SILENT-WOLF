@@ -78,10 +78,9 @@ for (const path of [
   }
   for (const [direction, name, good, bad] of [
     [1, "Trois soldats blancs", 15, 14], [-1, "Trois corbeaux noirs", 5, 6],
-    [1, "Inside bar continuation", 14, 13], [-1, "Inside bar continuation", 6, 7],
     [1, "Continuation : gap", 14, 13], [-1, "Continuation : gap", 6, 7],
   ]) {
-    const length = name.startsWith("Inside") || name.startsWith("Continuation : ") ? 2 : 3;
+    const length = name.startsWith("Continuation : ") ? 2 : 3;
     assert.equal(check(direction, name, length, good), true, `${name}: accepted`);
     assert.equal(ctx.pinCalls, 0, `${name}: no artificial pin requirement`);
     assert.equal(check(direction, name, length, bad), false, `${name}: breakout required`);

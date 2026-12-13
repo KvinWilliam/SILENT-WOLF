@@ -94,7 +94,7 @@ enum ENUM_INDICATOR_READ
 input bool   InpInternalBufferOnly  = false;     // Instance interne de surveillance multi-TF
 input long   InpInternalSourceChartId = 0;       // Graphique source des zones pour les lecteurs internes
 input double InpWickBodyRatio       = 2.0;       // Dominant wick / body: strictly greater than this ratio
-input int    InpArrowOffsetPoints    = 20;        // Arrow distance from candle, in points
+input double InpArrowOffsetRangeRatio = 0.10;      // Automatic arrow distance as a fraction of candle range
 input string InpBullishZonePrefix    = "Zone_Haussière_"; // Préfixe des zones d'achat
 input string InpBearishZonePrefix    = "Zone_Baissière_"; // Préfixe des zones de vente
 input bool   InpExtendZonesRight     = true;      // Zone active après son bord droit
@@ -113,7 +113,6 @@ input bool   InpEnablePush           = true;     // Requires MT5 notifications c
 input bool   InpEnableAlertPopup     = true;     // C9 : fenêtre Alert() du terminal
 input bool   InpEnableEmail          = false;    // C9 : SendMail (onglet Email du terminal)
 input double InpHaramiCrossMaxBodyRatio = 0.10; // Corps du doji / amplitude maximale
-input bool   InpPiercingBeforeHarami = false;    // C2 : Pénétrante/Nuage noir testés avant Harami
 input bool   InpRejectIfStopTouched  = true;     // C3 : invalider si la confirmation touche le stop
 input bool   InpRequireCloseBeyondPattern = true; // C4 : clôture au-delà du pattern, tous types
 input double InpMinRangeAtr          = 0.0;      // C6 : range mini de la pin bar en ATR (0 = off)
@@ -741,6 +740,145 @@ bool SwDeleteLegacyOverlays(const string autoPrefix, const string equalPrefix,
 
 #endif
 // END INLINE SilentWolfLegacyCleanup.mqh
+// BEGIN INLINE SilentWolfPreviousDailyLevels.mqh
+#ifndef SILENT_WOLF_PREVIOUS_DAILY_LEVELS_MQH
+#define SILENT_WOLF_PREVIOUS_DAILY_LEVELS_MQH
+
+bool SwSetPreviousDailyLevel(const string name, const double price,
+                             const bool liquidated)
+{
+   if(ObjectFind(0, name) < 0)
+   {
+      ResetLastError();
+      if(!ObjectCreate(0, name, OBJ_HLINE, 0, 0, price))
+      {
+         Print("SilentWolf : impossible de créer le niveau journalier ", name,
+               ". Erreur: ", GetLastError());
+         return false;
+      }
+   }
+   else
+   {
+      long type;
+      if(!ObjectGetInteger(0, name, OBJPROP_TYPE, 0, type) || type != OBJ_HLINE)
+      {
+         Print("SilentWolf : le niveau journalier ", name,
+               " existe avec un type inattendu. Erreur: ", GetLastError());
+         return false;
+      }
+   }
+
+   bool ok = true;
+   ok = ObjectSetDouble(0, name, OBJPROP_PRICE, price) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_COLOR,
+                         liquidated ? clrRed : clrBlue) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_DOT) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_WIDTH, 1) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_HIDDEN, true) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_SELECTED, false) && ok;
+   if(!ok)
+      Print("SilentWolf : impossible de mettre à jour le niveau journalier ",
+            name, ". Erreur: ", GetLastError());
+   return ok;
+}
+
+bool SwSetPreviousDailyVerticalMarker(const string name,
+                                      const datetime previousDailyTime)
+{
+   if(ObjectFind(0, name) < 0)
+   {
+      ResetLastError();
+      if(!ObjectCreate(0, name, OBJ_VLINE, 0, previousDailyTime, 0))
+      {
+         Print("SilentWolf : impossible de créer le marqueur Previous Daily ",
+               name, ". Erreur: ", GetLastError());
+         return false;
+      }
+   }
+   else
+   {
+      long type;
+      if(!ObjectGetInteger(0, name, OBJPROP_TYPE, 0, type) || type != OBJ_VLINE)
+      {
+         Print("SilentWolf : le marqueur Previous Daily ", name,
+               " existe avec un type inattendu. Erreur: ", GetLastError());
+         return false;
+      }
+   }
+
+   bool ok = ObjectSetInteger(0, name, OBJPROP_TIME, previousDailyTime);
+   ok = ObjectSetInteger(0, name, OBJPROP_COLOR, clrSilver) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_DOT) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_WIDTH, 1) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_HIDDEN, true) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false) && ok;
+   ok = ObjectSetInteger(0, name, OBJPROP_SELECTED, false) && ok;
+   if(!ok)
+      Print("SilentWolf : impossible de mettre à jour le marqueur Previous Daily ",
+            name, ". Erreur: ", GetLastError());
+   return ok;
+}
+
+void SwUpdatePreviousDailyLevels(const string prefix)
+{
+   MqlRates daily[];
+   ArraySetAsSeries(daily, true);
+   ResetLastError();
+   int copied = CopyRates(_Symbol, PERIOD_D1, 0, 2, daily);
+   if(copied != 2)
+   {
+      Print("SilentWolf : données D1 insuffisantes pour les niveaux précédents. Barres copiées: ",
+            copied, ". Erreur: ", GetLastError());
+      return;
+   }
+
+   double previousHigh = daily[1].high;
+   double previousLow = daily[1].low;
+   double todayHigh = daily[0].high;
+   double todayLow = daily[0].low;
+   if(!MathIsValidNumber(previousHigh) || !MathIsValidNumber(previousLow)
+      || !MathIsValidNumber(todayHigh) || !MathIsValidNumber(todayLow)
+      || previousHigh == EMPTY_VALUE || previousLow == EMPTY_VALUE
+      || todayHigh == EMPTY_VALUE || todayLow == EMPTY_VALUE
+      || previousHigh <= previousLow || todayHigh < todayLow)
+   {
+      Print("SilentWolf : valeurs OHLC D1 invalides pour les niveaux précédents.");
+      return;
+   }
+
+   double midpoint = previousLow + (previousHigh - previousLow) / 2.0;
+   bool highLiquidated = todayHigh >= previousHigh;
+   bool lowLiquidated = todayLow <= previousLow;
+   bool midpointTouched = todayLow <= midpoint && todayHigh >= midpoint;
+
+   bool ok = SwSetPreviousDailyVerticalMarker(prefix + "PreviousDaily",
+                                               daily[1].time);
+   ok = SwSetPreviousDailyLevel(prefix + "High", previousHigh, highLiquidated) && ok;
+   ok = SwSetPreviousDailyLevel(prefix + "Low", previousLow, lowLiquidated) && ok;
+   ok = SwSetPreviousDailyLevel(prefix + "Midpoint", midpoint, midpointTouched) && ok;
+   if(!ok)
+      Print("SilentWolf : au moins un niveau journalier n'a pas été mis à jour.");
+}
+
+void SwDeletePreviousDailyLevels(const string prefix)
+{
+   string names[4] = {prefix + "High", prefix + "Low", prefix + "Midpoint",
+                      prefix + "PreviousDaily"};
+   for(int i = 0; i < ArraySize(names); ++i)
+   {
+      if(ObjectFind(0, names[i]) >= 0)
+      {
+         ResetLastError();
+         if(!ObjectDelete(0, names[i]))
+            Print("SilentWolf : impossible de supprimer le niveau journalier ",
+                  names[i], ". Erreur: ", GetLastError());
+      }
+   }
+}
+
+#endif
+// END INLINE SilentWolfPreviousDailyLevels.mqh
 int StructuralReleaseOverride = -1;
 datetime StructuralHistoryStart = 0;
 datetime StructuralNextOldestTime = 0;
@@ -780,9 +918,11 @@ int LatestPatternLength = 0;
 double LatestStopPrice = EMPTY_VALUE;      // C12
 bool PendingNewBarAlert = false;           // C8
 bool IndicatorDataPending = false;         // C10
+bool ContextDataPending = false;
 int HistoricalSignalGapIndex = 0;
 ulong NextDataRetryMs = 0;
 datetime LastDataWarningTime = 0;          // C10
+datetime LastContextWarningTime = 0;
 datetime LastSoundWarningTime = 0;         // C9
 datetime LastEntryAlertBarTime = 0;        // P3 : dernière barre alertée en ENTRÉE
 datetime LastExitProcessedBarTime = 0;     // Dernière barre de sortie traitée
@@ -1449,6 +1589,18 @@ void ReportDataIssue(const string context)
    }
 }
 
+void ReportContextIssue(const string context)
+{
+   ContextDataPending = true;
+   datetime now = TimeCurrent();
+   if(LastContextWarningTime == 0 || now - LastContextWarningTime >= 60)
+   {
+      LastContextWarningTime = now;
+      Print("Données de contexte indisponibles (", context, "). Erreur: ",
+            GetLastError(), ". Nouvelle tentative différée au prochain tick.");
+   }
+}
+
 void ReportSignalReadFailure(const string context, const int confirmationIndex)
 {
    if(confirmationIndex > 1)
@@ -1462,7 +1614,8 @@ void ReportSignalReadFailure(const string context, const int confirmationIndex)
 
 bool IndicatorRetryDue()
 {
-   return IndicatorDataPending && GetTickCount64() >= NextDataRetryMs;
+   return (IndicatorDataPending || ContextDataPending)
+          && GetTickCount64() >= NextDataRetryMs;
 }
 
 // SilentWolf: contexte informatif sur le TF du graphique.
@@ -1725,7 +1878,7 @@ string SwRsiAt(const datetime at, double &rsi7, double &rsi14)
    bool slowReady = SwRead(SwRsi14[0], shift, rsi14);
    if(!fastReady || !slowReady)
    {
-      if(shift <= 1) ReportDataIssue("RSI de confirmation");
+      if(shift <= 1) ReportContextIssue("RSI de confirmation");
       return "n/d";
    }
    string state = "RANGE";
@@ -1810,7 +1963,7 @@ string SwDivergenceAt(const datetime at, string &rsi7, string &rsi14)
    ArraySetAsSeries(bars, true);
    if(CopyRates(_Symbol, _Period, shift, count, bars) != count)
    {
-      if(shift <= 1) ReportDataIssue("historique divergence RSI");
+      if(shift <= 1) ReportContextIssue("historique divergence RSI");
       return "7:n/d 14:n/d";
    }
    rsi7 = SwDivergenceFor(SwRsi7[0], bars, shift);
@@ -2382,7 +2535,7 @@ bool FindThreeContinuation(const int i, const int rates_total,
 
 bool IsContinuationName(const string name)
 {
-   return StringFind(name, "Continuation : ") == 0 || name == "Inside bar continuation"
+   return StringFind(name, "Continuation : ") == 0
           || name == "Trois soldats blancs" || name == "Trois corbeaux noirs";
 }
 
@@ -2442,19 +2595,6 @@ bool FindPattern(const int i, const int rates_total,
          patternName = "Englobante baissiere";
          return true;
       }
-      if(InpPiercingBeforeHarami)
-      {
-         if(IsPiercingLine(i, open, close))
-         {
-            direction = 1; patternLength = 2; patternName = "Penetrante haussiere";
-            return true;
-         }
-         if(IsDarkCloudCover(i, open, close))
-         {
-            direction = -1; patternLength = 2; patternName = "Nuage noir";
-            return true;
-         }
-      }
       if(IsBullishHarami(i, open, close))
       {
          direction = 1; patternLength = 2; patternName = "Harami haussier";
@@ -2465,18 +2605,15 @@ bool FindPattern(const int i, const int rates_total,
          direction = -1; patternLength = 2; patternName = "Harami baissier";
          return true;
       }
-      if(!InpPiercingBeforeHarami)
+      if(IsPiercingLine(i, open, close))
       {
-         if(IsPiercingLine(i, open, close))
-         {
-            direction = 1; patternLength = 2; patternName = "Penetrante haussiere";
-            return true;
-         }
-         if(IsDarkCloudCover(i, open, close))
-         {
-            direction = -1; patternLength = 2; patternName = "Nuage noir";
-            return true;
-         }
+         direction = 1; patternLength = 2; patternName = "Penetrante haussiere";
+         return true;
+      }
+      if(IsDarkCloudCover(i, open, close))
+      {
+         direction = -1; patternLength = 2; patternName = "Nuage noir";
+         return true;
       }
    }
 
@@ -2749,6 +2886,9 @@ bool FindSinglePinBar(const int i, const int rates_total,
    double range = CandleRange(i, high, low);
    if(range <= 0.0)
       return false;
+   double tick = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tick <= 0.0)
+      tick = _Point;
    double ratioBody = EffectiveBody(body);
 
    double upper = UpperWick(i, open, close, high);
@@ -2761,6 +2901,8 @@ bool FindSinglePinBar(const int i, const int rates_total,
       && bodyLow > midpoint;
    bool upperWickPin = upper > InpWickBodyRatio * ratioBody
       && bodyHigh < midpoint;
+   bool dragonflyDoji = body <= tick && upper <= tick && lower > range * 0.5;
+   bool gravestoneDoji = body <= tick && lower <= tick && upper > range * 0.5;
 
    if(!lowerWickPin && !upperWickPin)
       return false;
@@ -2782,16 +2924,13 @@ bool FindSinglePinBar(const int i, const int rates_total,
       return false;
    }
 
-   if((patternSwingDirection > 0 && !lowerWickPin)
-      || (patternSwingDirection < 0 && !upperWickPin))
-   {
-      CandidateRejection = REJECT_GEOMETRY;
-      return false;
-   }
    direction = patternSwingDirection;
-   bool doji = body <= InpHaramiCrossMaxBodyRatio * range;
-   patternName = direction > 0 ? (doji ? "Doji dragon" : "Marteau")
-                               : (doji ? "Doji pierre tombale" : "Etoile filante");
+   if(direction > 0)
+      patternName = lowerWickPin ? (dragonflyDoji ? "Doji dragon" : "Marteau")
+                                 : "Marteau inversé";
+   else
+      patternName = upperWickPin ? (gravestoneDoji ? "Doji pierre tombale" : "Etoile filante")
+                                 : "Pendu";
    return true;
 }
 
@@ -2811,11 +2950,18 @@ bool IsConfirmedPinBar(const int i, const int patternLength,
    double range = fusedHigh - fusedLow;
    if(range <= 0.0)
       return false;
+   double tick = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tick <= 0.0)
+      tick = _Point;
    double ratioBody = EffectiveBody(body);
 
    double midpoint = (fusedHigh + fusedLow) / 2.0;
    double upper = fusedHigh - MathMax(fusedOpen, fusedClose);
    double lower = MathMin(fusedOpen, fusedClose) - fusedLow;
+   bool dragonflyDoji = patternLength == 1 && body <= tick && upper <= tick
+                        && lower > range * 0.5;
+   bool gravestoneDoji = patternLength == 1 && body <= tick && lower <= tick
+                         && upper > range * 0.5;
 
    bool lowerWickPin = fusedOpen > midpoint && fusedClose > midpoint
       && lower > InpWickBodyRatio * ratioBody;
@@ -2832,9 +2978,13 @@ bool IsConfirmedPinBar(const int i, const int patternLength,
    upperWickPin = upperWickPin && PassesWickGeometry(upper, lower, range);
 
    if(direction > 0 && lowerWickPin && lower > range * 0.5)
-      pinShape = "Marteau";
+      pinShape = dragonflyDoji ? "Doji dragon" : "Marteau";
+   else if(direction > 0 && upperWickPin && upper > range * 0.5)
+      pinShape = "Marteau inversé";
    else if(direction < 0 && upperWickPin && upper > range * 0.5)
-      pinShape = "Etoile filante";
+      pinShape = gravestoneDoji ? "Doji pierre tombale" : "Etoile filante";
+   else if(direction < 0 && lowerWickPin && lower > range * 0.5)
+      pinShape = "Pendu";
 
    return pinShape != "";
 }
@@ -3300,7 +3450,7 @@ double ContextTargetPrice(const double entry, const double stop, const int direc
          double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
          if(!MathIsValidNumber(tickSize) || tickSize <= 0.0)
          {
-            ReportDataIssue("taille du tick pour TP");
+            ReportContextIssue("taille du tick pour TP");
             return EMPTY_VALUE;
          }
          double rawTarget = entry + direction * minimumDistance;
@@ -3335,7 +3485,7 @@ bool ContextTargetsAtSignal(const double entry, const double stop, const int dir
       int shift = iBarShift(_Symbol, periods[i], confirmationCloseTime, false);
       if(shift < 0)
       {
-         if(confirmationIndex <= 1) ReportDataIssue("Open/clôture précédente " + periodNames[i]);
+         if(confirmationIndex <= 1) ReportContextIssue("Open/clôture précédente " + periodNames[i]);
          levelsComplete = false;
          continue;
       }
@@ -3347,7 +3497,7 @@ bool ContextTargetsAtSignal(const double entry, const double stop, const int dir
          levels[levelCount++] = currentPeriod[0].open;
       else
       {
-         if(confirmationIndex <= 1) ReportDataIssue("Open " + periodNames[i]);
+         if(confirmationIndex <= 1) ReportContextIssue("Open " + periodNames[i]);
          levelsComplete = false;
       }
 
@@ -3356,7 +3506,7 @@ bool ContextTargetsAtSignal(const double entry, const double stop, const int dir
          levels[levelCount++] = previousPeriod[0].close;
       else
       {
-         if(confirmationIndex <= 1) ReportDataIssue("clôture précédente " + periodNames[i]);
+         if(confirmationIndex <= 1) ReportContextIssue("clôture précédente " + periodNames[i]);
          levelsComplete = false;
       }
    }
@@ -3509,6 +3659,7 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
    bool mergedPattern = FindPattern(patternIndex, rates_total, open, high, low,
                                     close, allowInsideBar,
                                     direction, patternLength, patternName);
+   bool mergedInsideBar = mergedPattern && IsInsideBarName(patternName);
    if(mergedPattern)
    {
       CandidatePatternFound = true;
@@ -3546,20 +3697,6 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
                                         fusedShape, stopPrice))
       {
          mergedAccepted = false;
-         if(applyStopCheck && patternName == "Inside bar")
-         {
-            string continuationShape = "";
-            if(IsConfirmedSignalCandidate(confirmationIndex, rates_total, time,
-                                          open, high, low, close, requireZone,
-                                          applyStopCheck, patternIndex,
-                                          patternLength, direction, "Inside bar continuation",
-                                          continuationShape, stopPrice))
-            {
-               patternName = "Inside bar continuation";
-               fusedShape = continuationShape;
-               mergedAccepted = true;
-            }
-         }
       }
 
       if(mergedAccepted)
@@ -3574,6 +3711,35 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
       patternLength = 0;
       patternName = "";
       stopPrice = EMPTY_VALUE;
+   }
+
+   // Step 3: when neither a single-candle nor a named two-candle reversal
+   // passed validation, test the two-candle fusion, including inside bars.
+   if(applyStopCheck && !mergedInsideBar && patternIndex + 1 < rates_total)
+   {
+      int fusionDirection;
+      if(FindPatternSwingDirection(patternIndex, 2, rates_total, high, low,
+                                   fusionDirection))
+      {
+         direction = fusionDirection;
+         patternLength = 2;
+         patternName = "Fusion sans pattern";
+         string unclassifiedShape;
+         if(IsConfirmedSignalCandidate(confirmationIndex, rates_total, time,
+                                       open, high, low, close, requireZone,
+                                       applyStopCheck, patternIndex, patternLength,
+                                       direction, patternName, unclassifiedShape, stopPrice))
+         {
+            CandidatePatternFound = true;
+            patternName += " - " + unclassifiedShape;
+            signalPatternIndex = patternIndex;
+            return true;
+         }
+         direction = 0;
+         patternLength = 0;
+         patternName = "";
+         stopPrice = EMPTY_VALUE;
+      }
    }
 
    bool threePattern = applyStopCheck
@@ -3631,32 +3797,7 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
       stopPrice = EMPTY_VALUE;
    }
 
-   if(!applyStopCheck || mergedPattern || threePattern || otherPattern || patternIndex + 1 >= rates_total)
-      return false;
-
-   int recognizedDirection, recognizedLength;
-   string recognizedName;
-   if(FindPattern(patternIndex, rates_total, open, high, low, close, true,
-                  recognizedDirection, recognizedLength, recognizedName))
-      return false;
-
-   patternLength = 2;
-   if(!FindPatternSwingDirection(patternIndex, patternLength, rates_total,
-                                 high, low, direction))
-      return false;
-
-   patternName = "Fusion sans pattern";
-   string unclassifiedShape;
-   if(!IsConfirmedSignalCandidate(confirmationIndex, rates_total, time,
-                                  open, high, low, close, requireZone,
-                                  applyStopCheck, patternIndex, patternLength,
-                                  direction, patternName, unclassifiedShape, stopPrice))
-      return false;
-
-   CandidatePatternFound = true;
-   patternName += " - " + unclassifiedShape;
-   signalPatternIndex = patternIndex;
-   return true;
+   return false;
 }
 
 // Informational only: validate the original pattern and its immediate
@@ -3941,6 +4082,14 @@ string TableLabelCellText(const int field)
 
 const string AutoLiquidityPrefix = "SilentWolfAutoLiquidityForex_";
 
+double AdaptiveArrowOffset(const double candleRange)
+{
+   double tick = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tick <= 0.0)
+      tick = _Point;
+   return MathMax(tick, MathMax(0.0, candleRange) * InpArrowOffsetRangeRatio);
+}
+
 void UpdatePatternArrow(const int signal, const int length, const int direction, const int rates_total,
                         const datetime &time[], const double &high[], const double &low[])
 {
@@ -3955,8 +4104,9 @@ void UpdatePatternArrow(const int signal, const int length, const int direction,
    for(int i = extremum + 1; i <= last; ++i)
       if(direction > 0 ? low[i] < low[extremum] : high[i] > high[extremum])
          extremum = i;
-   double price = direction > 0 ? low[extremum] - InpArrowOffsetPoints * _Point
-                                : high[extremum] + InpArrowOffsetPoints * _Point;
+   double offset = AdaptiveArrowOffset(high[extremum] - low[extremum]);
+   double price = direction > 0 ? low[extremum] - offset
+                                : high[extremum] + offset;
    if(ObjectFind(0, name) < 0 && !ObjectCreate(0, name, OBJ_ARROW, 0, time[extremum], price))
    {
       Print("SilentWolf : impossible de créer la flèche du pattern : ", GetLastError());
@@ -5049,10 +5199,10 @@ bool PrepareMultiAlertParameters()
    MqlParam parameters[];
    int count = IndicatorParameters(visual, kind, parameters);
    IndicatorRelease(visual);
-   if(kind != IND_CUSTOM || count < 43 || ArraySize(parameters) < count
+   if(kind != IND_CUSTOM || count < 42 || ArraySize(parameters) < count
       || parameters[0].type != TYPE_STRING || parameters[1].type != TYPE_BOOL
-      || parameters[2].type != TYPE_LONG || parameters[38].type != TYPE_STRING
-      || parameters[39].type != TYPE_BOOL || parameters[40].type != TYPE_INT
+      || parameters[2].type != TYPE_LONG || parameters[37].type != TYPE_STRING
+      || parameters[38].type != TYPE_BOOL || parameters[39].type != TYPE_INT
       || parameters[count - 2].type != TYPE_INT
       || parameters[count - 1].type != TYPE_INT || parameters[1].integer_value != 0)
    {
@@ -5068,7 +5218,7 @@ bool PrepareMultiAlertParameters()
    parameters[0].string_value = path;
    parameters[1].integer_value = 1;
    parameters[2].integer_value = ChartID();
-   parameters[39].integer_value = 1;
+   parameters[38].integer_value = 1;
    if(ArrayResize(MultiAlertParameters, count) != count)
    {
       ArrayResize(MultiAlertParameters, 0);
@@ -5167,7 +5317,7 @@ int OnInit()
       Print("Préfixes de zones invalides : ils doivent être non vides et distincts, sans chevauchement.");
       return INIT_PARAMETERS_INCORRECT;
    }
-   if(InpWickBodyRatio <= 0.0 || InpArrowOffsetPoints < 0
+   if(InpWickBodyRatio <= 0.0 || InpArrowOffsetRangeRatio < 0.0
       || (InpStructureBreakMode != SW_STRUCTURE_BREAK_CLOSE
           && InpStructureBreakMode != SW_STRUCTURE_BREAK_WICK)
       || InpStopBufferPoints < 0.0
@@ -5348,6 +5498,8 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    ArraySetAsSeries(high, true);
    ArraySetAsSeries(low, true);
    ArraySetAsSeries(close, true);
+   if(!InpInternalBufferOnly)
+      SwUpdatePreviousDailyLevels("SilentWolfPreviousDailyForex_");
 
    if(!SwSupportsSignals())
    {
@@ -5524,6 +5676,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    }
    SignalsDirty = false;
    IndicatorDataPending = false;
+   ContextDataPending = false;
    HistoricalSignalGapIndex = 0;
    LatestSignalTime = 0;
    LatestSignalStatus = "--";
@@ -5584,8 +5737,8 @@ int OnCalculate(const int rates_total, const int prev_calculated,
             int delayedExtreme = StructuralExtremeIndex[i];
             LatestDelayedExtremeTime = time[delayedExtreme];
             LatestDelayedPrice = delayedDirection > 0
-                                 ? low[delayedExtreme] - InpArrowOffsetPoints * _Point
-                                 : high[delayedExtreme] + InpArrowOffsetPoints * _Point;
+                                 ? low[delayedExtreme] - AdaptiveArrowOffset(high[delayedExtreme] - low[delayedExtreme])
+                                 : high[delayedExtreme] + AdaptiveArrowOffset(high[delayedExtreme] - low[delayedExtreme]);
             LatestDelayedDirection = delayedDirection;
             LatestDelayedName = delayedName;
          }
@@ -5859,9 +6012,11 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    if(latestSignalIndex >= 1)
    {
       if(LatestSignalDirection > 0)
-         BullishBuffer[latestSignalIndex] = low[latestSignalIndex] - InpArrowOffsetPoints * _Point;
+         BullishBuffer[latestSignalIndex] = low[latestSignalIndex]
+                                            - AdaptiveArrowOffset(high[latestSignalIndex] - low[latestSignalIndex]);
       else
-         BearishBuffer[latestSignalIndex] = high[latestSignalIndex] + InpArrowOffsetPoints * _Point;
+         BearishBuffer[latestSignalIndex] = high[latestSignalIndex]
+                                            + AdaptiveArrowOffset(high[latestSignalIndex] - low[latestSignalIndex]);
    }
 
    // C-R1 : consommation de l'armement quand la passe s'achève sans alerte
@@ -5872,7 +6027,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    if(EntryAlertArmedBarTime == time[confirmationIndex] && !IndicatorDataPending)
       EntryAlertArmedBarTime = 0;
 
-   if(IndicatorDataPending)
+   if(IndicatorDataPending || ContextDataPending)
       NextDataRetryMs = GetTickCount64() + 5000;
    else
       NextDataRetryMs = 0;
@@ -6003,6 +6158,8 @@ void OnDeinit(const int reason)
    EventKillTimer();
    SwReleaseHandles();
    ReleaseMultiAlerts();
+   if(!InpInternalBufferOnly)
+      SwDeletePreviousDailyLevels("SilentWolfPreviousDailyForex_");
    if(InpInternalBufferOnly)
    {
       if(AtrHandle != INVALID_HANDLE)
