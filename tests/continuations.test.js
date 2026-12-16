@@ -46,8 +46,9 @@ for (const path of [
     InpRequireCloseBeyondPattern: false, InpRejectIfStopTouched: false,
     REJECT_SWING: 1, REJECT_GEOMETRY: 2, REJECT_CONFIRMATION: 3,
     REJECT_ZONE: 4, REJECT_DATA: 5, REJECT_STOP: 6,
-    cfg: { trend: true, zone: true, follow: true, stopOk: true, pin: false }, pinCalls: 0,
+    cfg: { trend: true, zone: true, follow: true, stopOk: true, pin: false, force: true }, pinCalls: 0,
     HasContinuationTrend: () => ctx.cfg.trend,
+    SwEntryForceTrend: () => ctx.cfg.force,
     IsConfirmedPinBar: () => { ctx.pinCalls++; return ctx.cfg.pin; },
     PassesMinRangeFilter: () => true,
     IsFollowThroughCandle: () => ctx.cfg.follow,
@@ -69,7 +70,7 @@ for (const path of [
   assert.equal(ctx.FindThreeContinuation(2, 5, downO, [0, 0, 5, 9, 7]), false,
     "all three candles must point in the same direction");
   function check(direction, patternName, length, confirmationClose, cfg = {}) {
-    Object.assign(ctx.cfg, { trend: true, zone: true, follow: true, stopOk: true, pin: false }, cfg);
+    Object.assign(ctx.cfg, { trend: true, zone: true, follow: true, stopOk: true, pin: false, force: true }, cfg);
     ctx.pinCalls = 0;
     const highs = [0, 0, 12, 13, 14], lows = [0, 0, 8, 7, 6];
     const close = [0, confirmationClose, 10, 10, 10];
@@ -88,6 +89,7 @@ for (const path of [
     assert.equal(check(direction, name, length, good, { zone: false }), false, `${name}: zone required`);
     assert.equal(check(direction, name, length, good, { follow: false }), false, `${name}: confirmation required`);
     assert.equal(check(direction, name, length, good, { stopOk: false }), false, `${name}: valid stop required`);
+    assert.equal(check(direction, name, length, good, { force: false }), false, `${name}: FI trend required`);
   }
   for (const [direction, good, bad] of [[1, 14, 13], [-1, 6, 7]]) {
     assert.equal(check(direction, "Inside bar", 2, good, { trend: false, pin: true }), true,

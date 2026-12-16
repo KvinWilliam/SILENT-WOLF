@@ -55,10 +55,12 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     .replace(/ContextTargetsAtSignal\(LatestEntry1Price,[\s\S]*?LatestTakeProfit2\);/,
       "(LatestTakeProfit1 = target1, LatestTakeProfit2 = target2, true);")
     .replace(/\(double\)/g, "")
-    .replace(/\b(?:ENUM_INDICATOR_READ|datetime|bool|string|int|double)\s+/g, "let ");
+    .replace(/\b(?:ENUM_INDICATOR_READ|datetime|bool|string|int|double|ulong)\s+/g, "let ");
   const context = {
     candidates, statuses, exits, missing: options.missing || [], EMPTY_VALUE: Infinity, target1: 110, target2: 130,
     InpInternalBufferOnly: true, InpInternalVisualAlerts: false,
+    SwPublishReplayBar: () => {},
+    replayPreviousTime: 0, replayPreviousDirection: 0, replayPreviousKnown: true,
     ChartZones: hasZones ? [{}] : [], ArraySize: values => values.length, MathAbs: Math.abs,
     ApplyZoneHistoryUntil: () => true,
     time: Array.from({ length: 20 }, (_, i) => 100 - i),
@@ -70,7 +72,7 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     ActiveSignalTime: 0, ActiveSignalDirection: 0,
     PositionStateInitialized: options.initialized ?? true, IndicatorDataPending: false,
     REJECT_NONE: 0, INDICATOR_READ_PENDING: 1,
-    HistoricalSignalGapIndex: 0, StringFind: (text, part) => text.indexOf(part),
+    HistoricalSignalGapIndex: 0, SignalReadFailureSerial: 0, StringFind: (text, part) => text.indexOf(part),
     IsConfirmedSwingPivot: () => pivot, EstimateLoss: () => 1,
     EffectiveMaxSignalAgeBars: () => options.maxAge ?? 1,
     ReportDataIssue: () => {},
@@ -382,9 +384,9 @@ for (const path of paths) {
   assert(!/VWAP|Vwap|vwap/.test(source));
   assert.equal((source.match(/BullishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
   assert.equal((source.match(/BearishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
-  assert(source.includes("#property indicator_buffers 3"));
-  assert(source.includes("#property indicator_plots   2"));
-  assert.equal((source.match(/SetIndexBuffer\([0-9],/g) || []).length, 3);
+  assert(source.includes("#property indicator_buffers 5"));
+  assert(source.includes("#property indicator_plots   5"));
+  assert.equal((source.match(/SetIndexBuffer\([0-9],/g) || []).length, 5);
   assert.match(source, /SetIndexBuffer\(2, SignalReadyBuffer, INDICATOR_DATA\)/);
   assert.doesNotMatch(source, /Signal(?:Entry|Stop|Tp1|Tp2|Force|ZoneVersion|ZoneWriter)Buffer/);
   assert.doesNotMatch(source, /SwSignalStrengthScore|SwLatestSignalStrength/);

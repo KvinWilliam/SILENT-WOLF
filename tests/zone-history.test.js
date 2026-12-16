@@ -87,7 +87,7 @@ for (const path of [
     ReportDataIssue: () => { ctx.failed = true; },
     DelayedZoneConfirmationTime: 0, DelayedZoneReleaseTime: 0,
     DelayedObservationStart: 1, StructuralReleaseOverride: -1,
-    InpInternalBufferOnly: true, InpInternalVisualAlerts: false, LiveChartZones: [],
+    InpInternalBufferOnly: true, InpInternalVisualAlerts: false, InpAlertOnZoneChange: false, LiveChartZones: [],
     PatternZoneCache1: [], PatternZoneCache2: [], PatternZoneCache3: [], PatternZoneCache4: [], PatternZoneCache5: [],
     DelayedPatternZoneCache1: [], DelayedPatternZoneCache2: [], DelayedPatternZoneCache3: [], DelayedPatternZoneCache4: [], DelayedPatternZoneCache5: [],
     patternStates: [{ cursor: 0, lastTime: 0 }, { cursor: 0, lastTime: 0 },
@@ -116,7 +116,12 @@ for (const path of [
       "function ZoneUnchangedThroughRelease(zoneId, patternStart, releaseTime)\n{")
     .replace("(last - first) / 2", "Math.floor((last - first) / 2)")
     .replace(/\bint\s+/g, "let ");
-  vm.runInContext(unchanged, ctx);
+  const confirmationMatch = extract(source, "bool", "ZoneMatchesAtConfirmation")
+    .replace(/bool ZoneMatchesAtConfirmation\([\s\S]*?\)\n\{/,
+      "function ZoneMatchesAtConfirmation(zone, patternStart, confirmationTime)\n{")
+    .replace("(last - first) / 2", "Math.floor((last - first) / 2)")
+    .replace(/\bint\s+/g, "let ");
+  vm.runInContext(unchanged + "\n" + confirmationMatch, ctx);
   vm.runInContext(historicalMatch, ctx);
   const resetCaches = () => {
     ctx.PatternZoneCache1.length = ctx.PatternZoneCache2.length = ctx.PatternZoneCache3.length = 0;
@@ -153,7 +158,23 @@ for (const path of [
   ctx.LiveChartZones = [];
   assert.equal(match(2), true, "internal reader historical replay remains unchanged");
   ctx.InpInternalVisualAlerts = true;
-  assert.equal(match(2), false, "internal alert reader respects current visual zones");
+  assert.equal(match(2), false, "a zone deleted before confirmation cannot validate the alert");
+  ctx.ZoneHistoryEvents = [{ ...record, eventTime: 100 }, { ...record, kind: 2, eventTime: 145 }];
+  assert.equal(match(2), true, "deletion after confirmation does not erase the alert");
+  ctx.ZoneHistoryEvents = [{ ...record, eventTime: 100 }, { ...record, high: 13, eventTime: 130 }];
+  assert.equal(match(2), false, "a modified zone at confirmation cannot validate the alert");
+  ctx.ZoneHistoryEvents.push({ ...record, eventTime: 135 });
+  assert.equal(match(2), true, "the original zone restored before confirmation validates the alert");
+  ctx.ZoneHistoryEvents.push({ ...record, kind: 3, eventTime: 136, id: 0 });
+  assert.equal(match(2), false, "a reset before confirmation removes the zone");
+  ctx.ZoneHistoryEvents.push({ ...record, eventTime: 137 });
+  assert.equal(match(2), true, "a zone recreated after the reset is evaluated at confirmation");
+  ctx.ZoneHistoryEvents = [{ ...record, eventTime: 100 }, { ...record, high: 13, eventTime: 130 }];
+  ctx.LiveChartZones = [{ ...record }];
+  ctx.InpAlertOnZoneChange = true;
+  assert.equal(match(2), true, "enabled zone-change reevaluation can use a restored live rectangle");
+  ctx.InpAlertOnZoneChange = false;
+  assert.equal(match(2), false, "disabled zone-change reevaluation does not use a restored rectangle");
   ctx.InpInternalVisualAlerts = false;
   assert.match(extract(source, "int", "OnCalculate"),
     /DisplayedSignalIndex\(latestSignalIndex,\s*\(fullRecalculation && \(!InpInternalBufferOnly \|\| InpInternalVisualAlerts\)\)\s*\|\| \(HistoricalSignalGapIndex > 0 && previousShift > HistoricalSignalGapIndex\)\s*\? -1 : previousShift,\s*scanOldestIndex\)/,

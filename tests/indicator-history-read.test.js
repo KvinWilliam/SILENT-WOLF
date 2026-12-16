@@ -33,7 +33,7 @@ for (const path of [
   const c = {
     INVALID_HANDLE: -1, EMPTY_VALUE: Infinity, INDICATOR_READ_PENDING: 1,
     INDICATOR_READ_UNAVAILABLE: 2, INDICATOR_READ_OK: 0,
-    HistoricalSignalGapIndex: 0, pending: false, calculated: 10, result: 2,
+    HistoricalSignalGapIndex: 0, SignalReadFailureSerial: 0, pending: false, calculated: 10, result: 2,
     BarsCalculated: () => c.calculated,
     CopyBuffer: (_, __, bar, ___, out) => {
       if (c.result === null) return -1;
@@ -59,6 +59,11 @@ for (const path of [
   c.result = Infinity;
   assert.equal(c.ReadIndicatorBuffer(1, 20, 1000, value, "ATR", true, 19), 2);
   assert.equal(c.HistoricalSignalGapIndex, 19);
+  const serial = c.SignalReadFailureSerial;
+  c.ReportSignalReadFailure("older gap", 99);
+  assert.equal(c.HistoricalSignalGapIndex, 19, "the nearest historical gap remains unchanged");
+  assert.equal(c.SignalReadFailureSerial, serial + 1,
+    "a separate failure on an older candle still marks that candle unready");
   assert.equal(c.ReadIndicatorBuffer(-1, 20, 1000, value, "ATR", true, 19), 1);
   assert.equal(c.pending, true, "a globally invalid handle still blocks signals");
   const targets = extract(source, "ContextTargetsAtSignal");

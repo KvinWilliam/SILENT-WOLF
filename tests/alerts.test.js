@@ -10,14 +10,15 @@ for (const path of [
   const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
   const alertModule = /\/\/ BEGIN INLINE SilentWolfMultiAlerts\.mqh[\s\S]*?\/\/ END INLINE SilentWolfMultiAlerts\.mqh/;
   assert.match(source, alertModule);
-  assert.equal((source.replace(alertModule, "").match(/\bRaiseAlert\(message\);/g) || []).length, 1);
+  assert.equal((source.replace(alertModule, "").match(/\bRaiseAlert\(message\);/g) || []).length, 0,
+    "entry notifications are dispatched by the replay reader");
   const exitStart = source.indexOf("if(LastExitProcessedBarTime != time[confirmationIndex])");
   const entryStart = source.indexOf("// P3 (a) + C-R1", exitStart);
   assert(exitStart >= 0 && entryStart > exitStart);
   assert.match(source.slice(entryStart), /if\(!IndicatorDataPending && currentBarEntrySignal/);
   let exitBlock = source.slice(exitStart, entryStart);
   assert(!exitBlock.includes("RaiseAlert("));
-  assert.match(source.slice(entryStart), /StringFormat\("ENTRÉE[\s\S]*?RaiseAlert\(message\);/);
+  assert.match(source.slice(entryStart), /MultiAlertChartEntryMessage = StringFormat\("ENTRÉE/);
   exitBlock = exitBlock.replace(
     /FindConfirmedSignal\(confirmationIndex, rates_total,[\s\S]*?alertStopPrice\)/,
     "((direction = exitDirection), confirmedPatternResult)");
@@ -42,7 +43,7 @@ for (const path of [
   assert.equal(exitContext.ActiveSignalDirection, 1);
 
   const alertStart = source.indexOf("if(!IndicatorDataPending && currentBarEntrySignal", entryStart);
-  const alertEnd = source.indexOf("\n   if(latestSignalIndex >= 1)", alertStart);
+  const alertEnd = source.indexOf("\n   if(latestSignalIndex >= 1 && !InpInternalBufferOnly)", alertStart);
   assert(alertStart >= 0 && alertEnd > alertStart);
   const alertBlock = source.slice(alertStart, alertEnd)
     .replace(/\(ENUM_TIMEFRAMES\)/g, "")
@@ -54,6 +55,8 @@ for (const path of [
     LatestSignalTime: 100, LatestSignalStatus: "n/d (HISTORIQUE)",
     LatestSignalDirection: 1, ActiveSignalDirection: 0, ActiveSignalTime: 0,
     InpInternalBufferOnly: false, currentBarEntryDirection: 1,
+    InpAlertOnZoneChange: false, newBar: false, firstCalculation: false,
+    MultiAlertChartEntryTime: 0, MultiAlertChartEntryDirection: 0, MultiAlertChartEntryMessage: "",
     currentBarEntryName: "Marteau", currentBarEntryPatternIndex: 2,
     EMPTY_VALUE: Infinity, SwRsi7: [0], SwRsi14: [1], _Symbol: "TEST", _Period: 1,
     SwRead: () => false, SignalCanBeTracked: () => false,
@@ -64,13 +67,14 @@ for (const path of [
   };
   vm.runInNewContext(alertBlock, alertContext);
   vm.runInNewContext(alertBlock, alertContext);
-  assert.deepEqual(alertContext.messages, ["entry"],
-    "an informational-context failure does not suppress or duplicate a valid alert");
+  assert.equal(alertContext.MultiAlertChartEntryMessage, "entry",
+    "an informational-context failure does not suppress a valid entry message");
+  assert.equal(alertContext.MultiAlertChartEntryTime, 100);
   alertContext.IndicatorDataPending = true;
   alertContext.EntryAlertArmedBarTime = alertContext.time[1] = 200;
   vm.runInNewContext(alertBlock, alertContext);
-  assert.deepEqual(alertContext.messages, ["entry"],
-    "a required signal-data failure still blocks the alert");
+  assert.equal(alertContext.MultiAlertChartEntryTime, 100,
+    "a required signal-data failure does not prepare an alert");
 
   const start = source.indexOf("void RaiseAlert(");
   assert(start >= 0);
