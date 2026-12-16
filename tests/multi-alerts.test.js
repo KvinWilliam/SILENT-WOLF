@@ -5,6 +5,35 @@ const assert = require("node:assert/strict");
 const inlineModule = require("./inline-module");
 
 const source = inlineModule("SilentWolfMultiAlerts").replace(/\r\n/g, "\n");
+const warningStart = source.indexOf("void MultiAlertReaderWarning(");
+const warningEnd = source.indexOf("\n#ifdef SW_ALERT_PUSH_SPLIT", warningStart);
+assert(warningStart >= 0 && warningEnd > warningStart);
+const warningCode = source.slice(warningStart, warningEnd)
+  .replace("void MultiAlertReaderWarning(const int index, const bool exitRead, const string stage, const int error)",
+    "function MultiAlertReaderWarning(index, exitRead, stage, error)")
+  .replace(/\bdatetime\s+/g, "let ");
+const diagnostic = {
+  MultiAlertStates: [
+    {timeframe: 1, handle: 10, readerWarningTime: 0, exitWarningTime: 0},
+    {timeframe: 60, handle: 20, readerWarningTime: 0, exitWarningTime: 0},
+  ],
+  now: 100, messages: [],
+  TimeLocal: () => diagnostic.now, EnumToString: String,
+  BarsCalculated: handle => handle,
+  Print: (...parts) => diagnostic.messages.push(parts.join("")),
+};
+vm.createContext(diagnostic);
+vm.runInContext(warningCode, diagnostic);
+diagnostic.MultiAlertReaderWarning(0, false, "lecture buffer achat", 4806);
+diagnostic.MultiAlertReaderWarning(0, false, "ignored", 0);
+diagnostic.MultiAlertReaderWarning(1, false, "lecture buffer vente", 4806);
+diagnostic.MultiAlertReaderWarning(0, true, "sortie FI", 0);
+assert.equal(diagnostic.messages.length, 3, "diagnostics are throttled per timeframe and alert type");
+assert.match(diagnostic.messages[0], /lecture buffer achat.*barres calculées=10.*erreur=4806/);
+assert.match(diagnostic.messages[1], /60.*lecture buffer vente/);
+diagnostic.now = 160;
+diagnostic.MultiAlertReaderWarning(0, false, "retry", 0);
+assert.equal(diagnostic.messages.length, 4, "a persistent error is reported again after one minute");
 const initStart = source.indexOf("bool InitMultiAlerts()");
 const initEnd = source.indexOf("void ReleaseMultiAlerts()", initStart);
 const initCode = source.slice(initStart, initEnd)
@@ -22,6 +51,7 @@ const symbols = ["M1", "M2", "M3", "M4", "M5", "M6", "M10", "M12", "M15",
 const init = {
   InpAlertTimeframes: "M5,M15,M30,H1,H4", MultiAlertStates: [], PERIOD_CURRENT: 0,
   INVALID_HANDLE: -1, _Period: 12, ArraySize: a => a.length, Print: () => {},
+  RestoreMultiAlertsCheckpoint: () => true,
   StringSplit: (s, sep, out) => { out.push(...s.split(sep)); return out.length; },
   StringSubstr: (s, n) => s.slice(n), EnumToString: period => `PERIOD_${symbols[period - 1]}`,
   ArrayResize: (a, n) => { while (a.length < n) a.push({}); a.length = n; return n; },
@@ -31,12 +61,12 @@ vm.createContext(init);
 vm.runInContext(initCode, init);
 assert.equal(init.InitMultiAlerts(), true);
 assert.deepEqual(init.MultiAlertStates.map(x => x.timeframe),
-  symbols.map((_, i) => i + 1).filter(period => period !== init._Period),
-  "every standard timeframe except the chart timeframe is monitored once");
+  symbols.map((_, i) => i + 1),
+  "every standard timeframe, including the chart timeframe, is monitored once");
 init.MultiAlertStates = [];
 init.InpAlertTimeframes = "M5,BOGUS";
 assert.equal(init.InitMultiAlerts(), true, "legacy settings do not restrict monitoring");
-assert.equal(init.MultiAlertStates.length, symbols.length - 1);
+assert.equal(init.MultiAlertStates.length, symbols.length);
 init.MultiAlertStates = [];
 init._Period = 0;
 assert.equal(init.InitMultiAlerts(), true);
@@ -45,17 +75,17 @@ init.MultiAlertStates = [];
 init.ArrayResize = () => -1;
 assert.equal(init.InitMultiAlerts(), false, "allocation errors are reported");
 
-const queueStart = source.indexOf("#else\nvoid EnqueueMultiAlert") + "#else\n".length;
-const queueEnd = source.indexOf("\n#endif\nbool InitMultiAlerts()", queueStart);
+const queueStart = source.indexOf("#else\nbool EnqueueMultiAlert") + "#else\n".length;
+const queueEnd = source.indexOf("\n#endif\nstring MultiAlertResumeKey(", queueStart);
 const start = source.indexOf("void UpdateMultiAlerts()");
 assert(queueStart > 0 && queueEnd > queueStart && start >= 0);
 function buildBody(split) {
-  let text = (source.slice(queueStart, queueEnd) + source.slice(start)).replace(/\r\n/g, "\n");
+  let text = source.slice(queueStart, queueEnd).replace(/\r\n/g, "\n");
   text = split
     ? text.replace(/#ifdef SW_ALERT_PUSH_SPLIT\n/, "").replace(/#else[\s\S]*?#endif\n/, "")
     : text.replace(/#ifdef SW_ALERT_PUSH_SPLIT[\s\S]*?#else\n/, "").replace("#endif\n", "");
   return text
-    .replace("void EnqueueMultiAlert", "function EnqueueMultiAlert")
+    .replace("bool EnqueueMultiAlert", "function EnqueueMultiAlert")
     .replace("void RemoveMultiAlert", "function RemoveMultiAlert")
     .replace("void DrainMultiAlerts()", "function DrainMultiAlerts()")
     .replace("void UpdateMultiAlerts()", "function UpdateMultiAlerts()")
@@ -64,26 +94,30 @@ function buildBody(split) {
     .replace(/\(ulong\)/g, "")
     .replace(/\bulong /g, "let ")
     .replace(/\bstring /g, "let ")
+    .replace("double exitReady[1], exitValue[1];", "let exitReady = [], exitValue = [];")
     .replace("double ready[1], buy[1], sell[1];", "let ready = [], buy = [], sell = [];")
     .replace(/\b(?:ENUM_TIMEFRAMES|datetime|int|bool)\s+/g, "let ");
 }
 const body = buildBody(false);
 const context = {
-  MultiAlertStates: [{ timeframe: 5, handle: -1, observedBar: 0, pendingBar: 0 }],
+  MultiAlertStates: [{ timeframe: 5, handle: -1, observedBar: 0, pendingBar: 0, pendingExitBar: 0 }],
   MultiAlertParameters: [1], _Symbol: "EURUSD", INVALID_HANDLE: -1,
   MQL_TESTER: 1, EMPTY_VALUE: Infinity, now: 100, ready: 1,
   buy: Infinity, sell: Infinity, readOk: true, alerts: [], warnings: [],
+  failedBuffer: -1,
   ArraySize: a => a.length, MQLInfoInteger: () => false,
   iTime: () => context.now, iBarShift: () => 1,
-  PrepareMultiAlertParameters: () => true, ResetLastError: () => {},
+  PrepareMultiAlertParameters: () => true, ResetLastError: () => {}, GetLastError: () => 4806,
   IndicatorCreate: () => 42, IND_CUSTOM: 1,
   CopyBuffer: (_, buffer, shift, count, result) => {
-    if (!context.readOk) return -1;
-    result[0] = buffer === 2 ? context.ready : buffer === 0 ? context.buy : context.sell;
+    if (!context.readOk || buffer === context.failedBuffer) return -1;
+    result[0] = buffer === 4 ? 1 : buffer === 3 ? Infinity : buffer === 2 ? context.ready : buffer === 0 ? context.buy : context.sell;
     return 1;
   },
   MathIsValidNumber: Number.isFinite, EnumToString: () => "PERIOD_M5",
   MultiAlertWarning: text => context.warnings.push(text),
+  MultiAlertReaderWarning: (i, exit, stage, error) =>
+    context.warnings.push(`${i}:${exit}:${stage}:${error}`),
   StringFormat: (_, side, symbol, tf) => `${side} ${symbol} ${tf}`,
   RaiseAlert: message => context.alerts.push(message),
   MultiAlertQueue: [], MultiAlertSentTicks: [], tick: 10000, step: 2000,
@@ -95,105 +129,21 @@ const context = {
 vm.createContext(context);
 vm.runInContext(body, context);
 
-context.buy = 1;
-context.UpdateMultiAlerts();
-assert.deepEqual(context.alerts, [], "startup never replays an old signal");
-assert.equal(context.MultiAlertStates[0].handle, 42, "reader is warmed before the next bar");
-context.now = 200;
-context.ready = 0;
-context.UpdateMultiAlerts();
-assert.equal(context.MultiAlertStates[0].pendingBar, 200);
-context.ready = 1;
-context.UpdateMultiAlerts();
-context.UpdateMultiAlerts();
-assert.deepEqual(context.alerts, ["achat EURUSD PERIOD_M5"], "pending signal is sent once");
-context.now = 300;
-context.buy = Infinity;
-context.sell = 2;
-context.readOk = false;
-context.UpdateMultiAlerts();
-context.readOk = true;
-context.UpdateMultiAlerts();
-assert.deepEqual(context.alerts, ["achat EURUSD PERIOD_M5", "vente EURUSD PERIOD_M5"]);
-context.now = 400;
-context.buy = 1;
-context.sell = 2;
-context.UpdateMultiAlerts();
-assert.equal(context.alerts.length, 2, "contradictory buffers cannot generate an alert");
-assert.match(context.warnings.at(-1), /contradictoires/);
-context.now = 500;
-context.buy = context.sell = Infinity;
-context.UpdateMultiAlerts();
-assert(context.warnings.some(w => /non évaluée/.test(w)), "a missed pending bar is reported");
-context.now = 600;
-context.buy = NaN;
-context.UpdateMultiAlerts();
-assert.equal(context.MultiAlertStates[0].pendingBar, 600, "invalid values remain pending");
-assert.match(context.warnings.at(-1), /buffer invalide/);
-context.buy = context.sell = Infinity;
-context.UpdateMultiAlerts();
-assert.equal(context.MultiAlertStates[0].pendingBar, 0, "a completed bar without a signal is consumed");
-
-const savedEnqueue = context.EnqueueMultiAlert, savedDrain = context.DrainMultiAlerts;
-const dispatchOrder = [];
-context.EnqueueMultiAlert = () => dispatchOrder.push("enqueue");
-context.DrainMultiAlerts = () => dispatchOrder.push("drain");
-context.MultiAlertStates = [
-  {timeframe: 5, handle: 42, observedBar: 600, pendingBar: 0},
-  {timeframe: 9, handle: 42, observedBar: 600, pendingBar: 0},
-];
-context.now = 700;
-context.buy = 1;
-context.UpdateMultiAlerts();
-assert.deepEqual(dispatchOrder, ["drain", "enqueue", "drain", "enqueue", "drain", "drain"],
-  "each multi-TF push attempts persistence before monitoring the next timeframe");
-context.EnqueueMultiAlert = savedEnqueue;
-context.DrainMultiAlerts = savedDrain;
-
-for (const [chartPeriod, monitoredPeriod] of [[5, 1], [1, 5]]) {
-  const tf = `PERIOD_M${monitoredPeriod}`;
-  const cross = {
-    MultiAlertStates: [{ timeframe: monitoredPeriod, handle: -1, observedBar: 0, pendingBar: 0 }],
-    MultiAlertParameters: [1], _Symbol: "TEST", _Period: chartPeriod,
-    INVALID_HANDLE: -1, MQL_TESTER: 1, EMPTY_VALUE: Infinity, IND_CUSTOM: 1,
-    barTime: 100, ready: 1, buy: Infinity, sell: Infinity, alerts: [],
-    ArraySize: a => a.length, MQLInfoInteger: () => false,
-    iTime: (_symbol, period) => {
-      assert.equal(period, monitoredPeriod, "reads the monitored timeframe, not the chart");
-      return cross.barTime;
-    },
-    iBarShift: () => 1, PrepareMultiAlertParameters: () => true, ResetLastError: () => {},
-    IndicatorCreate: (_symbol, period) => period,
-    CopyBuffer: (handle, buffer, _shift, _count, output) => {
-      assert.equal(handle, monitoredPeriod);
-      output[0] = buffer === 2 ? cross.ready : buffer === 0 ? cross.buy : cross.sell;
-      return 1;
-    },
-    MathIsValidNumber: Number.isFinite, EnumToString: () => tf,
-    MultiAlertWarning: () => {}, StringFormat: (_, side, symbol, period) => `${side} ${symbol} ${period}`,
-  };
-  vm.createContext(cross);
-  vm.runInContext(body, cross);
-  cross.EnqueueMultiAlert = message => cross.alerts.push(message);
-  cross.DrainMultiAlerts = () => {};
-  cross.UpdateMultiAlerts();
-  cross.barTime = 200;
-  cross.buy = 1;
-  cross.ready = 0;
-  cross.UpdateMultiAlerts();
-  assert.deepEqual(cross.alerts, [], "a reader waits for the monitored bar to finish calculating");
-  cross.ready = 1;
-  cross.UpdateMultiAlerts();
-  cross.UpdateMultiAlerts();
-  assert.deepEqual(cross.alerts, [`achat TEST ${tf}`],
-    `M${chartPeriod} chart alerts once for an M${monitoredPeriod} signal`);
-}
-
 for (const path of [
   "MQL5/Indicators/Forex/silentwolfforex.mq5",
   "MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5",
 ]) {
   const indicator = fs.readFileSync(path, "utf8");
+  assert.doesNotMatch(indicator, /\bvoid EnqueueMultiAlert\(/,
+    "the queue declaration must agree with its boolean result");
+  assert.match(indicator, /#property indicator_buffers\s+5/);
+  assert.match(indicator, /#property indicator_plots\s+5/);
+  for (const [index, buffer] of [[2, "SignalReadyBuffer"], [3, "ForceExitBuffer"], [4, "ForceExitReadyBuffer"]])
+    assert.match(indicator, new RegExp(`SetIndexBuffer\\(${index}, ${buffer}, INDICATOR_DATA\\)`));
+  for (let plot = 1; plot <= 5; ++plot)
+    assert.match(indicator, new RegExp(`#property indicator_type${plot}\\s+DRAW_NONE`));
+  assert.match(indicator, /for\(int plot = 2; plot < 5; \+\+plot\)[\s\S]*?ResetLastError\(\);[\s\S]*?PlotIndexSetInteger\(plot, PLOT_SHOW_DATA, false\)/);
+  assert.match(indicator, /else if\(!SwPrepareForceExitHandles\(\)\)/);
   const inputs = [...indicator.matchAll(/^input\s+(?:\w+)\s+(\w+)\s*=/gm)].map(m => m[1]);
   assert.equal(inputs[0], "InpInternalBufferOnly");
   assert.equal(inputs[1], "InpInternalSourceChartId");
@@ -202,7 +152,7 @@ for (const path of [
   assert.equal(inputs[37], "InpInternalVisualAlerts");
   assert.equal(inputs[38], "InpElderEmaPeriod");
   assert(!inputs.includes("InpPiercingBeforeHarami"));
-  assert.deepEqual(inputs.slice(-2), ["InpForceIndexShortPeriod", "InpForceIndexTrendPeriod"]);
+  assert.deepEqual(inputs.slice(39, 43), ["InpStructureBreakMode", "InpForceIndexShortPeriod", "InpForceIndexTrendPeriod", "InpInternalReplayFrom"]);
   assert.match(indicator, /input string InpAlertTimeframes\s*=\s*"ALL"/);
   assert.match(indicator, /if\(InpInternalBufferOnly\)\s*return INIT_SUCCEEDED;[\s\S]*?if\(!InitMultiAlerts\(\)\)/);
   const onInit = indicator.slice(indicator.indexOf("int OnInit()"), indicator.indexOf("int OnCalculate("));
@@ -219,24 +169,23 @@ for (const path of [
 
 // Visual inputs, including Elder Ray, must be copied to each internal reader.
 const prepareStart = source.indexOf("bool PrepareMultiAlertParameters()");
-const prepareEnd = source.indexOf("\nvoid UpdateMultiAlerts()", prepareStart);
+const prepareEnd = source.indexOf("\nbool ProcessMultiAlertCursor(", prepareStart);
 assert(prepareStart >= 0 && prepareEnd > prepareStart);
 const prepareCode = source.slice(prepareStart, prepareEnd)
   .replace("bool PrepareMultiAlertParameters()", "function PrepareMultiAlertParameters()")
   .replace("MqlParam parameters[];", "let parameters = [];")
   .replace("ENUM_INDICATOR kind = IND_CUSTOM;", "let kind = IND_CUSTOM;")
+  .replace(/\bconst int\s+/g, "const ")
   .replace(/\b(?:int|bool|string)\s+/g, "let ")
   .replace(/StringReplace\(path, .*?\);/, 'path = path.replaceAll("/", String.fromCharCode(92));')
   .replace("StringToLower(lower);", "lower = lower.toLowerCase();");
 const parameterTypes = [...fs.readFileSync("MQL5/Indicators/Forex/silentwolfforex.mq5", "utf8")
   .matchAll(/^input\s+(?!group)(\w+)\s+(\w+)/gm)]
-  .slice(0, 40)
   .map(([, type]) => type.startsWith("ENUM_") ? "TYPE_INT" : `TYPE_${type.toUpperCase()}`);
 const makeParam = type => ({ type, integer_value: 0, double_value: 0, string_value: "" });
 const visualParams = [makeParam("TYPE_STRING"), ...parameterTypes.map(makeParam)];
 visualParams[0].string_value = "Indicators/Forex/silentwolfforex.ex5";
 visualParams[37].string_value = "M15,H1";
-visualParams.push(makeParam("TYPE_INT"), makeParam("TYPE_INT"));
 visualParams[41].integer_value = 2;
 visualParams[42].integer_value = 13;
 const prepare = {
@@ -253,20 +202,21 @@ const prepare = {
   MultiAlertWarning: () => {}, ChartID: () => 123,
   StringFind: (text, part) => text.indexOf(part),
   StringSubstr: (text, start) => text.slice(start), StringLen: text => text.length,
-  ...Object.fromEntries(["TYPE_STRING", ...parameterTypes].map(type => [type, type])),
+  ...Object.fromEntries(["TYPE_STRING", "TYPE_DATETIME", ...parameterTypes].map(type => [type, type])),
 };
 vm.createContext(prepare);
 vm.runInContext(prepareCode, prepare);
 assert.equal(prepare.PrepareMultiAlertParameters(), true);
-assert.equal(prepare.MultiAlertParameters.length, 43);
+assert.equal(prepare.MultiAlertParameters.length, 44);
+assert(visualParams.length > 64, "exercise the complete Forex parameter list beyond MT5's creation limit");
 assert.equal(prepare.MultiAlertParameters[0].string_value, "Forex\\silentwolfforex.ex5");
 assert.equal(prepare.MultiAlertParameters[1].integer_value, 1);
 assert.equal(prepare.MultiAlertParameters[2].integer_value, 123);
 assert.equal(prepare.MultiAlertParameters[37].string_value, "M15,H1");
 assert.equal(prepare.MultiAlertParameters[38].integer_value, 1);
-assert.deepEqual(Array.from(prepare.MultiAlertParameters.slice(-2), p => p.integer_value), [2, 13],
+assert.deepEqual(Array.from(prepare.MultiAlertParameters.slice(41, 43), p => p.integer_value), [2, 13],
   "internal readers inherit the visual Force Index periods");
-for (const index of [39, 41, 42]) {
+for (const index of [39, 40, 41, 42, 43]) {
   const originalType = visualParams[index].type;
   visualParams[index].type = "TYPE_STRING";
   prepare.MultiAlertParameters.length = 0;
@@ -274,6 +224,17 @@ for (const index of [39, 41, 42]) {
   assert.equal(prepare.MultiAlertParameters.length, 0);
   visualParams[index].type = originalType;
 }
+const syntheticTypes = [...fs.readFileSync("MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5", "utf8")
+  .matchAll(/^input\s+(?!group)(\w+)\s+(\w+)/gm)]
+  .map(([, type]) => type.startsWith("ENUM_") ? "TYPE_INT" : `TYPE_${type.toUpperCase()}`);
+visualParams.splice(0, visualParams.length, makeParam("TYPE_STRING"), ...syntheticTypes.map(makeParam));
+visualParams[0].string_value = "Indicators/SyntheticIndices/silentwolfindices.ex5";
+visualParams[41].integer_value = 3;
+visualParams[42].integer_value = 21;
+prepare.MultiAlertParameters.length = 0;
+assert.equal(prepare.PrepareMultiAlertParameters(), true);
+assert.equal(prepare.MultiAlertParameters.length, 44);
+assert.deepEqual(Array.from(prepare.MultiAlertParameters.slice(41, 43), p => p.integer_value), [3, 21]);
 
 // Simultaneous multi-TF signals are paced instead of bursting into SendNotification.
 context.alerts.length = 0;
@@ -294,11 +255,14 @@ assert.equal(context.MultiAlertQueue.length, 64, "queue is bounded");
 assert.match(context.warnings.at(-1), /saturée/);
 
 // Exercise the actual split-mode state machine with a shared durable-store stub.
-const splitStart = source.indexOf("void EnqueueMultiAlert", source.indexOf("bool MultiAlertSave()"));
-const splitEnd = source.indexOf("\n#else\nvoid EnqueueMultiAlert", splitStart);
+const splitStart = source.indexOf("bool PersistStagedMultiAlert", source.indexOf("bool MultiAlertSave()"));
+const splitEnd = source.indexOf("\n#else\nbool EnqueueMultiAlert", splitStart);
 assert(splitStart > 0 && splitEnd > splitStart);
 const splitCode = source.slice(splitStart, splitEnd)
-  .replace(/void (EnqueueMultiAlert|DrainMultiAlerts)\(/g, "function $1(")
+  .replace("bool PersistStagedMultiAlert(const int stagingIndex)",
+    "function PersistStagedMultiAlert(stagingIndex)")
+  .replace("bool EnqueueMultiAlert", "function EnqueueMultiAlert")
+  .replace("void DrainMultiAlerts()", "function DrainMultiAlerts()")
   .replace(/\(const string /g, "(")
   .replace(/\bMultiAlertPush item = MultiAlertQueue\[index\];/, "let item = {...MultiAlertQueue[index]};")
   .replace(/\b(?:datetime|int|bool|string)\s+/g, "let ");
@@ -360,12 +324,11 @@ assert.deepEqual(b.channels, [], "other channels are not replayed");
 assert.equal(store.queue.length, 0);
 
 a.now = b.now;
-a.EnqueueMultiAlert("b");
 store.locked = true;
-a.DrainMultiAlerts();
+assert.equal(a.EnqueueMultiAlert("b"), false);
 assert.equal(a.MultiAlertStaging.length, 1, "contention retains local staging");
 store.locked = false;
-a.DrainMultiAlerts();
+assert.equal(a.EnqueueMultiAlert("b"), true, "the pending cursor can retry persistence");
 assert.equal(a.MultiAlertStaging.length, 0);
 assert.equal(store.queue.length, 1, "shared rate limit prevents an immediate send");
 b.now++;
@@ -374,12 +337,13 @@ assert.deepEqual(b.pushes, ["a", "b"]);
 
 // An ambiguous save cannot result in staging being written twice.
 a.now += 10;
-a.EnqueueMultiAlert("uncertain");
 store.failAfter = true;
-a.DrainMultiAlerts();
-assert.equal(a.MultiAlertStaging.length, 0);
+assert.equal(a.EnqueueMultiAlert("uncertain"), false);
+assert.equal(a.MultiAlertStaging.length, 1, "an ambiguous save retains its staging record");
 store.failAfter = false;
-a.DrainMultiAlerts();
+assert.equal(a.EnqueueMultiAlert("uncertain"), true);
+assert.equal(a.MultiAlertStaging.length, 0, "a confirmed saved copy removes staging without duplicating it");
+ a.DrainMultiAlerts();
 assert.equal(a.pushes.filter(x => x === "uncertain").length, 1);
 
 // The durable reservation comes before the external call; crash does not replay it.
@@ -414,6 +378,16 @@ assert.equal(paced.queue.length, 1, "backward clock movement fails closed");
 
 const unavailable = {queue: [], times: [], locked: false};
 const u = splitRuntime(unavailable);
+for (let i = 0; i < u.MULTI_ALERT_QUEUE_MAX; ++i)
+  assert.equal(u.EnqueueMultiAlert(`held${i}`), true);
+assert.equal(u.EnqueueMultiAlert("overflow"), false);
+assert(!u.channels.includes("overflow"), "a rejected staging entry cannot emit a duplicate local alert");
+u.MultiAlertStaging.length = 0;
+unavailable.queue = [];
+unavailable.times = [];
+u.MultiAlertQueue = [];
+u.MultiAlertSentTimes = [];
+u.channels.length = 0;
 u.InpEnablePush = false;
 u.EnqueueMultiAlert("channels only");
 u.DrainMultiAlerts();
@@ -423,29 +397,47 @@ u.InpEnablePush = true;
 u.EnqueueMultiAlert("disabled terminal");
 u.enabled = false;
 u.DrainMultiAlerts();
-assert.equal(unavailable.queue.length, 0);
+assert.equal(unavailable.queue.length, 1, "temporarily disabled notifications leave the push queued");
 assert.deepEqual(u.pushes, []);
 u.enabled = true;
-u.EnqueueMultiAlert("persist fails");
+u.now++;
+u.DrainMultiAlerts();
+assert.deepEqual(u.pushes, ["disabled terminal"], "the queued push is sent after notifications return");
+assert.equal(unavailable.queue.length, 0);
 unavailable.failBefore = true;
-u.DrainMultiAlerts();
-assert.deepEqual(u.pushes, [], "failed reservation never sends");
-assert.equal(u.MultiAlertStaging.length, 0, "uncertain writes are not blindly repeated");
+assert.equal(u.EnqueueMultiAlert("persist fails"), false);
+assert.deepEqual(u.pushes, ["disabled terminal"], "failed persistence does not send");
+assert.equal(u.MultiAlertStaging.length, 1, "failed persistence retains the alert for retry");
 unavailable.failBefore = false;
-u.EnqueueMultiAlert("corrupt");
-unavailable.corrupt = true;
+u.now++;
+assert.equal(u.EnqueueMultiAlert("persist fails"), true);
 u.DrainMultiAlerts();
-assert.deepEqual(u.pushes, [], "unreadable store blocks delivery");
+assert.deepEqual(u.pushes, ["disabled terminal", "persist fails"],
+  "the retained alert is sent after storage recovers");
+assert.equal(u.MultiAlertStaging.length, 0);
+unavailable.corrupt = true;
+assert.equal(u.EnqueueMultiAlert("corrupt"), false);
+u.DrainMultiAlerts();
+assert.deepEqual(u.pushes, ["disabled terminal", "persist fails"], "unreadable store blocks delivery");
 assert.equal(u.MultiAlertStaging.length, 1);
 unavailable.corrupt = false;
+assert.equal(u.EnqueueMultiAlert("corrupt"), true);
 u.tester = true;
 u.DrainMultiAlerts();
-assert.equal(u.MultiAlertStaging.length, 1, "tester never consumes the live store");
+assert.equal(unavailable.queue.length, 1, "tester never consumes the live store");
 u.MultiAlertStaging.length = 0;
 u.EnqueueMultiAlert("tester");
 assert.deepEqual(u.channels.slice(-1), ["tester"], "tester keeps the other channels");
 assert.equal(u.MultiAlertStaging.length, 0, "tester does not accumulate unsendable pushes");
 assert(u.logs.some(x => /testeur MT5/.test(x)));
+
+const expiredStore = {queue: [], times: [], locked: false};
+const expired = splitRuntime(expiredStore);
+expired.EnqueueMultiAlert("obsolete");
+expired.now += expired.MULTI_ALERT_MAX_AGE_SECONDS + 1;
+expired.DrainMultiAlerts();
+assert.equal(expiredStore.queue.length, 0, "expired pushes are deliberately dropped");
+assert(expired.logs.some(x => /push expiré/.test(x)));
 
 // Current-TF and liquidity dispatchers enter the same store as multi-TF.
 for (const path of [

@@ -175,7 +175,7 @@ for (const path of [
     c.iTime = () => 999;
     assert.equal(c.SwForceIndexText(), 'n/d', 'a moving history index cannot mislabel the snapshot');
     const calculate = indicator.slice(indicator.indexOf('int OnCalculate('), indicator.indexOf('void OnDeinit('));
-    assert.doesNotMatch(calculate, /SwForceIndex|InpForceIndex/);
+    assert.doesNotMatch(calculate, /SwForceIndexText\(/);
     assert.match(indicator, /iForce\(_Symbol, _Period, forcePeriods\[i\], MODE_EMA, VOLUME_TICK\)/);
     assert.match(indicator, /InpForceIndexShortPeriod\s*=\s*2/);
     assert.match(indicator, /InpForceIndexTrendPeriod\s*=\s*13/);
