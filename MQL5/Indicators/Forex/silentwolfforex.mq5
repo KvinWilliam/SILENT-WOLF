@@ -1,4 +1,4 @@
-﻿#property strict
+#property strict
 #property indicator_chart_window
 #property version   "1.00"
 #property indicator_buffers 5
@@ -723,7 +723,9 @@ bool SwDeleteLegacyOverlays(const string autoPrefix, const string equalPrefix,
       bool swingMarker = StringFind(name, swingPrefix) == 0;
       bool periodLine = StringFind(name, periodPrefix) == 0;
       bool smvObject = SwIsLegacySMVName(name, smvPrefix);
-      if(!autoLine && !equalLine && !swingMarker && !periodLine && !smvObject)
+      bool oldRange = name == "SilentWolfCurrentStructureRangeForex"
+                      || name == "SilentWolfCurrentStructureRangeIndices";
+      if(!autoLine && !equalLine && !swingMarker && !periodLine && !smvObject && !oldRange)
          continue;
       long type, hidden, selectable;
       if(!ObjectGetInteger(0, name, OBJPROP_TYPE, 0, type)
@@ -739,6 +741,7 @@ bool SwDeleteLegacyOverlays(const string autoPrefix, const string equalPrefix,
       bool expectedType = ((autoLine || equalLine) && type == OBJ_TREND)
                           || (swingMarker && type == OBJ_ARROW)
                           || (periodLine && type == OBJ_HLINE)
+                          || (oldRange && type == OBJ_RECTANGLE)
                           || (smvObject && (type == OBJ_TREND || type == OBJ_RECTANGLE));
       if(expectedType && !ObjectDelete(0, name))
       {
@@ -831,15 +834,18 @@ bool SwSetPreviousDailyVerticalMarker(const string name,
    return ok;
 }
 
-void SwUpdatePreviousDailyLevels(const string prefix)
+void SwUpdatePreviousDailyLevels(const string prefix, const ENUM_TIMEFRAMES period)
 {
+   if(period != PERIOD_D1 && ObjectFind(0, prefix + "Midpoint") >= 0
+      && !ObjectDelete(0, prefix + "Midpoint"))
+      Print("SilentWolf : suppression du niveau 50 % impossible : ", prefix, GetLastError());
    MqlRates daily[];
    ArraySetAsSeries(daily, true);
    ResetLastError();
-   int copied = CopyRates(_Symbol, PERIOD_D1, 0, 2, daily);
+   int copied = CopyRates(_Symbol, period, 0, 2, daily);
    if(copied != 2)
    {
-      Print("SilentWolf : données D1 insuffisantes pour les niveaux précédents. Barres copiées: ",
+      Print("SilentWolf : données ", EnumToString(period), " insuffisantes pour les niveaux précédents. Barres copiées: ",
             copied, ". Erreur: ", GetLastError());
       return;
    }
@@ -854,20 +860,23 @@ void SwUpdatePreviousDailyLevels(const string prefix)
       || todayHigh == EMPTY_VALUE || todayLow == EMPTY_VALUE
       || previousHigh <= previousLow || todayHigh < todayLow)
    {
-      Print("SilentWolf : valeurs OHLC D1 invalides pour les niveaux précédents.");
+      Print("SilentWolf : valeurs OHLC ", EnumToString(period), " invalides pour les niveaux précédents.");
       return;
    }
 
-   double midpoint = previousLow + (previousHigh - previousLow) / 2.0;
    bool highLiquidated = todayHigh >= previousHigh;
    bool lowLiquidated = todayLow <= previousLow;
-   bool midpointTouched = todayLow <= midpoint && todayHigh >= midpoint;
 
    bool ok = SwSetPreviousDailyVerticalMarker(prefix + "PreviousDaily",
                                                daily[1].time);
    ok = SwSetPreviousDailyLevel(prefix + "High", previousHigh, highLiquidated) && ok;
    ok = SwSetPreviousDailyLevel(prefix + "Low", previousLow, lowLiquidated) && ok;
-   ok = SwSetPreviousDailyLevel(prefix + "Midpoint", midpoint, midpointTouched) && ok;
+   if(period == PERIOD_D1)
+   {
+      double midpoint = previousLow + (previousHigh - previousLow) / 2.0;
+      bool midpointTouched = todayLow <= midpoint && todayHigh >= midpoint;
+      ok = SwSetPreviousDailyLevel(prefix + "Midpoint", midpoint, midpointTouched) && ok;
+   }
    if(!ok)
       Print("SilentWolf : au moins un niveau journalier n'a pas été mis à jour.");
 }
@@ -907,22 +916,6 @@ struct StructuralCheckpoint
 StructuralCheckpoint StructuralBase;
 StructuralCheckpoint StructuralAfterOldest;
 StructuralCheckpoint StructuralCachedEnd;
-bool StructuralRangeReady = false;
-struct SidewaysRange
-{
-   datetime start;
-   datetime end;
-   double top;
-   double bottom;
-   double wickHigh;
-   double wickLow;
-   int highTouches;
-   int lowTouches;
-   bool wasHigh;
-   bool wasLow;
-   bool active;
-};
-SidewaysRange LatestSidewaysRange;
 int StructuralCachedCandidate = -1;
 int StructuralCachedRates = 0;
 datetime StructuralCachedStart = 0;
@@ -2924,7 +2917,6 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
    }
    StructuralBase = base;
    StructuralAfterOldest = afterOldest;
-   StructuralRangeReady = true;
    StructuralHistoryStart = time[oldest];
    StructuralNextOldestTime = oldest > 1 ? time[oldest - 1] : 0;
    // Cache only an unambiguous full window. Sliding or extended history falls
@@ -2963,146 +2955,6 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
    if(rebased)
       Print("SilentWolf : historique de structure tronqué ; reprise depuis la première bougie disponible.");
    return true;
-}
-
-void SwCalculateSidewaysRange(const int total, const datetime &time[], const double &high[],
-                              const double &low[], const double &close[], SidewaysRange &result)
-{
-   ZeroMemory(result);
-   SidewaysRange active;
-   ZeroMemory(active);
-   SidewaysRange completed;
-   ZeroMemory(completed);
-   int oldest = MathMin(total - 1, 300);
-   int availableStart = oldest;
-   for(int bar = oldest; bar >= 1; --bar)
-   {
-      if(!SwStructurePriceValid(high[bar]) || !SwStructurePriceValid(low[bar])
-         || !SwStructurePriceValid(close[bar]) || high[bar] < low[bar]
-         || close[bar] < low[bar] || close[bar] > high[bar] || time[bar] <= 0)
-      {
-         ZeroMemory(result);
-         return;
-      }
-      if(active.active)
-      {
-         if(close[bar] > active.top || close[bar] < active.bottom)
-         {
-            if(active.highTouches >= 2 && active.lowTouches >= 2)
-            {
-               active.active = false;
-               active.end = time[bar];
-               completed = active;
-            }
-            ZeroMemory(active);
-            result = completed;
-            availableStart = bar;
-         }
-         else
-         {
-            double margin = (active.top - active.bottom) * 0.1;
-            bool nearHigh = high[bar] >= active.top - margin;
-            bool nearLow = low[bar] <= active.bottom + margin;
-            if(nearHigh && nearLow)
-               nearHigh = nearLow = false;
-            if(nearHigh && !active.wasHigh) ++active.highTouches;
-            if(nearLow && !active.wasLow) ++active.lowTouches;
-            active.wasHigh = nearHigh;
-            active.wasLow = nearLow;
-            active.wickHigh = MathMax(active.wickHigh, high[bar]);
-            active.wickLow = MathMin(active.wickLow, low[bar]);
-            result = active;
-            continue;
-         }
-      }
-      if(availableStart - bar + 1 < 8)
-         continue;
-      int first = MathMin(availableStart, bar + 19);
-      double top = high[first], bottom = low[first];
-      for(int i = first - 1; i >= bar; --i)
-      {
-         top = MathMax(top, high[i]);
-         bottom = MathMin(bottom, low[i]);
-      }
-      double width = top - bottom;
-      double firstClose = (close[first] + close[first - 1]) / 2.0;
-      double lastClose = (close[bar] + close[bar + 1]) / 2.0;
-      if(width <= _Point || MathAbs(lastClose - firstClose) > width * 0.35)
-         continue;
-      int highTouches = 0, lowTouches = 0;
-      bool wasHigh = false, wasLow = false;
-      for(int i = first; i >= bar; --i)
-      {
-         bool nearHigh = high[i] >= top - width * 0.1;
-         bool nearLow = low[i] <= bottom + width * 0.1;
-         if(nearHigh && nearLow)
-            nearHigh = nearLow = false;
-         if(nearHigh && !wasHigh) ++highTouches;
-         if(nearLow && !wasLow) ++lowTouches;
-         wasHigh = nearHigh;
-         wasLow = nearLow;
-      }
-      if(highTouches >= 2 && lowTouches >= 2)
-      {
-         active.start = time[first];
-         active.top = top;
-         active.bottom = bottom;
-         active.wickHigh = top;
-         active.wickLow = bottom;
-         active.highTouches = highTouches;
-         active.lowTouches = lowTouches;
-         active.wasHigh = wasHigh;
-         active.wasLow = wasLow;
-         active.active = true;
-         result = active;
-      }
-   }
-}
-
-void SwDrawCurrentStructureRange(const int ratesTotal, const datetime &time[],
-                                 const double &high[], const double &low[])
-{
-   const string name = "SilentWolfCurrentStructureRangeForex";
-   if(!StructuralRangeReady || LatestSidewaysRange.start <= 0 || ratesTotal < 2)
-   {
-      if(ObjectFind(0, name) >= 0 && !ObjectDelete(0, name))
-         Print("SilentWolf : suppression du range impossible : ", GetLastError());
-      return;
-   }
-   int seconds = PeriodSeconds((ENUM_TIMEFRAMES)_Period);
-   if(seconds <= 0)
-      return;
-   datetime end = LatestSidewaysRange.active ? time[0] + seconds : LatestSidewaysRange.end;
-   double top = LatestSidewaysRange.wickHigh, bottom = LatestSidewaysRange.wickLow;
-   if(LatestSidewaysRange.active)
-   {
-      if(!SwStructurePriceValid(high[0]) || !SwStructurePriceValid(low[0]) || high[0] < low[0])
-      {
-         Print("SilentWolf : high/low courant indisponible pour le range.");
-         return;
-      }
-      top = MathMax(top, high[0]);
-      bottom = MathMin(bottom, low[0]);
-   }
-   datetime start = LatestSidewaysRange.start;
-   if(ObjectFind(0, name) < 0 && !ObjectCreate(0, name, OBJ_RECTANGLE, 0, start, top, end, bottom))
-   {
-      Print("SilentWolf : création du range impossible : ", GetLastError());
-      return;
-   }
-   bool ok = ObjectMove(0, name, 0, start, top);
-   ok = ObjectMove(0, name, 1, end, bottom) && ok;
-   ok = ObjectSetInteger(0, name, OBJPROP_COLOR, clrSilver) && ok;
-   ok = ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_DOT) && ok;
-   ok = ObjectSetInteger(0, name, OBJPROP_WIDTH, 1) && ok;
-   ok = ObjectSetInteger(0, name, OBJPROP_FILL, true) && ok;
-   ok = ObjectSetInteger(0, name, OBJPROP_BACK, true) && ok;
-   ok = ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false) && ok;
-   ok = ObjectSetInteger(0, name, OBJPROP_HIDDEN, true) && ok;
-   ok = ObjectSetString(0, name, OBJPROP_TOOLTIP,
-                        LatestSidewaysRange.active ? "Range latéral actif" : "Range latéral terminé") && ok;
-   if(!ok)
-      Print("SilentWolf : mise à jour du range impossible : ", GetLastError());
 }
 
 bool FindPatternSwingDirection(const int patternIndex, const int patternLength,
@@ -5314,6 +5166,22 @@ bool EnqueueMultiAlert(const string message)
    return true;
 }
 
+bool MultiAlertOldQueuedMessage(const string message, const datetime serverNow)
+{
+   if(serverNow <= 0 || (StringFind(message, "ENTRÉE ") != 0 && StringFind(message, "SORTIE ") != 0))
+      return false;
+   string marker = ", clôture ";
+   int position = StringFind(message, marker);
+   if(position < 0)
+      return false;
+   string stamp = StringSubstr(message, position + StringLen(marker));
+   if(StringLen(stamp) != 16)
+      return false;
+   datetime closed = StringToTime(stamp);
+   return closed > 0 && TimeToString(closed, TIME_DATE | TIME_MINUTES) == stamp
+          && closed <= serverNow - 900;
+}
+
 void DrainMultiAlerts()
 {
    if(MQLInfoInteger(MQL_TESTER))
@@ -5356,7 +5224,8 @@ void DrainMultiAlerts()
       MultiAlertQueue[i - 1] = MultiAlertQueue[i];
    ArrayResize(MultiAlertQueue, n - 1);
    bool available = TerminalInfoInteger(TERMINAL_NOTIFICATIONS_ENABLED) != 0;
-   bool expired = now >= item.created && now - item.created >= MULTI_ALERT_MAX_AGE_SECONDS;
+   bool expired = (now >= item.created && now - item.created >= MULTI_ALERT_MAX_AGE_SECONDS)
+                  || MultiAlertOldQueuedMessage(item.message, TimeTradeServer());
    if(!expired && !available)
    {
       FileClose(lock);
@@ -5733,56 +5602,76 @@ bool PrepareMultiAlertParameters()
 {
    if(ArraySize(MultiAlertParameters) > 0)
       return true;
-   string ownName = MQLInfoString(MQL_PROGRAM_NAME);
-   int found = 0;
-   for(int i = 0; i < ChartIndicatorsTotal(0, 0); ++i)
-      if(ChartIndicatorName(0, 0, i) == ownName)
-         ++found;
-   if(found != 1)
-   {
-      MultiAlertWarning("un seul indicateur du même type doit être attaché au graphique.");
-      return false;
-   }
-   int visual = ChartIndicatorGet(0, 0, ownName);
-   if(visual == INVALID_HANDLE)
-   {
-      MultiAlertWarning("lecture des paramètres de l'indicateur impossible.");
-      return false;
-   }
-   ENUM_INDICATOR kind = IND_CUSTOM;
-   MqlParam parameters[];
-   int count = IndicatorParameters(visual, kind, parameters);
-   IndicatorRelease(visual);
-   const int readerCount = 44;
-   if(kind != IND_CUSTOM || count < readerCount || ArraySize(parameters) < count
-      || parameters[0].type != TYPE_STRING || parameters[1].type != TYPE_BOOL
-      || parameters[2].type != TYPE_LONG || parameters[37].type != TYPE_STRING
-      || parameters[38].type != TYPE_BOOL || parameters[39].type != TYPE_INT
-      || parameters[40].type != TYPE_INT || parameters[41].type != TYPE_INT
-      || parameters[42].type != TYPE_INT || parameters[43].type != TYPE_DATETIME
-      || parameters[1].integer_value != 0)
-   {
-      MultiAlertWarning("paramètres incompatibles ; recompilez l'indicateur.");
-      return false;
-   }
-   string path = parameters[0].string_value;
+   string path = MQLInfoString(MQL_PROGRAM_PATH);
    StringReplace(path, "/", "\\");
    string lower = path;
    StringToLower(lower);
-   if(StringFind(lower, "indicators\\") == 0)
-      path = StringSubstr(path, StringLen("indicators\\"));
-   parameters[0].string_value = path;
-   parameters[1].integer_value = 1;
-   parameters[2].integer_value = ChartID();
-   parameters[38].integer_value = 1;
-   if(ArrayResize(MultiAlertParameters, readerCount) != readerCount)
+   string root = "\\mql5\\indicators\\";
+   int position = StringFind(lower, root);
+   if(position < 0)
+   {
+      MultiAlertWarning("chemin de l'indicateur hors de MQL5\\Indicators ; lecteurs indisponibles.");
+      return false;
+   }
+   path = StringSubstr(path, position + StringLen(root));
+   if(path == "" || ArrayResize(MultiAlertParameters, 45) != 45)
    {
       ArrayResize(MultiAlertParameters, 0);
       MultiAlertWarning("copie des paramètres impossible.");
       return false;
    }
-   for(int i = 0; i < readerCount; ++i)
-      MultiAlertParameters[i] = parameters[i];
+   int index = 0;
+#define SW_READER_INT(value, datatype) MultiAlertParameters[index].type = datatype; MultiAlertParameters[index++].integer_value = (long)(value);
+#define SW_READER_DOUBLE(value) MultiAlertParameters[index].type = TYPE_DOUBLE; MultiAlertParameters[index++].double_value = value;
+#define SW_READER_STRING(value) MultiAlertParameters[index].type = TYPE_STRING; MultiAlertParameters[index++].string_value = value;
+   SW_READER_STRING(path)
+   SW_READER_INT(true, TYPE_BOOL)
+   SW_READER_INT(ChartID(), TYPE_LONG)
+   SW_READER_DOUBLE(InpWickBodyRatio)
+   SW_READER_DOUBLE(InpArrowOffsetRangeRatio)
+   SW_READER_STRING(InpBullishZonePrefix)
+   SW_READER_STRING(InpBearishZonePrefix)
+   SW_READER_INT(InpExtendZonesRight, TYPE_BOOL)
+   SW_READER_INT(InpZoneMatchMode, TYPE_INT)
+   SW_READER_INT(InpStopBufferMode, TYPE_INT)
+   SW_READER_DOUBLE(InpStopBufferPoints)
+   SW_READER_INT(InpAtrPeriod, TYPE_INT)
+   SW_READER_DOUBLE(InpAtrMultiplier)
+   SW_READER_DOUBLE(InpRsiOversold)
+   SW_READER_DOUBLE(InpRsiOverbought)
+   SW_READER_DOUBLE(InpMinWickRangeRatio)
+   SW_READER_DOUBLE(InpMaxOppositeWickRatio)
+   SW_READER_INT(InpEnableSound, TYPE_BOOL)
+   SW_READER_STRING(InpSoundFile)
+   SW_READER_INT(InpEnablePush, TYPE_BOOL)
+   SW_READER_INT(InpEnableAlertPopup, TYPE_BOOL)
+   SW_READER_INT(InpEnableEmail, TYPE_BOOL)
+   SW_READER_DOUBLE(InpHaramiCrossMaxBodyRatio)
+   SW_READER_INT(InpRejectIfStopTouched, TYPE_BOOL)
+   SW_READER_INT(InpRequireCloseBeyondPattern, TYPE_BOOL)
+   SW_READER_DOUBLE(InpMinRangeAtr)
+   SW_READER_INT(InpMaxSignalAgeBars, TYPE_INT)
+   SW_READER_INT(InpMaxSignalAgeBarsM5, TYPE_INT)
+   SW_READER_INT(InpMaxSignalAgeBarsM15, TYPE_INT)
+   SW_READER_INT(InpMaxSignalAgeBarsM30, TYPE_INT)
+   SW_READER_INT(InpMaxSignalAgeBarsH1, TYPE_INT)
+   SW_READER_INT(InpIncludeSpreadInRisk, TYPE_BOOL)
+   SW_READER_INT(InpShowTable, TYPE_BOOL)
+   SW_READER_DOUBLE(InpInsideBarMaxRatio)
+   SW_READER_INT(InpAutoCompactTable, TYPE_BOOL)
+   SW_READER_INT(InpAlertOnZoneChange, TYPE_BOOL)
+   SW_READER_STRING(InpZoneHistoryKey)
+   SW_READER_STRING(InpAlertTimeframes)
+   SW_READER_INT(true, TYPE_BOOL)
+   SW_READER_INT(InpElderEmaPeriod, TYPE_INT)
+   SW_READER_INT(InpStructureBreakMode, TYPE_INT)
+   SW_READER_STRING("")
+   SW_READER_INT(InpForceIndexShortPeriod, TYPE_INT)
+   SW_READER_INT(InpForceIndexTrendPeriod, TYPE_INT)
+   SW_READER_INT(InpInternalReplayFrom, TYPE_DATETIME)
+#undef SW_READER_INT
+#undef SW_READER_DOUBLE
+#undef SW_READER_STRING
    return true;
 }
 
@@ -5840,6 +5729,40 @@ bool ProcessMultiAlertCursor(const int index, const bool exitRead, const datetim
    {
       MultiAlertWarning("chronologie des bougies indisponible sur " + EnumToString(period) + ".");
       return false;
+   }
+   datetime serverNow = TimeTradeServer();
+   if(serverNow <= 0)
+   {
+      MultiAlertWarning("heure serveur indisponible ; alertes conservées en attente.");
+      return false;
+   }
+   if(next <= serverNow - 900)
+   {
+      if(SeriesInfoInteger(_Symbol, period, SERIES_SYNCHRONIZED) == 0)
+      {
+         MultiAlertWarning("historique non synchronisé sur " + EnumToString(period)
+                           + " ; reprise des alertes en attente.");
+         return false;
+      }
+      int recentShift = iBarShift(_Symbol, period, serverNow - 900, false);
+      if(recentShift < 0 || recentShift >= shift)
+      {
+         MultiAlertWarning("recherche des alertes récentes impossible sur " + EnumToString(period) + ".");
+         return false;
+      }
+      datetime recent = recentShift == 0 ? 0 : iTime(_Symbol, period, recentShift);
+      if(recentShift > 0 && (recent <= pending || recent >= current))
+      {
+         MultiAlertWarning("chronologie des alertes récentes invalide sur " + EnumToString(period) + ".");
+         return false;
+      }
+      if(exitRead)
+         MultiAlertStates[index].pendingExitBar = recent;
+      else
+         MultiAlertStates[index].pendingBar = recent;
+      MultiAlertProgressDirty = true;
+      MultiAlertWarning("alertes de plus de 15 minutes ignorées sur " + EnumToString(period) + ".");
+      return true;
    }
    double ready[1], first[1], second[1];
    string stage = "";
@@ -6074,7 +5997,9 @@ int OnInit()
    if(InpForceIndexShortPeriod < 1 || InpForceIndexShortPeriod > 1000
       || InpForceIndexTrendPeriod < 1 || InpForceIndexTrendPeriod > 1000)
    {
-      Print("Périodes Force Index invalides : elles doivent être comprises entre 1 et 1000.");
+      Print("Périodes Force Index invalides : court=", InpForceIndexShortPeriod,
+            ", tendance=", InpForceIndexTrendPeriod, ", lecteur interne=", InpInternalBufferOnly,
+            " : valeurs attendues entre 1 et 1000.");
       return INIT_PARAMETERS_INCORRECT;
    }
 
@@ -6259,7 +6184,11 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    ArraySetAsSeries(low, true);
    ArraySetAsSeries(close, true);
    if(!InpInternalBufferOnly)
-      SwUpdatePreviousDailyLevels("SilentWolfPreviousDailyForex_");
+   {
+      SwUpdatePreviousDailyLevels("SilentWolfPreviousDailyForex_", PERIOD_D1);
+      SwUpdatePreviousDailyLevels("SilentWolfPreviousWeeklyForex_", PERIOD_W1);
+      SwUpdatePreviousDailyLevels("SilentWolfPreviousMonthlyForex_", PERIOD_MN1);
+   }
 
    if(!SwSupportsSignals())
    {
@@ -6354,25 +6283,16 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       }
    }
    if(!recalculateSignals)
-   {
-      if(!InpInternalBufferOnly)
-         SwDrawCurrentStructureRange(rates_total, time, high, low);
       return rates_total;
-   }
 
    if(!BuildStructuralSwings(rates_total, time, high, low, close))
    {
-      StructuralRangeReady = false;
-      if(!InpInternalBufferOnly)
-         SwDrawCurrentStructureRange(rates_total, time, high, low);
       SignalsDirty = true;
       SignalReadyBuffer[1] = 0.0;
       return 0;
    }
    if(!InpInternalBufferOnly)
    {
-      SwCalculateSidewaysRange(rates_total, time, high, low, close, LatestSidewaysRange);
-      SwDrawCurrentStructureRange(rates_total, time, high, low);
       SwUpdateMarketStructureContext(rates_total, time, high, low, close, fullRecalculation);
       SwSMVUpdateContext(rates_total, time, close);
    }
@@ -6990,9 +6910,11 @@ void OnDeinit(const int reason)
    ReleaseMultiAlerts();
    if(!InpInternalBufferOnly)
       SwDeletePreviousDailyLevels("SilentWolfPreviousDailyForex_");
-   if(!InpInternalBufferOnly && ObjectFind(0, "SilentWolfCurrentStructureRangeForex") >= 0
-      && !ObjectDelete(0, "SilentWolfCurrentStructureRangeForex"))
-      Print("SilentWolf : suppression du range impossible : ", GetLastError());
+   if(!InpInternalBufferOnly)
+   {
+      SwDeletePreviousDailyLevels("SilentWolfPreviousWeeklyForex_");
+      SwDeletePreviousDailyLevels("SilentWolfPreviousMonthlyForex_");
+   }
    if(InpInternalBufferOnly)
    {
       if(AtrHandle != INVALID_HANDLE)

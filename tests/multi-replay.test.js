@@ -27,6 +27,7 @@ function runtime(chartPeriod, watchedPeriod) {
     INVALID_HANDLE: -1, MQL_TESTER: 1, IND_CUSTOM: 1, EMPTY_VALUE: Infinity,
     SERIES_SYNCHRONIZED: 1, synchronized: true,
     TIME_DATE: 1, TIME_MINUTES: 2,     bars: [100], series: {[watchedPeriod]: [100]}, values: {}, failures: new Set(),
+    serverNow: 1, TimeTradeServer: () => c.serverNow,
     alerts: [], warnings: [], createdFrom: [], events: [], tickChanges: false,
     ArraySize: value => value.length, MQLInfoInteger: () => false,
     Print: (...parts) => c.warnings.push(parts.join("")),
@@ -229,6 +230,33 @@ test("a full notification queue retains the event until it can be accepted", () 
   c.enqueueBlocked = false;
   c.UpdateMultiAlerts();
   assert.equal(c.MultiAlertStates[0].pendingBar, 0);
+  assert.deepEqual(c.alerts, ["entry:achat:TEST:M1:200"]);
+});
+
+test("stale backlog is skipped before reading and recent signals still fire", () => {
+  const c = runtime(1, 1);
+  c.UpdateMultiAlerts();
+  for (let time = 200; time <= 2000; time += 100) c.bars.push(time);
+  c.serverNow = 2000;
+  for (let time = 100; time <= 1900; time += 100) c.values[time] = {0: 1};
+  c.UpdateMultiAlerts();
+  assert.deepEqual(c.alerts, Array.from({length: 9}, (_, i) =>
+    `entry:achat:TEST:M1:${1200 + i * 100}`));
+  assert.equal(c.MultiAlertStates[0].pendingBar, 0);
+  assert(c.warnings.some(w => w.includes("15 minutes")));
+});
+
+test("unavailable server time preserves the pending alert", () => {
+  const c = runtime(1, 1);
+  c.UpdateMultiAlerts();
+  c.bars.push(200);
+  c.values[100] = {0: 1};
+  c.serverNow = 0;
+  c.UpdateMultiAlerts();
+  assert.equal(c.MultiAlertStates[0].pendingBar, 100);
+  assert.deepEqual(c.alerts, []);
+  c.serverNow = 200;
+  c.UpdateMultiAlerts();
   assert.deepEqual(c.alerts, ["entry:achat:TEST:M1:200"]);
 });
 

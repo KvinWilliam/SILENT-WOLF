@@ -71,8 +71,8 @@ for (const path of [
     const candidate = source.slice(source.indexOf("bool IsConfirmedSignalCandidate("),
       source.indexOf("bool FindConfirmedSignal("));
     assert.match(candidate, /if\(applyStopCheck && !SwEntryForceTrend\(direction, confirmationIndex\)\)\s*return false;/);
-    assert.match(source, /parameters\[42\]\.type != TYPE_INT/);
-    assert.match(source, /parameters\[43\]\.type != TYPE_DATETIME/);
+    assert.match(source, /SW_READER_INT\(InpForceIndexTrendPeriod, TYPE_INT\)/);
+    assert.match(source, /SW_READER_INT\(InpInternalReplayFrom, TYPE_DATETIME\)/);
     assert.match(source, /IndicatorCreate\(_Symbol, period, IND_CUSTOM,\s*ArraySize\(MultiAlertParameters\), MultiAlertParameters\)/);
     const guard = source.match(/if\((InpForceIndexShortPeriod < 1[\s\S]*?InpForceIndexTrendPeriod > 1000)\)\s*\{\s*Print\([^;]+;\s*return INIT_PARAMETERS_INCORRECT;/);
     assert(guard, "invalid short and trend periods must fail initialization visibly");
