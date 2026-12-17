@@ -47,11 +47,16 @@ add("SWV_42_test_notahash_Zone", 4);
 add("SWV_42_test_9876ABCD_Zone", 4, 0, 1);
 add("Auto_user_rectangle", 4);
 add("Bear_manual", 4);
+add("SilentWolfCurrentStructureRangeForex", 4);
+add("SilentWolfCurrentStructureRangeIndices", 4, 0, 1);
 assert.equal(ctx.SwDeleteLegacyOverlays("Auto_", "Equal_", "Swing_", "Period_"), true);
 assert.deepEqual([...objects.keys()], [
   "SWV_42_test_ABCD1234_Zone", "SWV_42_test_notahash_Zone",
   "SWV_42_test_9876ABCD_Zone", "Auto_user_rectangle", "Bear_manual",
+  "SilentWolfCurrentStructureRangeIndices",
 ]);
+assert(!objects.has("SilentWolfCurrentStructureRangeForex"), "the obsolete hidden range is removed");
+assert(objects.has("SilentWolfCurrentStructureRangeIndices"), "a selectable rectangle is preserved");
 add("Auto_broken", 1);
 objects.get("Auto_broken").hidden = undefined;
 assert.equal(ctx.SwDeleteLegacyOverlays("Auto_", "Equal_", "Swing_", "Period_"), false);
@@ -62,6 +67,7 @@ for (const market of ["Forex", "Indices"]) {
     ? "MQL5/Indicators/Forex/silentwolfforex.mq5"
     : "MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5";
   const indicator = fs.readFileSync(path, "utf8");
+  assert.doesNotMatch(indicator, /SwCalculateSidewaysRange|SwDrawCurrentStructureRange|LatestSidewaysRange|StructuralRangeReady/);
   const begin = indicator.indexOf("   bool manualZone = ", indicator.indexOf("void OnChartEvent("));
   const end = indicator.indexOf("   if(!InpInternalBufferOnly)", begin);
   assert(begin >= 0 && end > begin);

@@ -41,7 +41,7 @@ for (const path of [
     StructuralHighLatest: [], StructuralHighPrevious: [],
     StructuralLowLatest: [], StructuralLowPrevious: [], StructuralReleaseOverride: -1,
     StructuralNextOldestTime: 0, StructuralBase: {}, StructuralAfterOldest: {},
-    StructuralCachedEnd: {}, StructuralRangeReady: false,
+    StructuralCachedEnd: {},
     StructuralCachedCandidate: -1, StructuralCachedRates: 0,
     StructuralCachedStart: 0, StructuralCachedPoint: 0,
     StructuralCachedTime: [], StructuralCachedHigh: [], StructuralCachedLow: [], StructuralCachedClose: [],

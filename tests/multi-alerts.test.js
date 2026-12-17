@@ -172,69 +172,70 @@ const prepareStart = source.indexOf("bool PrepareMultiAlertParameters()");
 const prepareEnd = source.indexOf("\nbool ProcessMultiAlertCursor(", prepareStart);
 assert(prepareStart >= 0 && prepareEnd > prepareStart);
 const prepareCode = source.slice(prepareStart, prepareEnd)
+  .replace(/^#.*$/gm, "")
+  .replace(/SW_READER_INT\((.*?), (TYPE_\w+)\)/g,
+    "MultiAlertParameters[index].type = $2; MultiAlertParameters[index++].integer_value = $1;")
+  .replace(/SW_READER_DOUBLE\((.*?)\)/g,
+    "MultiAlertParameters[index].type = TYPE_DOUBLE; MultiAlertParameters[index++].double_value = $1;")
+  .replace(/SW_READER_STRING\((.*?)\)/g,
+    "MultiAlertParameters[index].type = TYPE_STRING; MultiAlertParameters[index++].string_value = $1;")
   .replace("bool PrepareMultiAlertParameters()", "function PrepareMultiAlertParameters()")
-  .replace("MqlParam parameters[];", "let parameters = [];")
-  .replace("ENUM_INDICATOR kind = IND_CUSTOM;", "let kind = IND_CUSTOM;")
   .replace(/\bconst int\s+/g, "const ")
   .replace(/\b(?:int|bool|string)\s+/g, "let ")
   .replace(/StringReplace\(path, .*?\);/, 'path = path.replaceAll("/", String.fromCharCode(92));')
   .replace("StringToLower(lower);", "lower = lower.toLowerCase();");
-const parameterTypes = [...fs.readFileSync("MQL5/Indicators/Forex/silentwolfforex.mq5", "utf8")
-  .matchAll(/^input\s+(?!group)(\w+)\s+(\w+)/gm)]
-  .map(([, type]) => type.startsWith("ENUM_") ? "TYPE_INT" : `TYPE_${type.toUpperCase()}`);
-const makeParam = type => ({ type, integer_value: 0, double_value: 0, string_value: "" });
-const visualParams = [makeParam("TYPE_STRING"), ...parameterTypes.map(makeParam)];
-visualParams[0].string_value = "Indicators/Forex/silentwolfforex.ex5";
-visualParams[37].string_value = "M15,H1";
-visualParams[41].integer_value = 2;
-visualParams[42].integer_value = 13;
+const indicatorSource = fs.readFileSync("MQL5/Indicators/Forex/silentwolfforex.mq5", "utf8");
+const parameterInputs = [...indicatorSource
+  .matchAll(/^input\s+(?!group)(\w+)\s+(\w+)/gm)];
+const readerCalls = [...source.slice(prepareStart, prepareEnd).matchAll(/^\s+SW_READER_(?:INT|DOUBLE|STRING)\(([^,\n)]+)/gm)].map(m => m[1]);
+const declaredSlots = [...indicatorSource.matchAll(/^input\s+(?:group\s+"[^"]*"|(\w+)\s+(\w+)\s*=)/gm)]
+  .map(m => m[1] ? {type: m[1], name: m[2]} : {type: "string", name: '""'});
+const expectedCalls = declaredSlots.slice(0, declaredSlots.findIndex(slot => slot.name === "InpInternalReplayFrom") + 1)
+  .map(slot => slot.name === "InpInternalBufferOnly" || slot.name === "InpInternalVisualAlerts" ? "true"
+    : slot.name === "InpInternalSourceChartId" ? "ChartID(" : slot.name);
+assert.deepEqual(readerCalls.slice(1), expectedCalls,
+  "reader inputs preserve the declared order and use the visual parameters");
+assert.equal(readerCalls.at(-1), "InpInternalReplayFrom");
 const prepare = {
   MultiAlertParameters: [], IND_CUSTOM: 3, INVALID_HANDLE: -1,
-  MQL_PROGRAM_NAME: 1, MQLInfoString: () => "silentwolfforex",
-  ChartIndicatorsTotal: () => 1, ChartIndicatorName: () => "silentwolfforex",
-  ChartIndicatorGet: () => 10, IndicatorRelease: () => {},
-  IndicatorParameters: (_, __, out) => {
-    out.push(...visualParams.map(param => ({ ...param })));
-    return out.length;
-  },
+  MQL_PROGRAM_PATH: 1, MQLInfoString: () => "C:\\Terminal\\MQL5\\Indicators\\SWT Indices\\silentwolfindices.ex5",
   ArraySize: value => value.length,
-  ArrayResize: (value, size) => { value.length = size; return size; },
+  ArrayResize: (value, size) => { while (value.length < size) value.push({}); value.length = size; return size; },
   MultiAlertWarning: () => {}, ChartID: () => 123,
   StringFind: (text, part) => text.indexOf(part),
   StringSubstr: (text, start) => text.slice(start), StringLen: text => text.length,
-  ...Object.fromEntries(["TYPE_STRING", "TYPE_DATETIME", ...parameterTypes].map(type => [type, type])),
+  ...Object.fromEntries(["TYPE_STRING", "TYPE_DATETIME", "TYPE_INT", "TYPE_LONG", "TYPE_DOUBLE", "TYPE_BOOL"].map(type => [type, type])),
 };
+for (const [, , name] of parameterInputs) prepare[name] = 7;
+prepare.InpAlertTimeframes = "M15,H1";
+prepare.InpForceIndexShortPeriod = 2;
+prepare.InpForceIndexTrendPeriod = 13;
 vm.createContext(prepare);
 vm.runInContext(prepareCode, prepare);
 assert.equal(prepare.PrepareMultiAlertParameters(), true);
-assert.equal(prepare.MultiAlertParameters.length, 44);
-assert(visualParams.length > 64, "exercise the complete Forex parameter list beyond MT5's creation limit");
-assert.equal(prepare.MultiAlertParameters[0].string_value, "Forex\\silentwolfforex.ex5");
-assert.equal(prepare.MultiAlertParameters[1].integer_value, 1);
+assert.equal(prepare.MultiAlertParameters.length, 45);
+assert(parameterInputs.length > 64, "Forex visual inputs exceed MT5's reader creation limit");
+assert.equal(prepare.MultiAlertParameters[0].string_value, "SWT Indices\\silentwolfindices.ex5");
+assert.equal(prepare.MultiAlertParameters[1].integer_value, true);
 assert.equal(prepare.MultiAlertParameters[2].integer_value, 123);
 assert.equal(prepare.MultiAlertParameters[37].string_value, "M15,H1");
-assert.equal(prepare.MultiAlertParameters[38].integer_value, 1);
-assert.deepEqual(Array.from(prepare.MultiAlertParameters.slice(41, 43), p => p.integer_value), [2, 13],
+assert.equal(prepare.MultiAlertParameters[38].integer_value, true);
+assert.equal(prepare.MultiAlertParameters[41].string_value, "",
+  "the Force Index input group consumes an IndicatorCreate slot");
+assert.deepEqual(Array.from(prepare.MultiAlertParameters.slice(42, 44), p => p.integer_value), [2, 13],
   "internal readers inherit the visual Force Index periods");
-for (const index of [39, 40, 41, 42, 43]) {
-  const originalType = visualParams[index].type;
-  visualParams[index].type = "TYPE_STRING";
-  prepare.MultiAlertParameters.length = 0;
-  assert.equal(prepare.PrepareMultiAlertParameters(), false, `invalid Elder/Force Index parameter ${index} is rejected`);
-  assert.equal(prepare.MultiAlertParameters.length, 0);
-  visualParams[index].type = originalType;
-}
-const syntheticTypes = [...fs.readFileSync("MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5", "utf8")
-  .matchAll(/^input\s+(?!group)(\w+)\s+(\w+)/gm)]
-  .map(([, type]) => type.startsWith("ENUM_") ? "TYPE_INT" : `TYPE_${type.toUpperCase()}`);
-visualParams.splice(0, visualParams.length, makeParam("TYPE_STRING"), ...syntheticTypes.map(makeParam));
-visualParams[0].string_value = "Indicators/SyntheticIndices/silentwolfindices.ex5";
-visualParams[41].integer_value = 3;
-visualParams[42].integer_value = 21;
+const inputTypes = declaredSlots.slice(0, expectedCalls.length).map(({type}) =>
+  type.startsWith("ENUM_") ? "TYPE_INT" : `TYPE_${type.toUpperCase()}`);
+assert.deepEqual(Array.from(prepare.MultiAlertParameters.slice(1), p => p.type), inputTypes,
+  "every reader argument uses the type declared by the indicator");
+const syntheticInputs = [...fs.readFileSync("MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5", "utf8")
+  .matchAll(/^input\s+(?!group)(\w+)\s+(\w+)/gm)];
+assert.deepEqual(syntheticInputs.slice(0, 43).map(m => m.slice(1)),
+  parameterInputs.slice(0, 43).map(m => m.slice(1)),
+  "both indicators expose the same internal reader inputs");
 prepare.MultiAlertParameters.length = 0;
-assert.equal(prepare.PrepareMultiAlertParameters(), true);
-assert.equal(prepare.MultiAlertParameters.length, 44);
-assert.deepEqual(Array.from(prepare.MultiAlertParameters.slice(41, 43), p => p.integer_value), [3, 21]);
+prepare.MQLInfoString = () => "C:\\other\\silentwolfindices.ex5";
+assert.equal(prepare.PrepareMultiAlertParameters(), false, "an unknown indicator path is not guessed");
 
 // Simultaneous multi-TF signals are paced instead of bursting into SendNotification.
 context.alerts.length = 0;
@@ -262,6 +263,8 @@ const splitCode = source.slice(splitStart, splitEnd)
   .replace("bool PersistStagedMultiAlert(const int stagingIndex)",
     "function PersistStagedMultiAlert(stagingIndex)")
   .replace("bool EnqueueMultiAlert", "function EnqueueMultiAlert")
+  .replace("bool MultiAlertOldQueuedMessage(const string message, const datetime serverNow)",
+    "function MultiAlertOldQueuedMessage(message, serverNow)")
   .replace("void DrainMultiAlerts()", "function DrainMultiAlerts()")
   .replace(/\(const string /g, "(")
   .replace(/\bMultiAlertPush item = MultiAlertQueue\[index\];/, "let item = {...MultiAlertQueue[index]};")
@@ -275,8 +278,13 @@ function splitRuntime(store) {
     MULTI_ALERT_MAX_ATTEMPTS: 8, MULTI_ALERT_MAX_AGE_SECONDS: 900,
     ArraySize: a => a.length,
     ArrayResize: (a, n) => { while (a.length < n) a.push({}); a.length = n; return n; },
-    MathMin: Math.min, StringSubstr: (s, a, n) => s.slice(a, a + n),
+    MathMin: Math.min, StringSubstr: (s, a, n) => n === undefined ? s.slice(a) : s.slice(a, a + n),
     TimeLocal: () => r.now, ResetLastError: () => {}, GetLastError: () => r.error,
+    TimeTradeServer: () => r.serverNow || 0,
+    StringFind: (s, part) => s.indexOf(part), StringLen: s => s.length,
+    StringToTime: s => s === "2026.12.16 07:20" ? 100 : s === "2026.12.17 09:45" ? 1900 : 0,
+    TimeToString: time => time === 100 ? "2026.12.16 07:20" : "2026.12.17 09:45",
+    TIME_DATE: 1, TIME_MINUTES: 2,
     MQLInfoInteger: () => r.tester === true,
     TerminalInfoInteger: () => r.enabled !== false,
     RaiseAlertWithoutPush: m => r.channels.push(m),
@@ -309,6 +317,9 @@ function splitRuntime(store) {
 }
 const store = {queue: [], times: [], locked: false};
 const a = splitRuntime(store), b = splitRuntime(store);
+assert.equal(a.MultiAlertOldQueuedMessage("ENTRÉE achat : TEST, clôture 2026.12.16 07:20", 2000), true);
+assert.equal(a.MultiAlertOldQueuedMessage("ENTRÉE achat : TEST, clôture 2026.12.17 09:45", 2000), false);
+assert.equal(a.MultiAlertOldQueuedMessage("ENTRÉE achat : TEST, clôture 2026.12.16 07:20", 0), false);
 a.EnqueueMultiAlert("a");
 a.results = [false];
 a.DrainMultiAlerts();
@@ -438,6 +449,16 @@ expired.now += expired.MULTI_ALERT_MAX_AGE_SECONDS + 1;
 expired.DrainMultiAlerts();
 assert.equal(expiredStore.queue.length, 0, "expired pushes are deliberately dropped");
 assert(expired.logs.some(x => /push expiré/.test(x)));
+const replayStore = {queue: [], times: [], locked: false};
+const replay = splitRuntime(replayStore);
+replay.EnqueueMultiAlert("ENTRÉE achat : TEST, clôture 2026.12.16 07:20");
+replay.serverNow = 2000;
+replay.DrainMultiAlerts();
+assert.equal(replayStore.queue.length, 0, "an old event already persisted is removed");
+assert.deepEqual(replay.pushes, [], "a newly queued stale event is not sent");
+replay.EnqueueMultiAlert("ENTRÉE achat : TEST, clôture 2026.12.17 09:45");
+replay.DrainMultiAlerts();
+assert.equal(replay.pushes.length, 1, "recent persisted events remain eligible");
 
 // Current-TF and liquidity dispatchers enter the same store as multi-TF.
 for (const path of [

@@ -9,8 +9,8 @@ const code = source.replace(/^#.*$/gm, "")
     "function SwSetPreviousDailyLevel(name, price, liquidated)")
   .replace(/bool SwSetPreviousDailyVerticalMarker\(const string name,\s*const datetime previousDailyTime\)/,
     "function SwSetPreviousDailyVerticalMarker(name, previousDailyTime)")
-  .replace(/void SwUpdatePreviousDailyLevels\(const string prefix\)/,
-    "function SwUpdatePreviousDailyLevels(prefix)")
+  .replace(/void SwUpdatePreviousDailyLevels\(const string prefix, const ENUM_TIMEFRAMES period\)/,
+    "function SwUpdatePreviousDailyLevels(prefix, period)")
   .replace(/void SwDeletePreviousDailyLevels\(const string prefix\)/,
     "function SwDeletePreviousDailyLevels(prefix)")
   .replace("MqlRates daily[];", "let daily = [];")
@@ -26,7 +26,8 @@ const context = {
   objects,
   logs,
   _Symbol: "EURUSD",
-  PERIOD_D1: 1,
+  PERIOD_D1: 1, PERIOD_W1: 2, PERIOD_MN1: 3,
+  copiedPeriods: [],
   OBJ_HLINE: 1,
   OBJ_VLINE: 2,
   OBJPROP_TYPE: "type",
@@ -52,10 +53,12 @@ const context = {
   ResetLastError: () => {},
   GetLastError: () => 1,
   CopyRates: (_symbol, _period, _start, _count, output) => {
+    context.copiedPeriods.push(_period);
     output.push(...context.day);
     return context.day.length;
   },
   MathIsValidNumber: Number.isFinite,
+  EnumToString: String,
   ObjectFind: (_chart, name) => objects.has(name) ? 0 : -1,
   ObjectCreate: (_chart, name, type, _window, time, price) => {
     objects.set(name, { type, time, price });
@@ -77,7 +80,7 @@ const context = {
 vm.createContext(context);
 vm.runInContext(code, context);
 
-context.SwUpdatePreviousDailyLevels("test_");
+context.SwUpdatePreviousDailyLevels("test_", context.PERIOD_D1);
 assert.deepEqual(
   [...objects].filter(([name]) => name !== "test_PreviousDaily")
     .map(([name, line]) => [name, line.price, line.color, line.style]),
@@ -101,11 +104,33 @@ context.day = [
   { time: 150, high: 109, low: 106 },
   { time: 100, high: 112, low: 95 },
 ];
-context.SwUpdatePreviousDailyLevels("test_");
+context.SwUpdatePreviousDailyLevels("test_", context.PERIOD_D1);
 assert.equal(objects.get("test_High").color, "blue");
 assert.equal(objects.get("test_Low").color, "blue");
 assert.equal(objects.get("test_Midpoint").color, "blue");
 assert.equal(objects.get("test_PreviousDaily").time, 100);
 
+context.day = [{time: 300, high: 119, low: 105}, {time: 200, high: 120, low: 100}];
+objects.set("week_Midpoint", {type: context.OBJ_HLINE});
+context.SwUpdatePreviousDailyLevels("week_", context.PERIOD_W1);
+context.day = [{time: 500, high: 150, low: 90}, {time: 400, high: 140, low: 95}];
+objects.set("month_Midpoint", {type: context.OBJ_HLINE});
+context.SwUpdatePreviousDailyLevels("month_", context.PERIOD_MN1);
+assert.deepEqual(context.copiedPeriods, [context.PERIOD_D1, context.PERIOD_D1, context.PERIOD_W1, context.PERIOD_MN1]);
+assert.equal(objects.get("week_High").color, "blue");
+assert.equal(objects.has("week_Midpoint"), false);
+assert.equal(objects.has("month_Midpoint"), false);
+assert.equal(objects.get("week_PreviousDaily").time, 200);
+assert.equal(objects.get("month_High").color, "red");
+assert.equal(objects.get("month_Low").color, "red");
+assert.equal(objects.get("month_PreviousDaily").time, 400);
+assert.equal(objects.get("test_PreviousDaily").time, 100, "timeframes use independent objects");
+assert.equal(objects.get("test_Midpoint").color, "blue", "the daily midpoint remains visible");
+objects.set("week_Midpoint", {type: context.OBJ_HLINE});
+context.day = [];
+context.SwUpdatePreviousDailyLevels("week_", context.PERIOD_W1);
+assert.equal(objects.has("week_Midpoint"), false, "obsolete weekly midpoint is removed even without rates");
+context.SwDeletePreviousDailyLevels("week_");
+context.SwDeletePreviousDailyLevels("month_");
 context.SwDeletePreviousDailyLevels("test_");
 assert.equal(objects.size, 0);
