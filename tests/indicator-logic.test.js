@@ -346,6 +346,11 @@ for (const path of paths) {
   assert.equal(context.TableLabelCellText(6), "TP");
   assert.equal(context.TableLabelCellText(context.TableFieldForRow(10)), "MONTANT TP MIN");
   context.LatestSignalTime = 100;
+  context.TIME_DATE = 1;
+  context.TIME_MINUTES = 2;
+  context.TimeToString = (time, flags) => `${time}:${flags}`;
+  assert.equal(context.TableCellText(1, 1), "100:3",
+    "the latest signal keeps its date-and-time display");
   context.LatestTakeProfitAmount = 3;
   context.RiskText = value => value === Infinity ? "n/d" : value.toFixed(2);
   assert.equal(context.TableCellText(10, 1), "3.00", "the panel displays the estimated TP amount");
