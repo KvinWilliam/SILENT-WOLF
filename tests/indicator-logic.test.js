@@ -50,7 +50,7 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
         candidates[i] || [0, 0, 0, "", 0]), !!candidates[i]);
         if (missing.includes(i)) { HistoricalSignalGapIndex = i; accepted = false; }`)
     .replace(/\(int\)/g, "")
-    .replace(/ContextTargetsAtSignal\(entry1, stopPrice, direction, time\[i - 1\], i,\s*candidateTp1, candidateTp2\)/,
+    .replace(/ContextTargetsAtSignal\(entry1, stopPrice, direction,\s*candidateTp1, candidateTp2\)/,
       "(candidateTp1 = target1, candidateTp2 = target2, true)")
     .replace(/ContextTargetsAtSignal\(LatestEntry1Price,[\s\S]*?LatestTakeProfit2\);/,
       "(LatestTakeProfit1 = target1, LatestTakeProfit2 = target2, true);")
@@ -117,7 +117,7 @@ let baseline;
 for (const path of paths) {
   const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
   const bodies = ["SwSupportsSignals", "SwEmaDirection", "SwTrendAt", "ContextTargetPrice", "SignalEntryPrice", "SignalStatus", "SignalIsActive",
-    "HasOppositeExit", "DisplayedSignalIndex", "TableFieldForRow", "TakeProfitText",
+    "HasOppositeExit", "DisplayedSignalIndex", "TableFieldForRow", "TakeProfitText", "EstimateProfit",
     "FinalTakeProfitText", "TableUppercaseText", "SwDivergenceClassify",
     "TableLabelCellText", "TableCellText", "SwForceIndexText", "SignalCanBeTracked",
     "SwRefreshInfo"].map(name => extract(source, name));
@@ -130,9 +130,17 @@ for (const path of paths) {
     InpRsiOverbought: 80,
     _Point: 0.00001,
     _Digits: 5,
+    SYMBOL_VOLUME_MIN: 2,
     SYMBOL_TRADE_TICK_SIZE: 1,
+    SYMBOL_TRADE_TICK_VALUE_PROFIT: 3,
+    SYMBOL_TRADE_TICK_VALUE: 4,
     tickSize: 0.00001,
-    SymbolInfoDouble: () => context.tickSize,
+    minimumVolume: 0.5,
+    tickValueProfit: 3,
+    tickValue: 2,
+    SymbolInfoDouble: (_, property) => property === context.SYMBOL_VOLUME_MIN ? context.minimumVolume
+      : property === context.SYMBOL_TRADE_TICK_VALUE_PROFIT ? context.tickValueProfit
+      : property === context.SYMBOL_TRADE_TICK_VALUE ? context.tickValue : context.tickSize,
     ReportContextIssue: () => { context.dataIssue = true; },
     MathCeil: Math.ceil,
     MathFloor: Math.floor,
@@ -224,26 +232,31 @@ for (const path of paths) {
   context.emaValues = [[3, 2], [3, 2], [3, 2]];
   context._Period = 1;
   const target = context.ContextTargetPrice;
-  assert.equal(target(100, 98, 1, [103, 105, 104, 100, 99, Infinity], 1), 104);
-  assert.equal(target(100, 98, 1, [103, 105, 104, 100, 99, Infinity], 2), 105);
-  assert.equal(target(100, 102, -1, [103, 95, 101, 100, 96, 97], 1), 96);
-  assert.equal(target(100, 102, -1, [103, 95, 101, 100, 96, 97], 2), 95);
-  assert.equal(target(100, 98, 1, [104, 104, 103, Infinity], 1), 104);
-  assert.equal(target(100, 98, 1, [104, 104, 103, Infinity], 2), Infinity);
-  assert.equal(target(100, 98, 1, [103, 99, Infinity], 1), 104);
-  assert.equal(target(100, 102, -1, [97, 101, Infinity], 1), 96);
-  assert.equal(target(100, 98, 1, [103, 99, Infinity], 2), Infinity);
-  assert.equal(target(100, 100, 1, [104], 1), Infinity);
+  assert.equal(target(100, 98, 1), 104);
+  assert.equal(target(100, 102, -1), 96);
+  assert.equal(target(100, 98, -1), Infinity, "a buy target requires a stop below entry");
+  assert.equal(target(100, 102, 1), Infinity, "a sell target requires a stop above entry");
+  assert.equal(target(100, 100, 1), Infinity, "zero risk cannot produce a target");
   context.tickSize = 0.1;
   context._Digits = 2;
-  assert.equal(target(100.01, 99.96, 1, [], 1), 100.2);
-  assert.equal(target(99.99, 100.04, -1, [], 1), 99.8);
+  assert.equal(target(100.01, 99.96, 1), 100.2);
+  assert.equal(target(99.99, 100.04, -1), 99.8);
   context.tickSize = 0;
   context.dataIssue = false;
-  assert.equal(target(100, 98, 1, [], 1), Infinity);
-  assert.equal(context.dataIssue, true);
+  assert.equal(target(100, 98, 1), Infinity);
+  assert.equal(context.dataIssue, false, "an invalid symbol tick does not report missing history");
   context.tickSize = 0.00001;
   context._Digits = 5;
+  context.tickSize = 0.1;
+  assert(Math.abs(context.EstimateProfit(100, 100.2, 1) - 3) < 1e-9,
+    "gross TP amount uses tick count, broker minimum volume, and profit tick value");
+  assert(Math.abs(context.EstimateProfit(100, 99.8, -1) - 3) < 1e-9);
+  context.tickValueProfit = 0;
+  assert(Math.abs(context.EstimateProfit(100, 100.2, 1) - 2) < 1e-9,
+    "generic tick value is used when the profit tick value is unavailable");
+  context.minimumVolume = 0;
+  assert.equal(context.EstimateProfit(100, 100.2, 1), Infinity,
+    "unavailable minimum volume is shown as n/d");
 
   const status = (high, low, index = 1) =>
     context.SignalStatus(index, 1, 100, 90, context.target1, context.target2, high, low);
@@ -324,28 +337,34 @@ for (const path of paths) {
     { index: -1, time: 0, direction: 0, status: "--" });
   assert.deepEqual(runSelection(source, { 1: recent }, { 1: "ACTIF" }, -1, {}, false),
     { index: -1, time: 0, direction: 0, status: "--" });
-  assert.deepEqual(Array.from({ length: 12 }, (_, i) => context.TableFieldForRow(i + 1)),
-    [0, 1, 2, 10, 13, 3, 4, 5, 6, 8, 9, 14]);
+  assert.deepEqual(Array.from({ length: 13 }, (_, i) => context.TableFieldForRow(i + 1)),
+    [0, 1, 2, 10, 13, 3, 4, 5, 6, 7, 8, 9, 14]);
   context._Digits = 2;
   context.SwRefreshInfo();
   assert.equal(context.TableLabelCellText(context.TableFieldForRow(5)), "LECTURE ELDER RAY");
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(12)), "LECTURE FI (MT5)");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(13)), "LECTURE FI (MT5)");
   assert.equal(context.TableLabelCellText(6), "TP");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(10)), "MONTANT TP MIN");
+  context.LatestSignalTime = 100;
+  context.LatestTakeProfitAmount = 3;
+  context.RiskText = value => value === Infinity ? "n/d" : value.toFixed(2);
+  assert.equal(context.TableCellText(10, 1), "3.00", "the panel displays the estimated TP amount");
+  context.LatestSignalTime = 0;
   context.SwElderPowerText = () => "AUCUN";
   context.SwForceIndexText = () => "AUCUN";
   assert.equal(context.SwLatestDivergence, "AUCUN");
   assert.equal(context.TableCellText(5, 1), "AUCUN");
-  assert.equal(context.TableCellText(11, 1), "AUCUN");
   assert.equal(context.TableCellText(12, 1), "AUCUN");
+  assert.equal(context.TableCellText(13, 1), "AUCUN");
   context.SwForceIndexText = () => "2: HAUSSIER | 13: BAISSIER";
-  assert.equal(context.TableCellText(12, 1), "2: HAUSSIER | 13: BAISSIER");
+  assert.equal(context.TableCellText(13, 1), "2: HAUSSIER | 13: BAISSIER");
   assert.equal(context.TableUppercaseText("Étoile filante"), "ÉTOILE FILANTE");
   assert.equal(context.FinalTakeProfitText(), "120.00");
   context.LatestTakeProfit2 = Infinity;
   assert.equal(context.FinalTakeProfitText(), "110.00",
     "the first target is displayed only when no final target is available");
   context.LatestTakeProfit2 = 120;
-  assert.match(source, /const int FieldCount\s*=\s*12;/);
+  assert.match(source, /const int FieldCount\s*=\s*13;/);
   assert.doesNotMatch(source, /SwForceDivergence|SwForceIndexPlanLabel|TableSignalStatus(?:Text|Detail)|DIVERGENCE FI|ETAT THEORIQUE/);
   const calculate = extract(source, "OnCalculate");
   assert.doesNotMatch(calculate, /UpdateAutoLiquidity|UpdateSweepLines|UpdateSignalLiquidity|UpdateEqualLiquidityLinesCached|UpdateSwingSweepMarkers/);
