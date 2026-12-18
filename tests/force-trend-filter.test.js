@@ -9,6 +9,8 @@ for (const path of [
 ]) {
   test(`${path}: entries require the confirmation candle's FI trend`, () => {
     const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+    const multiAlertModule = fs.readFileSync("MQL5/Include/SilentWolf/SilentWolfMultiAlerts.mqh", "utf8");
+    const fullSource = source + "\n" + multiAlertModule;
     const start = source.indexOf("bool SwEntryForceTrend(");
     const open = source.indexOf("{", start);
     let depth = 1, end = open + 1;
@@ -71,9 +73,9 @@ for (const path of [
     const candidate = source.slice(source.indexOf("bool IsConfirmedSignalCandidate("),
       source.indexOf("bool FindConfirmedSignal("));
     assert.match(candidate, /if\(applyStopCheck && !SwEntryForceTrend\(direction, confirmationIndex\)\)\s*return false;/);
-    assert.match(source, /SW_READER_INT\(InpForceIndexTrendPeriod, TYPE_INT\)/);
-    assert.match(source, /SW_READER_INT\(InpInternalReplayFrom, TYPE_DATETIME\)/);
-    assert.match(source, /IndicatorCreate\(_Symbol, period, IND_CUSTOM,\s*ArraySize\(MultiAlertParameters\), MultiAlertParameters\)/);
+    assert.match(fullSource, /SW_READER_INT\(InpForceIndexTrendPeriod, TYPE_INT\)/);
+    assert.match(fullSource, /SW_READER_INT\(InpInternalReplayFrom, TYPE_DATETIME\)/);
+    assert.match(fullSource, /IndicatorCreate\(_Symbol, period, IND_CUSTOM,\s*ArraySize\(MultiAlertParameters\), MultiAlertParameters\)/);
     const guard = source.match(/if\((InpForceIndexShortPeriod < 1[\s\S]*?InpForceIndexTrendPeriod > 1000)\)\s*\{\s*Print\([^;]+;\s*return INIT_PARAMETERS_INCORRECT;/);
     assert(guard, "invalid short and trend periods must fail initialization visibly");
     const invalidPeriods = new Function("InpForceIndexShortPeriod", "InpForceIndexTrendPeriod", `return ${guard[1]};`);

@@ -34,43 +34,65 @@ assert.match(diagnostic.messages[1], /60.*lecture buffer vente/);
 diagnostic.now = 160;
 diagnostic.MultiAlertReaderWarning(0, false, "retry", 0);
 assert.equal(diagnostic.messages.length, 4, "a persistent error is reported again after one minute");
-const initStart = source.indexOf("bool InitMultiAlerts()");
-const initEnd = source.indexOf("void ReleaseMultiAlerts()", initStart);
-const initCode = source.slice(initStart, initEnd)
-  .replace("bool InitMultiAlerts()", "function InitMultiAlerts()")
-  .replace(/ENUM_TIMEFRAMES supported\[\] = \{([\s\S]*?)\};/, "let supported = [$1];")
-  .replace("string names[];", "let names = [];")
-  .replace(/StringTrimLeft\(names\[i\]\);/, "names[i] = names[i].trimStart();")
-  .replace(/StringTrimRight\(names\[i\]\);/, "names[i] = names[i].trimEnd();")
-  .replace(/StringToUpper\(names\[i\]\);/, "names[i] = names[i].toUpperCase();")
-  .replace(/StringReplace\(configured, ("[^"]+"), ("[^"]+")\);/g,
-    "configured = configured.split($1).join($2);")
-  .replace(/\b(?:ENUM_TIMEFRAMES|string|int|bool)\s+/g, "let ");
 const symbols = ["M1", "M2", "M3", "M4", "M5", "M6", "M10", "M12", "M15",
   "M20", "M30", "H1", "H2", "H3", "H4", "H6", "H8", "H12", "D1", "W1", "MN1"];
+const configureStart = source.indexOf("bool SelectAllMultiAlertTimeframes()");
+const initStart = source.indexOf("bool InitMultiAlerts()", configureStart);
+const initEnd = source.indexOf("void ReleaseMultiAlerts()", initStart);
+const initCode = source.slice(configureStart, initEnd)
+  .replace("bool SelectAllMultiAlertTimeframes()", "function SelectAllMultiAlertTimeframes()")
+  .replace("bool ConfigureMultiAlertTimeframes()", "function ConfigureMultiAlertTimeframes()")
+  .replace("bool IsMultiAlertTimeframeSelected(const ENUM_TIMEFRAMES timeframe)",
+    "function IsMultiAlertTimeframeSelected(timeframe)")
+  .replace("bool InitMultiAlerts()", "function InitMultiAlerts()")
+  .replace("string names[];", "let names = [];")
+  .replace("string configured = InpAlertTimeframes;", "let configured = InpAlertTimeframes;")
+  .replace("StringToUpper(configured);", "configured = configured.toUpperCase();")
+  .replace('StringReplace(configured, " ", "");', 'configured = configured.replaceAll(" ", "");')
+  .replace("StringTrimLeft(names[i]);", "names[i] = names[i].trimStart();")
+  .replace("StringTrimRight(names[i]);", "names[i] = names[i].trimEnd();")
+  .replace(/\b(?:ENUM_TIMEFRAMES|datetime|string|int|bool)\s+/g, "let ");
 const init = {
-  InpAlertTimeframes: "M5,M15,M30,H1,H4", MultiAlertStates: [], PERIOD_CURRENT: 0,
-  INVALID_HANDLE: -1, _Period: 12, ArraySize: a => a.length, Print: () => {},
+  InpAlertTimeframes: "ALL", SelectedMultiAlertTimeframes: [], MultiAlertProgressDirty: false,
+  MultiAlertStates: [], _Symbol: "EURUSD", INVALID_HANDLE: -1,
+  ArraySize: a => a.length, Print: () => {},
   RestoreMultiAlertsCheckpoint: () => true,
-  StringSplit: (s, sep, out) => { out.push(...s.split(sep)); return out.length; },
-  StringSubstr: (s, n) => s.slice(n), EnumToString: period => `PERIOD_${symbols[period - 1]}`,
+  StringSplit: (s, sep, out) => { out.push(...s.split(String.fromCharCode(sep))); return out.length; },
+  StringGetCharacter: s => s.charCodeAt(0),
+  StringSubstr: (s, n, count) => s.slice(n, count === undefined ? undefined : n + count),
+  EnumToString: period => `PERIOD_${symbols[period - 1]}`,
   ArrayResize: (a, n) => { while (a.length < n) a.push({}); a.length = n; return n; },
+  iTime: () => 100,
 };
 symbols.forEach((s, i) => { init[`PERIOD_${s}`] = i + 1; });
+init.SupportedMultiAlertTimeframes = symbols.map((_, i) => i + 1);
 vm.createContext(init);
 vm.runInContext(initCode, init);
+assert.equal(init.ConfigureMultiAlertTimeframes(), true);
 assert.equal(init.InitMultiAlerts(), true);
 assert.deepEqual(init.MultiAlertStates.map(x => x.timeframe),
   symbols.map((_, i) => i + 1),
-  "every standard timeframe, including the chart timeframe, is monitored once");
-init.MultiAlertStates = [];
+  "state slots preserve checkpoint compatibility across every standard timeframe");
+assert.equal(init.SelectedMultiAlertTimeframes.length, symbols.length,
+  "ALL selects every standard timeframe, including the chart timeframe");
+init.InpAlertTimeframes = "m5, PERIOD_H1, M5";
+assert.equal(init.ConfigureMultiAlertTimeframes(), true);
+assert.deepEqual(Array.from(init.SelectedMultiAlertTimeframes), [5, 12],
+  "comma-separated selections are case-insensitive, accept PERIOD_ names, and remove duplicates");
 init.InpAlertTimeframes = "M5,BOGUS";
-assert.equal(init.InitMultiAlerts(), true, "legacy settings do not restrict monitoring");
-assert.equal(init.MultiAlertStates.length, symbols.length);
+assert.equal(init.ConfigureMultiAlertTimeframes(), false, "unknown timeframes are rejected");
+assert.deepEqual(Array.from(init.SelectedMultiAlertTimeframes), [], "invalid input never leaves a partial selection");
+init.InpAlertTimeframes = "";
+assert.equal(init.ConfigureMultiAlertTimeframes(), true, "an empty setting safely means ALL");
+assert.equal(init.SelectedMultiAlertTimeframes.length, symbols.length);
+init.InpAlertTimeframes = "M5,M15";
+assert.equal(init.ConfigureMultiAlertTimeframes(), true);
 init.MultiAlertStates = [];
-init._Period = 0;
+init.MultiAlertProgressDirty = false;
 assert.equal(init.InitMultiAlerts(), true);
-assert.equal(init.MultiAlertStates.length, symbols.length, "all standard timeframes on a nonstandard chart");
+assert.deepEqual(Array.from(init.MultiAlertStates.slice(0, 2).map(x => x.observedBar)), [100, 100]);
+assert.equal(init.MultiAlertProgressDirty, true,
+  "inactive TF checkpoints are advanced so re-enabling them does not replay stale alerts");
 init.MultiAlertStates = [];
 init.ArrayResize = () => -1;
 assert.equal(init.InitMultiAlerts(), false, "allocation errors are reported");
@@ -79,6 +101,11 @@ const queueStart = source.indexOf("#else\nbool EnqueueMultiAlert") + "#else\n".l
 const queueEnd = source.indexOf("\n#endif\nstring MultiAlertResumeKey(", queueStart);
 const start = source.indexOf("void UpdateMultiAlerts()");
 assert(queueStart > 0 && queueEnd > queueStart && start >= 0);
+const updateEnd = source.indexOf("\nvoid QueueChartZoneChangeAlerts()", start);
+const updateCode = source.slice(start, updateEnd)
+  .replace("void UpdateMultiAlerts()", "function UpdateMultiAlerts()")
+  .replace("double warmup[1];", "let warmup = [];")
+  .replace(/\b(?:ENUM_TIMEFRAMES|datetime|int|bool)\s+/g, "let ");
 function buildBody(split) {
   let text = source.slice(queueStart, queueEnd).replace(/\r\n/g, "\n");
   text = split
@@ -100,15 +127,19 @@ function buildBody(split) {
 }
 const body = buildBody(false);
 const context = {
-  MultiAlertStates: [{ timeframe: 5, handle: -1, observedBar: 0, pendingBar: 0, pendingExitBar: 0 }],
+  MultiAlertStates: [
+    { timeframe: 5, handle: -1, observedBar: 0, pendingBar: 0, pendingExitBar: 0 },
+    { timeframe: 15, handle: -1, observedBar: 0, pendingBar: 0, pendingExitBar: 0 },
+  ],
+  SelectedMultiAlertTimeframes: [5], timeCalls: [], createCalls: [],
   MultiAlertParameters: [1], _Symbol: "EURUSD", INVALID_HANDLE: -1,
   MQL_TESTER: 1, EMPTY_VALUE: Infinity, now: 100, ready: 1,
   buy: Infinity, sell: Infinity, readOk: true, alerts: [], warnings: [],
   failedBuffer: -1,
   ArraySize: a => a.length, MQLInfoInteger: () => false,
-  iTime: () => context.now, iBarShift: () => 1,
+  iTime: (_, period) => { context.timeCalls.push(period); return context.now; }, iBarShift: () => 1,
   PrepareMultiAlertParameters: () => true, ResetLastError: () => {}, GetLastError: () => 4806,
-  IndicatorCreate: () => 42, IND_CUSTOM: 1,
+  IndicatorCreate: (_, period) => { context.createCalls.push(period); return 42; }, IND_CUSTOM: 1,
   CopyBuffer: (_, buffer, shift, count, result) => {
     if (!context.readOk || buffer === context.failedBuffer) return -1;
     result[0] = buffer === 4 ? 1 : buffer === 3 ? Infinity : buffer === 2 ? context.ready : buffer === 0 ? context.buy : context.sell;
@@ -123,11 +154,17 @@ const context = {
   MultiAlertQueue: [], MultiAlertSentTicks: [], tick: 10000, step: 2000,
   GetTickCount64: () => (context.tick += context.step), MULTI_ALERT_QUEUE_MAX: 64,
   MULTI_ALERT_MAX_PER_MINUTE: 8, MULTI_ALERT_MIN_GAP_MS: 1000,
+  IsMultiAlertTimeframeSelected: period => context.SelectedMultiAlertTimeframes.includes(period),
+  SaveMultiAlertsCheckpoint: () => true,
   ArrayResize: (a, n) => { while (a.length < n) a.push({}); a.length = n; return n; },
   Print: (...parts) => context.warnings.push(parts.join("")),
 };
 vm.createContext(context);
 vm.runInContext(body, context);
+vm.runInContext(updateCode, context);
+context.UpdateMultiAlerts();
+assert.deepEqual(context.timeCalls, [5], "disabled timeframes do not trigger even a series-time read");
+assert.deepEqual(context.createCalls, [5], "only selected timeframes allocate internal readers");
 
 for (const path of [
   "MQL5/Indicators/Forex/silentwolfforex.mq5",
@@ -157,6 +194,10 @@ for (const path of [
   assert.match(indicator, /if\(InpInternalBufferOnly\)\s*return INIT_SUCCEEDED;[\s\S]*?if\(!InitMultiAlerts\(\)\)/);
   const onInit = indicator.slice(indicator.indexOf("int OnInit()"), indicator.indexOf("int OnCalculate("));
   const onCalculate = indicator.slice(indicator.indexOf("int OnCalculate("), indicator.indexOf("void OnChartEvent("));
+  assert.match(onInit, /if\(!ConfigureMultiAlertTimeframes\(\)\)[\s\S]*?SelectAllMultiAlertTimeframes\(\)/,
+    "invalid filter settings safely fall back to all alert timeframes");
+  assert.doesNotMatch(onCalculate, /InpAlertTimeframes|IsMultiAlertTimeframeSelected/,
+    "the multi-timeframe alert filter cannot gate chart signal calculation or display");
   assert.match(onInit, /if\(!InpInternalBufferOnly\)\s*SwInitHandles\(\);/,
     "internal readers do not create the visual panel's indicator handles");
   assert.equal((onCalculate.match(/if\(!InpInternalBufferOnly\)\s*\{[^{}]*SwRefreshInfo\(\);[^{}]*\}/g) || []).length, 2,
@@ -165,6 +206,8 @@ for (const path of [
     "internal readers do not fetch RSI for a message they do not send");
   assert.match(indicator, /if\(!zonesReady \|\| zonesChanged\)\s*ReleaseMultiAlerts\(\);/);
   assert.match(indicator, /if\(zonesReady && !ZoneHistoryObservationFailed\)\s*UpdateMultiAlerts\(\);/);
+  assert.match(source, /if\(!IsMultiAlertTimeframeSelected\(period\)\)\s*continue;/,
+    "unselected timeframes do not run their alert readers");
 }
 
 // Visual inputs, including Elder Ray, must be copied to each internal reader.
