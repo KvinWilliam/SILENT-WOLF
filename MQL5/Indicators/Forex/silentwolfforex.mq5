@@ -834,11 +834,44 @@ bool SwSetPreviousDailyVerticalMarker(const string name,
    return ok;
 }
 
+bool SwPreviousDailyCacheValid = false;
+bool SwPreviousWeeklyCacheValid = false;
+bool SwPreviousMonthlyCacheValid = false;
+bool SwPreviousDailyCacheInvalid = false;
+bool SwPreviousWeeklyCacheInvalid = false;
+bool SwPreviousMonthlyCacheInvalid = false;
+datetime SwPreviousDailyCurrentTime = 0;
+datetime SwPreviousWeeklyCurrentTime = 0;
+datetime SwPreviousMonthlyCurrentTime = 0;
+datetime SwPreviousDailyPreviousTime = 0;
+datetime SwPreviousWeeklyPreviousTime = 0;
+datetime SwPreviousMonthlyPreviousTime = 0;
+double SwPreviousDailyPreviousHigh = 0.0;
+double SwPreviousWeeklyPreviousHigh = 0.0;
+double SwPreviousMonthlyPreviousHigh = 0.0;
+double SwPreviousDailyPreviousLow = 0.0;
+double SwPreviousWeeklyPreviousLow = 0.0;
+double SwPreviousMonthlyPreviousLow = 0.0;
+double SwPreviousDailyCurrentHigh = 0.0;
+double SwPreviousWeeklyCurrentHigh = 0.0;
+double SwPreviousMonthlyCurrentHigh = 0.0;
+double SwPreviousDailyCurrentLow = 0.0;
+double SwPreviousWeeklyCurrentLow = 0.0;
+double SwPreviousMonthlyCurrentLow = 0.0;
+
 void SwUpdatePreviousDailyLevels(const string prefix, const ENUM_TIMEFRAMES period)
 {
+   if(period != PERIOD_D1 && period != PERIOD_W1 && period != PERIOD_MN1)
+      return;
+
+   bool midpointCleanupOk = true;
    if(period != PERIOD_D1 && ObjectFind(0, prefix + "Midpoint") >= 0
       && !ObjectDelete(0, prefix + "Midpoint"))
+   {
       Print("SilentWolf : suppression du niveau 50 % impossible : ", prefix, GetLastError());
+      midpointCleanupOk = false;
+   }
+
    MqlRates daily[];
    ArraySetAsSeries(daily, true);
    ResetLastError();
@@ -864,11 +897,51 @@ void SwUpdatePreviousDailyLevels(const string prefix, const ENUM_TIMEFRAMES peri
       return;
    }
 
+   bool cacheMatches = false;
+   bool cacheInvalid = false;
+   if(period == PERIOD_D1)
+   {
+      cacheMatches = SwPreviousDailyCacheValid
+                     && SwPreviousDailyCurrentTime == daily[0].time
+                     && SwPreviousDailyPreviousTime == daily[1].time
+                     && SwPreviousDailyPreviousHigh == previousHigh
+                     && SwPreviousDailyPreviousLow == previousLow
+                     && SwPreviousDailyCurrentHigh == todayHigh
+                     && SwPreviousDailyCurrentLow == todayLow;
+      cacheInvalid = SwPreviousDailyCacheInvalid;
+   }
+   else if(period == PERIOD_W1)
+   {
+      cacheMatches = SwPreviousWeeklyCacheValid
+                     && SwPreviousWeeklyCurrentTime == daily[0].time
+                     && SwPreviousWeeklyPreviousTime == daily[1].time
+                     && SwPreviousWeeklyPreviousHigh == previousHigh
+                     && SwPreviousWeeklyPreviousLow == previousLow
+                     && SwPreviousWeeklyCurrentHigh == todayHigh
+                     && SwPreviousWeeklyCurrentLow == todayLow;
+      cacheInvalid = SwPreviousWeeklyCacheInvalid;
+   }
+   else
+   {
+      cacheMatches = SwPreviousMonthlyCacheValid
+                     && SwPreviousMonthlyCurrentTime == daily[0].time
+                     && SwPreviousMonthlyPreviousTime == daily[1].time
+                     && SwPreviousMonthlyPreviousHigh == previousHigh
+                     && SwPreviousMonthlyPreviousLow == previousLow
+                     && SwPreviousMonthlyCurrentHigh == todayHigh
+                     && SwPreviousMonthlyCurrentLow == todayLow;
+      cacheInvalid = SwPreviousMonthlyCacheInvalid;
+   }
+   if(cacheMatches && !cacheInvalid && midpointCleanupOk)
+      return;
+
+   bool ok = midpointCleanupOk;
+
    bool highLiquidated = todayHigh >= previousHigh;
    bool lowLiquidated = todayLow <= previousLow;
 
-   bool ok = SwSetPreviousDailyVerticalMarker(prefix + "PreviousDaily",
-                                               daily[1].time);
+   ok = SwSetPreviousDailyVerticalMarker(prefix + "PreviousDaily",
+                                          daily[1].time) && ok;
    ok = SwSetPreviousDailyLevel(prefix + "High", previousHigh, highLiquidated) && ok;
    ok = SwSetPreviousDailyLevel(prefix + "Low", previousLow, lowLiquidated) && ok;
    if(period == PERIOD_D1)
@@ -879,6 +952,39 @@ void SwUpdatePreviousDailyLevels(const string prefix, const ENUM_TIMEFRAMES peri
    }
    if(!ok)
       Print("SilentWolf : au moins un niveau journalier n'a pas été mis à jour.");
+   else if(period == PERIOD_D1)
+   {
+      SwPreviousDailyCacheValid = true;
+      SwPreviousDailyCurrentTime = daily[0].time;
+      SwPreviousDailyPreviousTime = daily[1].time;
+      SwPreviousDailyPreviousHigh = previousHigh;
+      SwPreviousDailyPreviousLow = previousLow;
+      SwPreviousDailyCurrentHigh = todayHigh;
+      SwPreviousDailyCurrentLow = todayLow;
+      SwPreviousDailyCacheInvalid = false;
+   }
+   else if(period == PERIOD_W1)
+   {
+      SwPreviousWeeklyCacheValid = true;
+      SwPreviousWeeklyCurrentTime = daily[0].time;
+      SwPreviousWeeklyPreviousTime = daily[1].time;
+      SwPreviousWeeklyPreviousHigh = previousHigh;
+      SwPreviousWeeklyPreviousLow = previousLow;
+      SwPreviousWeeklyCurrentHigh = todayHigh;
+      SwPreviousWeeklyCurrentLow = todayLow;
+      SwPreviousWeeklyCacheInvalid = false;
+   }
+   else
+   {
+      SwPreviousMonthlyCacheValid = true;
+      SwPreviousMonthlyCurrentTime = daily[0].time;
+      SwPreviousMonthlyPreviousTime = daily[1].time;
+      SwPreviousMonthlyPreviousHigh = previousHigh;
+      SwPreviousMonthlyPreviousLow = previousLow;
+      SwPreviousMonthlyCurrentHigh = todayHigh;
+      SwPreviousMonthlyCurrentLow = todayLow;
+      SwPreviousMonthlyCacheInvalid = false;
+   }
 }
 
 void SwDeletePreviousDailyLevels(const string prefix)
@@ -932,6 +1038,7 @@ datetime LatestSignalTime = 0;
 string LatestSignalStatus = "--";
 double LatestEntry1Price = 0.0;
 double LatestEntry1Risk = EMPTY_VALUE;
+double LatestTakeProfitAmount = EMPTY_VALUE;
 int LatestSignalDirection = 0;
 string LatestSignalName = "";
 int LatestPatternLength = 0;
@@ -963,7 +1070,7 @@ bool ChartEventCreateForced = false;       // P5
 bool ChartEventDeleteForced = false;       // P5
 
 // C12: field indexes determine panel rows and colorization.
-const int FieldCount     = 12;
+const int FieldCount     = 13;
 double LatestTakeProfit1 = EMPTY_VALUE;
 double LatestTakeProfit2 = EMPTY_VALUE;
 ENUM_REJECTION_REASON CandidateRejection = REJECT_NONE;
@@ -977,6 +1084,8 @@ string TableCellPrefix = "PatternFusionPinBarCellV2";
 string TablePanelName = "PatternFusionPinBarFloatingPanel";
 string TableHandleName = "PatternFusionPinBarFloatingHandle";
 string TableTitleName = "PatternFusionPinBarFloatingTitle";
+string TableRenderCacheKey = "";
+bool TableRenderCacheValid = false;
 int TableX = 0;
 int TableY = 12;
 bool TablePositionCustomized = false;
@@ -1944,7 +2053,8 @@ string SwForceIndexTradePlanTooltip()
           + " | SL initial: " + PriceText(LatestStopPrice)
           + " | TP final: " + FinalTakeProfitText()
           + " | Cible RuleBook: zone opposée fraîche LTF (Wick-to-Wick), ITF aux meilleurs emplacements; "
-            "le TP affiché reste celui du calcul existant de l'indicateur."
+            "le TP de l'indicateur est fixe à 2R, arrondi au tick dans le sens favorable."
+          + " | MONTANT TP MIN: estimation au volume minimum, en devise du compte, hors commission et swap."
           + " | Risque RuleBook: taille = budget de risque par trade / perte monétaire d'un lot "
             "à la distance entrée-SL; budget journalier "
             "et nombre moyen de trades sont à définir. RISQUE MIN n'est pas un sizing personnalisé."
@@ -2160,28 +2270,97 @@ datetime SignalBarEndTime(const datetime barOpen, const int shift, const int bar
    return end;
 }
 
-void SwRefreshInfo()
+bool SwInfoForceContext = false;
+datetime SwInfoContextSignalTime = 0;
+int SwInfoContextSignalDirection = 0;
+int SwInfoContextPatternLength = 0;
+string SwInfoContextSignalName = "";
+bool SwInfoContextReady = false;
+string SwInfoLastElderText = "";
+string SwInfoLastForceText = "";
+
+bool SwRefreshInfo()
 {
+   string oldRsi = SwLatestRsi;
+   string oldDivergence = SwLatestDivergence;
+   string oldDiv7 = SwLatestDiv7;
+   string oldDiv14 = SwLatestDiv14;
+   string oldTrend = SwCurrentTrend;
    if(TimeLocal() >= SwNextHandleRetry
       && (SwRsi7[0] == INVALID_HANDLE || SwRsi14[0] == INVALID_HANDLE
           || SwEma[0] == INVALID_HANDLE || SwEma[1] == INVALID_HANDLE
           || SwEma[2] == INVALID_HANDLE || SwElderEma == INVALID_HANDLE
           || SwForceIndex[0] == INVALID_HANDLE || SwForceIndex[1] == INVALID_HANDLE))
+   {
       SwInitHandles();
-   SwLatestRsi = "n/d";
-   SwLatestDivergence = "AUCUN";
-   SwLatestDiv7 = "AUCUN";
-   SwLatestDiv14 = "AUCUN";
-   SwCurrentTrend = SwTrendAt(1);
-   int shift = iBarShift(_Symbol, _Period, LatestSignalTime, true);
-   if(LatestSignalTime <= 0 || shift < 1)
-      return;
-   datetime at = iTime(_Symbol, _Period, shift - 1);
-   if(at <= 0)
-      return;
-   double rsi7, rsi14;
-   SwLatestRsi = SwRsiAt(at, rsi7, rsi14);
-   SwLatestDivergence = SwDivergenceAt(at, SwLatestDiv7, SwLatestDiv14);
+      SwInfoContextReady = false;
+      SwCurrentTrend = "n/d";
+   }
+
+   if(StringFind(SwCurrentTrend, "n/d") >= 0 || SwInfoForceContext)
+      SwCurrentTrend = SwTrendAt(1);
+
+   if(LatestSignalTime <= 0)
+   {
+      SwLatestRsi = "n/d";
+      SwLatestDivergence = "AUCUN";
+      SwLatestDiv7 = "AUCUN";
+      SwLatestDiv14 = "AUCUN";
+      SwInfoContextSignalTime = 0;
+      SwInfoContextSignalDirection = 0;
+      SwInfoContextPatternLength = 0;
+      SwInfoContextSignalName = "";
+      SwInfoContextReady = false;
+      bool changed = oldRsi != SwLatestRsi || oldDivergence != SwLatestDivergence
+                     || oldDiv7 != SwLatestDiv7 || oldDiv14 != SwLatestDiv14
+                     || oldTrend != SwCurrentTrend;
+      return changed;
+   }
+
+   bool sameSignal = SwInfoContextSignalTime == LatestSignalTime
+                     && SwInfoContextSignalDirection == LatestSignalDirection
+                     && SwInfoContextPatternLength == LatestPatternLength
+                     && SwInfoContextSignalName == LatestSignalName;
+   if(SwInfoForceContext || !sameSignal || !SwInfoContextReady)
+   {
+      SwLatestRsi = "n/d";
+      SwLatestDivergence = "AUCUN";
+      SwLatestDiv7 = "AUCUN";
+      SwLatestDiv14 = "AUCUN";
+      SwInfoContextReady = false;
+      int shift = iBarShift(_Symbol, _Period, LatestSignalTime, true);
+      if(shift >= 1)
+      {
+         datetime at = iTime(_Symbol, _Period, shift - 1);
+         if(at > 0)
+         {
+            double rsi7, rsi14;
+            SwLatestRsi = SwRsiAt(at, rsi7, rsi14);
+            SwLatestDivergence = SwDivergenceAt(at, SwLatestDiv7, SwLatestDiv14);
+            if(SwLatestRsi != "n/d" && StringFind(SwLatestDivergence, "n/d") < 0)
+            {
+               SwInfoContextSignalTime = LatestSignalTime;
+               SwInfoContextSignalDirection = LatestSignalDirection;
+               SwInfoContextPatternLength = LatestPatternLength;
+               SwInfoContextSignalName = LatestSignalName;
+               SwInfoContextReady = true;
+            }
+         }
+      }
+   }
+
+   bool changed = oldRsi != SwLatestRsi || oldDivergence != SwLatestDivergence
+                  || oldDiv7 != SwLatestDiv7 || oldDiv14 != SwLatestDiv14
+                  || oldTrend != SwCurrentTrend;
+   if(InpShowTable)
+   {
+      string elderText = SwElderPowerText();
+      string forceText = SwForceIndexText();
+      changed = changed || SwInfoLastElderText != elderText || SwInfoLastForceText != forceText;
+      SwInfoLastElderText = elderText;
+      SwInfoLastForceText = forceText;
+   }
+   return changed;
 }
 
 bool RefreshChartZonesLocked(const int file)
@@ -3572,111 +3751,37 @@ bool PassesMinRangeFilter(const int patternIndex, const int patternLength,
    return true;
 }
 
-double ContextTargetPrice(const double entry, const double stop, const int direction,
-                          const double &levels[], const int number)
+double ContextTargetPrice(const double entry, const double stop, const int direction)
 {
    if(!MathIsValidNumber(entry) || !MathIsValidNumber(stop)
       || entry == EMPTY_VALUE || stop == EMPTY_VALUE
-      || (direction != 1 && direction != -1) || direction * (entry - stop) <= 0.0
-      || number < 1 || number > 2)
+      || (direction != 1 && direction != -1)
+      || direction * (entry - stop) <= 0.0)
       return EMPTY_VALUE;
 
-   double minimumDistance = 2.0 * MathAbs(entry - stop);
-   double firstTarget = EMPTY_VALUE;
-   double selectedTarget = EMPTY_VALUE;
-   for(int targetNumber = 1; targetNumber <= number; ++targetNumber)
-   {
-      double nearestDistance = 1.0e100;
-      selectedTarget = EMPTY_VALUE;
-      for(int i = 0; i < ArraySize(levels); ++i)
-      {
-         double level = levels[i];
-         if(level == EMPTY_VALUE || !MathIsValidNumber(level))
-            continue;
-         double distance = direction * (level - entry);
-         if(distance + _Point * 1.0e-6 < minimumDistance)
-            continue;
-         if(targetNumber == 2 && MathAbs(level - firstTarget) <= _Point * 0.5)
-            continue;
-         if(distance < nearestDistance)
-         {
-            nearestDistance = distance;
-            selectedTarget = level;
-         }
-      }
-      if(selectedTarget == EMPTY_VALUE)
-      {
-         if(targetNumber != 1 || number != 1)
-            return EMPTY_VALUE;
-         double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
-         if(!MathIsValidNumber(tickSize) || tickSize <= 0.0)
-         {
-            ReportContextIssue("taille du tick pour TP");
-            return EMPTY_VALUE;
-         }
-         double rawTarget = entry + direction * minimumDistance;
-         double ticks = direction > 0 ? MathCeil(rawTarget / tickSize)
-                                      : MathFloor(rawTarget / tickSize);
-         return NormalizeDouble(ticks * tickSize, _Digits);
-      }
-      if(targetNumber == 1)
-         firstTarget = selectedTarget;
-   }
-   return selectedTarget;
+   double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(!MathIsValidNumber(tickSize) || tickSize <= 0.0 || tickSize == EMPTY_VALUE)
+      return EMPTY_VALUE;
+
+   // R is the entry-to-stop price distance. Round outward so the target
+   // reaches at least 2R when 2R is between valid symbol ticks.
+   double distance = 2.0 * MathAbs(entry - stop);
+   double rawTarget = entry + direction * distance;
+   double ticks = direction > 0 ? MathCeil(rawTarget / tickSize)
+                                : MathFloor(rawTarget / tickSize);
+   double target = NormalizeDouble(ticks * tickSize, _Digits);
+   if(!MathIsValidNumber(target) || direction * (target - entry) <= 0.0)
+      return EMPTY_VALUE;
+
+   return target;
 }
 
 bool ContextTargetsAtSignal(const double entry, const double stop, const int direction,
-                            const datetime confirmationCloseTime, const int confirmationIndex,
                             double &tp1, double &tp2)
 {
-   tp1 = EMPTY_VALUE;
+   tp1 = ContextTargetPrice(entry, stop, direction);
    tp2 = EMPTY_VALUE;
-   if(!MathIsValidNumber(entry) || direction == 0)
-      return false;
-
-   double levels[6];
-   ArrayInitialize(levels, EMPTY_VALUE);
-   int levelCount = 0;
-   bool levelsComplete = true;
-   ENUM_TIMEFRAMES periods[3] = {PERIOD_D1, PERIOD_W1, PERIOD_MN1};
-   string periodNames[3] = {"D1", "W1", "MN"};
-   for(int i = 0; i < ArraySize(periods); ++i)
-   {
-      ResetLastError();
-      int shift = iBarShift(_Symbol, periods[i], confirmationCloseTime, false);
-      if(shift < 0)
-      {
-         if(confirmationIndex <= 1) ReportContextIssue("Open/clôture précédente " + periodNames[i]);
-         levelsComplete = false;
-         continue;
-      }
-
-      MqlRates currentPeriod[1];
-      MqlRates previousPeriod[1];
-      ResetLastError();
-      if(CopyRates(_Symbol, periods[i], shift, 1, currentPeriod) == 1)
-         levels[levelCount++] = currentPeriod[0].open;
-      else
-      {
-         if(confirmationIndex <= 1) ReportContextIssue("Open " + periodNames[i]);
-         levelsComplete = false;
-      }
-
-      ResetLastError();
-      if(CopyRates(_Symbol, periods[i], shift + 1, 1, previousPeriod) == 1)
-         levels[levelCount++] = previousPeriod[0].close;
-      else
-      {
-         if(confirmationIndex <= 1) ReportContextIssue("clôture précédente " + periodNames[i]);
-         levelsComplete = false;
-      }
-   }
-
-   if(!levelsComplete)
-      return false;
-   tp1 = ContextTargetPrice(entry, stop, direction, levels, 1);
-   tp2 = ContextTargetPrice(entry, stop, direction, levels, 2);
-   return true;
+   return tp1 != EMPTY_VALUE && MathIsValidNumber(tp1);
 }
 
 
@@ -4121,6 +4226,31 @@ double EstimateLoss(const double entryPrice, const double stopPrice,
    return distance / tickSize * tickValue * minimumVolume;
 }
 
+double EstimateProfit(const double entryPrice, const double targetPrice,
+                      const int direction)
+{
+   double minimumVolume = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_PROFIT);
+   if(tickValue <= 0.0)
+      tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   if(!MathIsValidNumber(entryPrice) || !MathIsValidNumber(targetPrice)
+      || entryPrice == EMPTY_VALUE || targetPrice == EMPTY_VALUE
+      || (direction != 1 && direction != -1)
+      || direction * (targetPrice - entryPrice) <= 0.0
+      || !MathIsValidNumber(minimumVolume) || minimumVolume <= 0.0
+      || minimumVolume == EMPTY_VALUE
+      || !MathIsValidNumber(tickSize) || tickSize <= 0.0 || tickSize == EMPTY_VALUE
+      || !MathIsValidNumber(tickValue) || tickValue <= 0.0 || tickValue == EMPTY_VALUE)
+      return EMPTY_VALUE;
+
+   double profit = MathAbs(targetPrice - entryPrice) / tickSize
+                   * tickValue * minimumVolume;
+   if(!MathIsValidNumber(profit) || profit <= 0.0)
+      return EMPTY_VALUE;
+   return profit;
+}
+
 const int TableMaxSections = 2;            // P6 : bornes de nettoyage
 const int TableMaxColumns  = 2;            // P6 : bornes de nettoyage
 
@@ -4156,8 +4286,8 @@ int TableFieldForRow(const int row)
 {
    if(row == 4) return 10;
    if(row == 5) return 13;
-   if(row == 12) return 14;
-   if(row >= 10 && row <= 11) return row - 2;
+   if(row == 13) return 14;
+   if(row >= 10 && row <= 12) return row - 3;
    return row >= 6 && row <= 9 ? row - 3 : row - 1;
 }
 
@@ -4236,6 +4366,7 @@ string TableLabelCellText(const int field)
    if(field == 4) return "STOP";
    if(field == 5) return InpIncludeSpreadInRisk ? "RISQUE MIN (spread)" : "RISQUE MIN";
    if(field == 6) return "TP";
+   if(field == 7) return "MONTANT TP MIN";
    if(field == 8) return "RSI " + SwTimeframeName();
    if(field == 9) return "DIVERGENCE RSI";
    if(field == 10) return "TENDANCE EMA";
@@ -4462,6 +4593,7 @@ string TableCellText(const int row, const int column)
    if(field == 4) return PriceText(LatestStopPrice);
    if(field == 5) return RiskText(LatestEntry1Risk);
    if(field == 6) return FinalTakeProfitText();
+   if(field == 7) return RiskText(LatestTakeProfitAmount);
    if(field == 8) return SwLatestRsi;
    return "";
 }
@@ -4483,6 +4615,7 @@ void DeleteTableSectionObjects(const int section)
 // P6 : suppression de tout le panneau (cadre, poignée, titre, cellules).
 void DeleteTableObjects()
 {
+   TableRenderCacheValid = false;
    for(int section = 0; section < TableMaxSections; ++section)
       DeleteTableSectionObjects(section);
    ObjectDelete(0, TablePanelName);
@@ -4601,22 +4734,60 @@ void SetTableCell(const int section, const int row, const int column,
       ObjectSetString(0, textName, OBJPROP_TOOLTIP, "");
 }
 
+string SwTableRenderSignature(const int chartWidth, const int chartHeight,
+                              const color backgroundColor,
+                              const color foregroundColor)
+{
+   string signature = IntegerToString(TableX) + ";" + IntegerToString(TableY) + ";"
+                      + IntegerToString(chartWidth) + ";" + IntegerToString(chartHeight) + ";"
+                      + IntegerToString((int)backgroundColor) + ";"
+                      + IntegerToString((int)foregroundColor) + ";"
+                      + IntegerToString(LatestSignalDirection) + ";"
+                      + IntegerToString(LatestSignalTime) + ";"
+                      + EnumToString((ENUM_TIMEFRAMES)_Period) + ";";
+   int rows = TableSectionRowCount();
+   for(int section = 0; section < TableSectionCount(); ++section)
+      for(int row = 0; row < rows; ++row)
+         for(int column = 0; column < TableColumnCount(section); ++column)
+         {
+            string value = TableCellText(row, column);
+            signature += IntegerToString(StringLen(value)) + ":" + value + ";";
+            if(column == 1 && TableFieldForRow(row) == 14)
+            {
+               string tooltip = SwForceIndexTradePlanTooltip();
+               signature += IntegerToString(StringLen(tooltip)) + ":" + tooltip + ";";
+            }
+         }
+   return signature;
+}
+
 void UpdateSignalTable()
 {
    // P6 : panneau masqué -> aucun objet résiduel sur le graphique.
    if(!InpShowTable)
    {
-      DeleteTableObjects();
-      ChartRedraw(0);
+      if(TableRenderCacheValid)
+      {
+         DeleteTableObjects();
+         ChartRedraw(0);
+      }
       return;
    }
-   MeasureTableMetrics();
    long chartWidth = ChartGetInteger(0, CHART_WIDTH_IN_PIXELS);
+   long chartHeight = ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS);
+   color backgroundColor = (color)ChartGetInteger(0, CHART_COLOR_BACKGROUND);
+   color foregroundColor = (color)ChartGetInteger(0, CHART_COLOR_FOREGROUND);
+   string renderSignature = SwTableRenderSignature((int)chartWidth, (int)chartHeight,
+                                                    backgroundColor, foregroundColor);
+   if(TableRenderCacheValid && renderSignature == TableRenderCacheKey)
+      return;
+   MeasureTableMetrics();
    if(chartWidth > 0)
       TableX = (int)MathMax(0, MathMin(TableX, chartWidth - TableTotalWidth()));
-   long chartHeight = ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS);
    if(chartHeight > 0)
       TableY = (int)MathMax(0, MathMin(TableY, chartHeight - TableTotalHeight()));
+   renderSignature = SwTableRenderSignature((int)chartWidth, (int)chartHeight,
+                                            backgroundColor, foregroundColor);
 
    // P6/B4 : les sections masquées (input ou auto-compaction) sont nettoyées
    // avant le tracé.
@@ -4633,9 +4804,6 @@ void UpdateSignalTable()
             if(ObjectFind(0, obsolete + "_text") >= 0)
                ObjectDelete(0, obsolete + "_text");
          }
-
-   color backgroundColor = (color)ChartGetInteger(0, CHART_COLOR_BACKGROUND);
-   color foregroundColor = (color)ChartGetInteger(0, CHART_COLOR_FOREGROUND);
 
    if(ObjectFind(0, TablePanelName) < 0)
       ObjectCreate(0, TablePanelName, OBJ_RECTANGLE_LABEL, 0, 0, 0);
@@ -4716,6 +4884,8 @@ void UpdateSignalTable()
          }
 
    ChartRedraw(0);
+   TableRenderCacheKey = renderSignature;
+   TableRenderCacheValid = true;
 }
 
 // C9 : émission centralisée. Les canaux sont indépendants. Sources :
@@ -6212,7 +6382,12 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       if(prev_calculated == 0 || LastBarTime != time[0])
       {
          LastBarTime = time[0];
-         if(!InpInternalBufferOnly) SwRefreshInfo();
+         if(!InpInternalBufferOnly)
+         {
+            SwInfoForceContext = true;
+            SwRefreshInfo();
+            SwInfoForceContext = false;
+         }
          if(InpShowTable && !InpInternalBufferOnly) UpdateSignalTable();
       }
       return rates_total;
@@ -6385,6 +6560,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    LatestStopPrice = EMPTY_VALUE;
    LatestTakeProfit1 = EMPTY_VALUE;
    LatestTakeProfit2 = EMPTY_VALUE;
+   LatestTakeProfitAmount = EMPTY_VALUE;
    int latestSignalIndex = -1;
    if(fullRecalculation)
    {
@@ -6504,7 +6680,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       {
          double candidateTp1 = EMPTY_VALUE;
          double candidateTp2 = EMPTY_VALUE;
-         bool targetsReady = ContextTargetsAtSignal(entry1, stopPrice, direction, time[i - 1], i,
+         bool targetsReady = ContextTargetsAtSignal(entry1, stopPrice, direction,
                                                     candidateTp1, candidateTp2);
          string candidateStatus = targetsReady
                                   ? SignalStatus(i, direction, entry1, stopPrice,
@@ -6578,9 +6754,13 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    }
    if(latestSignalIndex >= 1)
    {
-      bool targetsReady = ContextTargetsAtSignal(LatestEntry1Price, LatestStopPrice, LatestSignalDirection,
-                                                time[latestSignalIndex - 1], latestSignalIndex,
+      bool targetsReady = ContextTargetsAtSignal(LatestEntry1Price, LatestStopPrice,
+                                                LatestSignalDirection,
                                                 LatestTakeProfit1, LatestTakeProfit2);
+      LatestTakeProfitAmount = targetsReady && !InpInternalBufferOnly
+                               ? EstimateProfit(LatestEntry1Price, LatestTakeProfit1,
+                                                LatestSignalDirection)
+                               : EMPTY_VALUE;
       LatestSignalStatus = targetsReady
                            ? SignalStatus(latestSignalIndex, LatestSignalDirection,
                                           LatestEntry1Price, LatestStopPrice,
@@ -6622,7 +6802,12 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       SignalReadyBuffer[1] = 0.0;
       return 0;
    }
-   if(!InpInternalBufferOnly) SwRefreshInfo();
+   if(!InpInternalBufferOnly)
+   {
+      SwInfoForceContext = fullRecalculation || newBar;
+      SwRefreshInfo();
+      SwInfoForceContext = false;
+   }
    if(!IndicatorDataPending && ActiveSignalDirection != 0
       && (!trackedSignalFound || !trackedSignalActive))
    {
@@ -6775,6 +6960,22 @@ int OnCalculate(const int rates_total, const int prev_calculated,
 void OnChartEvent(const int id, const long &lparam,
                   const double &dparam, const string &sparam)
 {
+   if(id == CHARTEVENT_OBJECT_CREATE || id == CHARTEVENT_OBJECT_DELETE
+      || id == CHARTEVENT_OBJECT_CHANGE || id == CHARTEVENT_OBJECT_DRAG)
+   {
+      if(sparam == TablePanelName || sparam == TableHandleName || sparam == TableTitleName
+         || StringFind(sparam, TableCellPrefix) == 0)
+         TableRenderCacheValid = false;
+   }
+   if(id == CHARTEVENT_OBJECT_DELETE)
+   {
+      if(StringFind(sparam, "SilentWolfPreviousDaily") == 0)
+         SwPreviousDailyCacheInvalid = true;
+      else if(StringFind(sparam, "SilentWolfPreviousWeekly") == 0)
+         SwPreviousWeeklyCacheInvalid = true;
+      else if(StringFind(sparam, "SilentWolfPreviousMonthly") == 0)
+         SwPreviousMonthlyCacheInvalid = true;
+   }
    bool manualZone = StringFind(sparam, InpBullishZonePrefix) == 0
                      || StringFind(sparam, InpBearishZonePrefix) == 0;
    if(!manualZone && (StringFind(sparam, AutoLiquidityPrefix) == 0
@@ -7478,8 +7679,16 @@ void OnTimer()
       LastSessionDrawBar = 0;
       NextSessionRetry = TimeLocal() + 30;
    }
-   SwRefreshInfo();
-   if(InpShowTable) UpdateSignalTable();
+   bool tpAmountChanged = false;
+   if(InpShowTable && !InpInternalBufferOnly && LatestSignalTime > 0)
+   {
+      string previousAmountText = RiskText(LatestTakeProfitAmount);
+      LatestTakeProfitAmount = EstimateProfit(LatestEntry1Price, LatestTakeProfit1,
+                                              LatestSignalDirection);
+      tpAmountChanged = previousAmountText != RiskText(LatestTakeProfitAmount);
+   }
+   bool infoChanged = SwRefreshInfo();
+   if(InpShowTable && (infoChanged || tpAmountChanged)) UpdateSignalTable();
 }
 
 bool DrawTradingSessions(const bool currentOnly = false)

@@ -159,7 +159,7 @@ for (const path of [
   const onCalculate = indicator.slice(indicator.indexOf("int OnCalculate("), indicator.indexOf("void OnChartEvent("));
   assert.match(onInit, /if\(!InpInternalBufferOnly\)\s*SwInitHandles\(\);/,
     "internal readers do not create the visual panel's indicator handles");
-  assert.equal((onCalculate.match(/if\(!InpInternalBufferOnly\) SwRefreshInfo\(\);/g) || []).length, 2,
+  assert.equal((onCalculate.match(/if\(!InpInternalBufferOnly\)\s*\{[^{}]*SwRefreshInfo\(\);[^{}]*\}/g) || []).length, 2,
     "internal readers do not compute visual-only RSI, EMA and divergence information");
   assert.match(onCalculate, /if\(!InpInternalBufferOnly\)\s*\{[^{}]*SwRead\(SwRsi7\[0\]/,
     "internal readers do not fetch RSI for a message they do not send");
