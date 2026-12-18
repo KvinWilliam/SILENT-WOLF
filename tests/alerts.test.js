@@ -8,9 +8,9 @@ for (const path of [
   "MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5",
 ]) {
   const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
-  const alertModule = /\/\/ BEGIN INLINE SilentWolfMultiAlerts\.mqh[\s\S]*?\/\/ END INLINE SilentWolfMultiAlerts\.mqh/;
-  assert.match(source, alertModule);
-  assert.equal((source.replace(alertModule, "").match(/\bRaiseAlert\(message\);/g) || []).length, 0,
+  const alertInclude = '#include "../../Include/SilentWolf/SilentWolfMultiAlerts.mqh"';
+  assert.equal(source.split(alertInclude).length - 1, 1);
+  assert.equal((source.replace(alertInclude, "").match(/\bRaiseAlert\(message\);/g) || []).length, 0,
     "entry notifications are dispatched by the replay reader");
   const exitStart = source.indexOf("if(LastExitProcessedBarTime != time[confirmationIndex])");
   const entryStart = source.indexOf("// P3 (a) + C-R1", exitStart);

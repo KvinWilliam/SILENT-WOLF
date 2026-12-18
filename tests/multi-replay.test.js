@@ -22,6 +22,7 @@ function runtime(chartPeriod, watchedPeriod) {
       timeframe: watchedPeriod, handle: -1, observedBar: 0, pendingBar: 0,
       pendingExitBar: 0, lastEntryAlertBar: 0, lastExitAlertBar: 0,
     }],
+    IsMultiAlertTimeframeSelected: () => true,
     MultiAlertParameters: [{}], _Symbol: "TEST", _Period: chartPeriod,
     MultiAlertChartEntryTime: 0, MultiAlertChartEntryDirection: 0, MultiAlertChartEntryMessage: "",
     INVALID_HANDLE: -1, MQL_TESTER: 1, IND_CUSTOM: 1, EMPTY_VALUE: Infinity,
@@ -304,5 +305,22 @@ test("zone changes queue the last closed candle independently for every monitore
   assert.equal(c.MultiAlertStates[1].pendingBar, 500);
   assert.equal(c.MultiAlertStates[1].pendingExitBar, 500);
   assert.equal(c.MultiAlertStates[0].handle, -1);
+  assert.equal(c.MultiAlertStates[1].handle, -1);
+});
+
+test("zone changes do not queue deselected timeframes", () => {
+  const c = runtime(1, 5);
+  c.IsMultiAlertTimeframeSelected = period => period === 1;
+  c.MultiAlertStates[0].handle = 43;
+  c.MultiAlertStates.push({
+    timeframe: 1, handle: 44, observedBar: 600, pendingBar: 0, pendingExitBar: 0,
+    lastEntryAlertBar: 0, lastExitAlertBar: 0,
+  });
+  c.series[1] = [500, 600];
+  c.QueueChartZoneChangeAlerts();
+  assert.equal(c.MultiAlertStates[0].pendingBar, 0);
+  assert.equal(c.MultiAlertStates[0].handle, 43,
+    "deselected readers are not invalidated or scheduled by a zone change");
+  assert.equal(c.MultiAlertStates[1].pendingBar, 500);
   assert.equal(c.MultiAlertStates[1].handle, -1);
 });

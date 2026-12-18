@@ -2,23 +2,17 @@ const fs = require("node:fs");
 const assert = require("node:assert/strict");
 
 function inlineModule(name) {
-  const copies = [
+  const include = `#include "../../Include/SilentWolf/${name}.mqh"`;
+  const indicatorPaths = [
     "MQL5/Indicators/Forex/silentwolfforex.mq5",
     "MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5",
-  ].map(path => {
+  ];
+  for (const path of indicatorPaths) {
     const indicator = fs.readFileSync(path, "utf8");
-    const begin = `// BEGIN INLINE ${name}.mqh`;
-    const end = `// END INLINE ${name}.mqh`;
-    const start = indicator.indexOf(begin);
-    const finish = indicator.indexOf(end);
-    assert(start >= 0 && start === indicator.lastIndexOf(begin), `${path}: missing or duplicate ${begin}`);
-    assert(finish > start && finish === indicator.lastIndexOf(end), `${path}: missing or duplicate ${end}`);
-    const contentStart = indicator.indexOf("\n", start);
-    assert(contentStart >= 0 && contentStart < finish, `${path}: invalid inline section`);
-    return indicator.slice(contentStart + 1, finish);
-  });
-  assert.equal(copies[0], copies[1], `${name} inline copies differ`);
-  return copies[0];
+    assert.equal(indicator.split(include).length - 1, 1, `${path}: expected one ${include}`);
+    assert(!indicator.includes(`// BEGIN INLINE ${name}.mqh`), `${path}: ${name} must have one source of truth`);
+  }
+  return fs.readFileSync(`MQL5/Include/SilentWolf/${name}.mqh`, "utf8");
 }
 
 module.exports = inlineModule;

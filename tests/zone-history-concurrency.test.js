@@ -403,5 +403,23 @@ for (const path of [
   const timer = extract(source, "OnTimer");
   assert.match(timer, /FlushPendingZoneHistoryEvents\(\)\s*&&\s*RefreshZonesIfChanged/);
   assert.match(timer, /if\(!zonesReady \|\| zonesChanged\)\s*ReleaseMultiAlerts\(\)/);
+  disk.records.length = 0;
+  disk.exists = false;
+  disk.locked = false;
+  disk.modified = 1;
+  disk.markers.clear();
+  disk.error = 0;
+  const appendOnly = instance();
+  assert.equal(appendOnly.AppendZoneHistoryRecord(1, zone(1)), true);
+  let cachedReads = appendOnly.reads;
+  assert.equal(appendOnly.AppendZoneHistoryRecord(1, zone(2)), true);
+  assert.equal(appendOnly.AppendZoneHistoryRecord(1, zone(3)), true);
+  assert.equal(appendOnly.reads, cachedReads,
+    "sequential writes reuse the validated prefix instead of rereading the whole archive");
+  assert.equal(appendOnly.ZoneHistoryEvents.length, 3);
+  appendOnly.nowMs += 60000;
+  assert.equal(appendOnly.ReloadZoneHistoryIfChanged(), true);
+  assert.equal(appendOnly.reads - cachedReads, 3,
+    "the periodic integrity pass still validates every archived event");
   console.log(`${path}: concurrent journal cases passed`);
 }

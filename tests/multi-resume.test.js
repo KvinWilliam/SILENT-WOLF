@@ -5,7 +5,7 @@ const inlineModule = require("./inline-module");
 
 const source = inlineModule("SilentWolfMultiAlerts").replace(/\r\n/g, "\n");
 const start = source.indexOf("string MultiAlertResumeKey(");
-const end = source.indexOf("\nbool InitMultiAlerts()", start);
+const end = source.indexOf("\nbool SelectAllMultiAlertTimeframes()", start);
 assert(start >= 0 && end > start);
 const code = source.slice(start, end)
   .replace("string MultiAlertResumeKey(const ENUM_TIMEFRAMES period, const string field)",
