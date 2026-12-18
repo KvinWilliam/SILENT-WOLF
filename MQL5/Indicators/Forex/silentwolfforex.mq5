@@ -1038,6 +1038,7 @@ datetime LatestSignalTime = 0;
 string LatestSignalStatus = "--";
 double LatestEntry1Price = 0.0;
 double LatestEntry1Risk = EMPTY_VALUE;
+double LatestTakeProfitAmount = EMPTY_VALUE;
 int LatestSignalDirection = 0;
 string LatestSignalName = "";
 int LatestPatternLength = 0;
@@ -1069,7 +1070,7 @@ bool ChartEventCreateForced = false;       // P5
 bool ChartEventDeleteForced = false;       // P5
 
 // C12: field indexes determine panel rows and colorization.
-const int FieldCount     = 12;
+const int FieldCount     = 13;
 double LatestTakeProfit1 = EMPTY_VALUE;
 double LatestTakeProfit2 = EMPTY_VALUE;
 ENUM_REJECTION_REASON CandidateRejection = REJECT_NONE;
@@ -2052,7 +2053,8 @@ string SwForceIndexTradePlanTooltip()
           + " | SL initial: " + PriceText(LatestStopPrice)
           + " | TP final: " + FinalTakeProfitText()
           + " | Cible RuleBook: zone opposée fraîche LTF (Wick-to-Wick), ITF aux meilleurs emplacements; "
-            "le TP affiché reste celui du calcul existant de l'indicateur."
+            "le TP de l'indicateur est fixe à 2R, arrondi au tick dans le sens favorable."
+          + " | MONTANT TP MIN: estimation au volume minimum, en devise du compte, hors commission et swap."
           + " | Risque RuleBook: taille = budget de risque par trade / perte monétaire d'un lot "
             "à la distance entrée-SL; budget journalier "
             "et nombre moyen de trades sont à définir. RISQUE MIN n'est pas un sizing personnalisé."
@@ -3749,110 +3751,30 @@ bool PassesMinRangeFilter(const int patternIndex, const int patternLength,
    return true;
 }
 
-double ContextTargetPrice(const double entry, const double stop, const int direction,
-                          const double &levels[], const int number)
-{
-   if(!MathIsValidNumber(entry) || !MathIsValidNumber(stop)
-      || entry == EMPTY_VALUE || stop == EMPTY_VALUE
-      || (direction != 1 && direction != -1) || direction * (entry - stop) <= 0.0
-      || number < 1 || number > 2)
-      return EMPTY_VALUE;
-
-   double minimumDistance = 2.0 * MathAbs(entry - stop);
-   double firstTarget = EMPTY_VALUE;
-   double selectedTarget = EMPTY_VALUE;
-   for(int targetNumber = 1; targetNumber <= number; ++targetNumber)
-   {
-      double nearestDistance = 1.0e100;
-      selectedTarget = EMPTY_VALUE;
-      for(int i = 0; i < ArraySize(levels); ++i)
-      {
-         double level = levels[i];
-         if(level == EMPTY_VALUE || !MathIsValidNumber(level))
-            continue;
-         double distance = direction * (level - entry);
-         if(distance + _Point * 1.0e-6 < minimumDistance)
-            continue;
-         if(targetNumber == 2 && MathAbs(level - firstTarget) <= _Point * 0.5)
-            continue;
-         if(distance < nearestDistance)
-         {
-            nearestDistance = distance;
-            selectedTarget = level;
-         }
-      }
-      if(selectedTarget == EMPTY_VALUE)
-      {
-         if(targetNumber != 1 || number != 1)
-            return EMPTY_VALUE;
-         double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
-         if(!MathIsValidNumber(tickSize) || tickSize <= 0.0)
-         {
-            ReportContextIssue("taille du tick pour TP");
-            return EMPTY_VALUE;
-         }
-         double rawTarget = entry + direction * minimumDistance;
-         double ticks = direction > 0 ? MathCeil(rawTarget / tickSize)
-                                      : MathFloor(rawTarget / tickSize);
-         return NormalizeDouble(ticks * tickSize, _Digits);
-      }
-      if(targetNumber == 1)
-         firstTarget = selectedTarget;
-   }
-   return selectedTarget;
-}
-
 bool ContextTargetsAtSignal(const double entry, const double stop, const int direction,
-                            const datetime confirmationCloseTime, const int confirmationIndex,
                             double &tp1, double &tp2)
 {
    tp1 = EMPTY_VALUE;
    tp2 = EMPTY_VALUE;
-   if(!MathIsValidNumber(entry) || direction == 0)
+   if(!MathIsValidNumber(entry) || !MathIsValidNumber(stop)
+      || entry == EMPTY_VALUE || stop == EMPTY_VALUE
+      || (direction != 1 && direction != -1)
+      || direction * (entry - stop) <= 0.0)
       return false;
 
-   double levels[6];
-   ArrayInitialize(levels, EMPTY_VALUE);
-   int levelCount = 0;
-   bool levelsComplete = true;
-   ENUM_TIMEFRAMES periods[3] = {PERIOD_D1, PERIOD_W1, PERIOD_MN1};
-   string periodNames[3] = {"D1", "W1", "MN"};
-   for(int i = 0; i < ArraySize(periods); ++i)
-   {
-      ResetLastError();
-      int shift = iBarShift(_Symbol, periods[i], confirmationCloseTime, false);
-      if(shift < 0)
-      {
-         if(confirmationIndex <= 1) ReportContextIssue("Open/clôture précédente " + periodNames[i]);
-         levelsComplete = false;
-         continue;
-      }
-
-      MqlRates currentPeriod[1];
-      MqlRates previousPeriod[1];
-      ResetLastError();
-      if(CopyRates(_Symbol, periods[i], shift, 1, currentPeriod) == 1)
-         levels[levelCount++] = currentPeriod[0].open;
-      else
-      {
-         if(confirmationIndex <= 1) ReportContextIssue("Open " + periodNames[i]);
-         levelsComplete = false;
-      }
-
-      ResetLastError();
-      if(CopyRates(_Symbol, periods[i], shift + 1, 1, previousPeriod) == 1)
-         levels[levelCount++] = previousPeriod[0].close;
-      else
-      {
-         if(confirmationIndex <= 1) ReportContextIssue("clôture précédente " + periodNames[i]);
-         levelsComplete = false;
-      }
-   }
-
-   if(!levelsComplete)
+   double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(!MathIsValidNumber(tickSize) || tickSize <= 0.0 || tickSize == EMPTY_VALUE)
       return false;
-   tp1 = ContextTargetPrice(entry, stop, direction, levels, 1);
-   tp2 = ContextTargetPrice(entry, stop, direction, levels, 2);
+
+   double distance = 2.0 * MathAbs(entry - stop);
+   double rawTarget = entry + direction * distance;
+   double ticks = direction > 0 ? MathCeil(rawTarget / tickSize)
+                                : MathFloor(rawTarget / tickSize);
+   double target = NormalizeDouble(ticks * tickSize, _Digits);
+   if(!MathIsValidNumber(target) || direction * (target - entry) <= 0.0)
+      return false;
+
+   tp1 = target;
    return true;
 }
 
@@ -4298,6 +4220,31 @@ double EstimateLoss(const double entryPrice, const double stopPrice,
    return distance / tickSize * tickValue * minimumVolume;
 }
 
+double EstimateProfit(const double entryPrice, const double targetPrice,
+                      const int direction)
+{
+   double minimumVolume = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_PROFIT);
+   if(tickValue <= 0.0)
+      tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   if(!MathIsValidNumber(entryPrice) || !MathIsValidNumber(targetPrice)
+      || entryPrice == EMPTY_VALUE || targetPrice == EMPTY_VALUE
+      || (direction != 1 && direction != -1)
+      || direction * (targetPrice - entryPrice) <= 0.0
+      || !MathIsValidNumber(minimumVolume) || minimumVolume <= 0.0
+      || minimumVolume == EMPTY_VALUE
+      || !MathIsValidNumber(tickSize) || tickSize <= 0.0 || tickSize == EMPTY_VALUE
+      || !MathIsValidNumber(tickValue) || tickValue <= 0.0 || tickValue == EMPTY_VALUE)
+      return EMPTY_VALUE;
+
+   double profit = MathAbs(targetPrice - entryPrice) / tickSize
+                   * tickValue * minimumVolume;
+   if(!MathIsValidNumber(profit) || profit <= 0.0)
+      return EMPTY_VALUE;
+   return profit;
+}
+
 const int TableMaxSections = 2;            // P6 : bornes de nettoyage
 const int TableMaxColumns  = 2;            // P6 : bornes de nettoyage
 
@@ -4333,8 +4280,8 @@ int TableFieldForRow(const int row)
 {
    if(row == 4) return 10;
    if(row == 5) return 13;
-   if(row == 12) return 14;
-   if(row >= 10 && row <= 11) return row - 2;
+   if(row == 13) return 14;
+   if(row >= 10 && row <= 12) return row - 3;
    return row >= 6 && row <= 9 ? row - 3 : row - 1;
 }
 
@@ -4413,6 +4360,7 @@ string TableLabelCellText(const int field)
    if(field == 4) return "STOP";
    if(field == 5) return InpIncludeSpreadInRisk ? "RISQUE MIN (spread)" : "RISQUE MIN";
    if(field == 6) return "TP";
+   if(field == 7) return "MONTANT TP MIN";
    if(field == 8) return "RSI " + SwTimeframeName();
    if(field == 9) return "DIVERGENCE RSI";
    if(field == 10) return "TENDANCE EMA";
@@ -4639,6 +4587,7 @@ string TableCellText(const int row, const int column)
    if(field == 4) return PriceText(LatestStopPrice);
    if(field == 5) return RiskText(LatestEntry1Risk);
    if(field == 6) return FinalTakeProfitText();
+   if(field == 7) return RiskText(LatestTakeProfitAmount);
    if(field == 8) return SwLatestRsi;
    return "";
 }
@@ -6605,6 +6554,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    LatestStopPrice = EMPTY_VALUE;
    LatestTakeProfit1 = EMPTY_VALUE;
    LatestTakeProfit2 = EMPTY_VALUE;
+   LatestTakeProfitAmount = EMPTY_VALUE;
    int latestSignalIndex = -1;
    if(fullRecalculation)
    {
@@ -6724,7 +6674,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       {
          double candidateTp1 = EMPTY_VALUE;
          double candidateTp2 = EMPTY_VALUE;
-         bool targetsReady = ContextTargetsAtSignal(entry1, stopPrice, direction, time[i - 1], i,
+         bool targetsReady = ContextTargetsAtSignal(entry1, stopPrice, direction,
                                                     candidateTp1, candidateTp2);
          string candidateStatus = targetsReady
                                   ? SignalStatus(i, direction, entry1, stopPrice,
@@ -6798,9 +6748,13 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    }
    if(latestSignalIndex >= 1)
    {
-      bool targetsReady = ContextTargetsAtSignal(LatestEntry1Price, LatestStopPrice, LatestSignalDirection,
-                                                time[latestSignalIndex - 1], latestSignalIndex,
+      bool targetsReady = ContextTargetsAtSignal(LatestEntry1Price, LatestStopPrice,
+                                                LatestSignalDirection,
                                                 LatestTakeProfit1, LatestTakeProfit2);
+      LatestTakeProfitAmount = targetsReady && !InpInternalBufferOnly
+                               ? EstimateProfit(LatestEntry1Price, LatestTakeProfit1,
+                                                LatestSignalDirection)
+                               : EMPTY_VALUE;
       LatestSignalStatus = targetsReady
                            ? SignalStatus(latestSignalIndex, LatestSignalDirection,
                                           LatestEntry1Price, LatestStopPrice,
@@ -7719,8 +7673,16 @@ void OnTimer()
       LastSessionDrawBar = 0;
       NextSessionRetry = TimeLocal() + 30;
    }
+   bool tpAmountChanged = false;
+   if(InpShowTable && !InpInternalBufferOnly && LatestSignalTime > 0)
+   {
+      string previousAmountText = RiskText(LatestTakeProfitAmount);
+      LatestTakeProfitAmount = EstimateProfit(LatestEntry1Price, LatestTakeProfit1,
+                                              LatestSignalDirection);
+      tpAmountChanged = previousAmountText != RiskText(LatestTakeProfitAmount);
+   }
    bool infoChanged = SwRefreshInfo();
-   if(InpShowTable && infoChanged) UpdateSignalTable();
+   if(InpShowTable && (infoChanged || tpAmountChanged)) UpdateSignalTable();
 }
 
 bool DrawTradingSessions(const bool currentOnly = false)
