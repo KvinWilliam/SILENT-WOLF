@@ -94,9 +94,10 @@ Les anciennes rubriques Actions et Taux de réussite ainsi que le suivi statisti
 ## Installation
 
 1. Dans MetaTrader 5, choisissez **Fichier > Ouvrir le dossier des données**.
-2. Copiez le fichier `.mq5` correspondant à votre marché dans `MQL5\Indicators\Forex` ou `MQL5\Indicators\SyntheticIndices`. Les modules nécessaires sont intégrés directement dans chaque indicateur ; aucun fichier `.mqh` SilentWolf n'est requis.
-3. Ouvrez le fichier `.mq5` dans MetaEditor et compilez-le.
-4. Dans le Navigateur de MT5, actualisez **Indicateurs** puis ajoutez l'indicateur au graphique.
+2. Copiez le fichier `.mq5` correspondant à votre marché dans `MQL5\Indicators\Forex` ou `MQL5\Indicators\SyntheticIndices`.
+3. Copiez le dossier `MQL5\Include\SilentWolf` du dépôt dans `MQL5\Include\SilentWolf` du dossier de données MT5. Les sept fichiers `.mqh` doivent rester dans ce dossier `Include\SilentWolf`, au même niveau que le dossier `Indicators` ; ne les placez pas sous `MQL5\Indicators\<nom du dossier>\Include`.
+4. Ouvrez le fichier `.mq5` dans MetaEditor et compilez-le.
+5. Dans le Navigateur de MT5, actualisez **Indicateurs** puis ajoutez l'indicateur au graphique.
 
 Les notifications push sont activées par défaut pour les nouvelles instances (`InpEnablePush=true`) ; vérifiez aussi ce paramètre sur les instances déjà installées. Sur le téléphone, installez MT5 et trouvez votre **MetaQuotes ID** dans les paramètres Messages. Sur MT5 ordinateur, ouvrez **Outils > Options > Notifications**, activez les notifications, renseignez cet ID et utilisez le bouton **Test**. Le terminal doit rester connecté et l'indicateur chargé ; les anciens signaux ne déclenchent pas de notification au chargement. Les erreurs d'envoi et une configuration désactivée sont signalées dans le journal Experts. Les notifications ne fonctionnent pas dans le testeur de stratégie MT5. Un succès d'envoi depuis le terminal ne garantit pas la réception sur le téléphone.
 
@@ -105,3 +106,4 @@ Configurez aussi, pour le Forex, le décalage GMT du serveur du broker dans les 
 ## Vérification
 
 Avec Node.js, `node --test tests\*.test.js` vérifie les cas de signal, de sélection de pattern, d'alerte et de structure. Ces simulations ne remplacent ni la compilation dans MetaEditor ni des tests en direct sur MT5.
+
