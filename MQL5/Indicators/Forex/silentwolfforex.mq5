@@ -3751,31 +3751,37 @@ bool PassesMinRangeFilter(const int patternIndex, const int patternLength,
    return true;
 }
 
-bool ContextTargetsAtSignal(const double entry, const double stop, const int direction,
-                            double &tp1, double &tp2)
+double ContextTargetPrice(const double entry, const double stop, const int direction)
 {
-   tp1 = EMPTY_VALUE;
-   tp2 = EMPTY_VALUE;
    if(!MathIsValidNumber(entry) || !MathIsValidNumber(stop)
       || entry == EMPTY_VALUE || stop == EMPTY_VALUE
       || (direction != 1 && direction != -1)
       || direction * (entry - stop) <= 0.0)
-      return false;
+      return EMPTY_VALUE;
 
    double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
    if(!MathIsValidNumber(tickSize) || tickSize <= 0.0 || tickSize == EMPTY_VALUE)
-      return false;
+      return EMPTY_VALUE;
 
+   // R is the entry-to-stop price distance. Round outward so the target
+   // reaches at least 2R when 2R is between valid symbol ticks.
    double distance = 2.0 * MathAbs(entry - stop);
    double rawTarget = entry + direction * distance;
    double ticks = direction > 0 ? MathCeil(rawTarget / tickSize)
                                 : MathFloor(rawTarget / tickSize);
    double target = NormalizeDouble(ticks * tickSize, _Digits);
    if(!MathIsValidNumber(target) || direction * (target - entry) <= 0.0)
-      return false;
+      return EMPTY_VALUE;
 
-   tp1 = target;
-   return true;
+   return target;
+}
+
+bool ContextTargetsAtSignal(const double entry, const double stop, const int direction,
+                            double &tp1, double &tp2)
+{
+   tp1 = ContextTargetPrice(entry, stop, direction);
+   tp2 = EMPTY_VALUE;
+   return tp1 != EMPTY_VALUE && MathIsValidNumber(tp1);
 }
 
 
