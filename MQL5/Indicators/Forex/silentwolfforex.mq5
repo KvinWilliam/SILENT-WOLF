@@ -190,7 +190,6 @@ double StructuralLowLatest[], StructuralLowPrevious[];
 #include "../../Include/SilentWolf/SilentWolfMarketStructure.mqh"
 #include "../../Include/SilentWolf/SilentWolfSMVContext.mqh"
 #include "../../Include/SilentWolf/SilentWolfLegacyCleanup.mqh"
-#include "../../Include/SilentWolf/SilentWolfPreviousDailyLevels.mqh"
 int StructuralReleaseOverride = -1;
 datetime StructuralHistoryStart = 0;
 datetime StructuralNextOldestTime = 0;
@@ -4289,13 +4288,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    ArraySetAsSeries(high, true);
    ArraySetAsSeries(low, true);
    ArraySetAsSeries(close, true);
-   if(!InpInternalBufferOnly)
-   {
-      SwUpdatePreviousDailyLevels("SilentWolfPreviousDailyForex_", PERIOD_D1);
-      SwUpdatePreviousDailyLevels("SilentWolfPreviousWeeklyForex_", PERIOD_W1);
-      SwUpdatePreviousDailyLevels("SilentWolfPreviousMonthlyForex_", PERIOD_MN1);
-   }
-
    if(!SwSupportsSignals())
    {
       if(prev_calculated == 0)
@@ -4903,15 +4895,6 @@ void OnChartEvent(const int id, const long &lparam,
          || StringFind(sparam, TableCellPrefix) == 0)
          TableRenderCacheValid = false;
    }
-   if(id == CHARTEVENT_OBJECT_DELETE)
-   {
-      if(StringFind(sparam, "SilentWolfPreviousDaily") == 0)
-         SwPreviousDailyCacheInvalid = true;
-      else if(StringFind(sparam, "SilentWolfPreviousWeekly") == 0)
-         SwPreviousWeeklyCacheInvalid = true;
-      else if(StringFind(sparam, "SilentWolfPreviousMonthly") == 0)
-         SwPreviousMonthlyCacheInvalid = true;
-   }
    bool manualZone = StringFind(sparam, InpBullishZonePrefix) == 0
                      || StringFind(sparam, InpBearishZonePrefix) == 0;
    if(!manualZone && (StringFind(sparam, AutoLiquidityPrefix) == 0
@@ -5045,13 +5028,6 @@ void OnDeinit(const int reason)
    }
    SwReleaseHandles();
    ReleaseMultiAlerts();
-   if(!InpInternalBufferOnly)
-      SwDeletePreviousDailyLevels("SilentWolfPreviousDailyForex_");
-   if(!InpInternalBufferOnly)
-   {
-      SwDeletePreviousDailyLevels("SilentWolfPreviousWeeklyForex_");
-      SwDeletePreviousDailyLevels("SilentWolfPreviousMonthlyForex_");
-   }
    if(InpInternalBufferOnly)
    {
       if(AtrHandle != INVALID_HANDLE)
