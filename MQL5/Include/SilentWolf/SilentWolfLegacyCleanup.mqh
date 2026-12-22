@@ -39,9 +39,6 @@ bool SwDeleteLegacyOverlays(const string autoPrefix, const string equalPrefix,
          ok = false;
          continue;
       }
-      if(StringFind(name, InpBullishZonePrefix) == 0
-         || StringFind(name, InpBearishZonePrefix) == 0)
-         continue;
       bool autoLine = StringFind(name, autoPrefix) == 0;
       bool equalLine = StringFind(name, equalPrefix) == 0;
       bool swingMarker = StringFind(name, swingPrefix) == 0;

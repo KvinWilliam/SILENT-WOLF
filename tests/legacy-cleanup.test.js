@@ -42,7 +42,7 @@ add("Swing_H", 2);
 add("Period_0_H", 3);
 add("SWV_42_test_1234ABCD_Zone", 4);
 add("SWV_42_test_1234ABCD_IDM", 1);
-add("SWV_42_test_ABCD1234_Zone", 4); // custom manual-zone prefix
+add("SWV_42_test_ABCD1234_Zone", 4, 0, 1); // selectable manual object
 add("SWV_42_test_notahash_Zone", 4);
 add("SWV_42_test_9876ABCD_Zone", 4, 0, 1);
 add("Auto_user_rectangle", 4);
@@ -68,19 +68,5 @@ for (const market of ["Forex", "Indices"]) {
     : "MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5";
   const indicator = fs.readFileSync(path, "utf8");
   assert.doesNotMatch(indicator, /SwCalculateSidewaysRange|SwDrawCurrentStructureRange|LatestSidewaysRange|StructuralRangeReady/);
-  const begin = indicator.indexOf("   bool manualZone = ", indicator.indexOf("void OnChartEvent("));
-  const end = indicator.indexOf("   if(!InpInternalBufferOnly)", begin);
-  assert(begin >= 0 && end > begin);
-  const handler = indicator.slice(begin, end).replace("bool manualZone", "let manualZone");
-  const eventContext = {
-    AutoLiquidityPrefix: `SilentWolfAutoLiquidity${market}_`,
-    InpBullishZonePrefix: `SilentWolfLiquidity${market}_`,
-    InpBearishZonePrefix: "Bear_",
-    StringFind: (text, prefix) => text.indexOf(prefix),
-  };
-  vm.createContext(eventContext);
-  vm.runInContext(`function forwarded(sparam) { ${handler} return true; }`, eventContext);
-  assert.equal(eventContext.forwarded(`SilentWolfLiquidity${market}_manual`), true);
-  assert.equal(eventContext.forwarded(`SilentWolfAutoLiquidity${market}_SwingH`), undefined);
-  assert.equal(eventContext.forwarded("Bear_manual"), true);
+  assert.doesNotMatch(indicator, /InpBullishZonePrefix|InpBearishZonePrefix/);
 }

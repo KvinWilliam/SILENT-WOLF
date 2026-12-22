@@ -63,6 +63,7 @@ function runtime(chartPeriod, watchedPeriod) {
     },
     MultiAlertWarning: text => c.warnings.push(text),
     MultiAlertReaderWarning: (_i, _exit, stage, error) => c.warnings.push(`${stage}:${error}`),
+    StringSubstr: (s, start, count) => s.slice(start, start + count), StringLen: s => s.length,
     SaveMultiAlertsCheckpoint: () => { c.events.push("checkpoint"); return true; },
     StringFormat: (format, side, symbol, period, time) =>
       `${format.startsWith("SORTIE") ? "exit" : "entry"}:${side}:${symbol}:${period}:${time}`,
@@ -99,26 +100,26 @@ for (const [chart, monitored] of [[1, 2], [2, 1], [5, 1], [1, 5], [5, 5]]) {
     assert.equal(c.alerts.length, 5, "a completed candle is not sent twice");
   });
 
-  test("an unreadable older exit blocks newer entry alerts until it can be replayed", () => {
+  test("an unreadable older exit does not block entry alerts and remains pending", () => {
     const c = runtime(1, 5);
     c.UpdateMultiAlerts();
     c.bars.push(200, 300);
     c.values[100] = {3: 1, 4: 0};
     c.values[200] = {0: 1, 4: 1};
     c.UpdateMultiAlerts();
-    assert.deepEqual(c.alerts, [], "a newer entry cannot overtake the pending older exit");
+    assert.deepEqual(c.alerts, ["entry:achat:TEST:M5:300"]);
     assert.equal(c.MultiAlertStates[0].pendingExitBar, 100);
-    assert.equal(c.MultiAlertStates[0].pendingBar, 100);
+    assert.equal(c.MultiAlertStates[0].pendingBar, 0);
     c.values[100][4] = 1;
     c.UpdateMultiAlerts();
     assert.deepEqual(c.alerts, [
-      "exit:achat:TEST:M5:200",
       "entry:achat:TEST:M5:300",
+      "exit:achat:TEST:M5:200",
     ]);
   });
 }
 
-test("pending exits hold later entries and recover in chronological order", () => {
+test("pending exits and unavailable entries recover without losing either event", () => {
   const c = runtime(5, 1);
   c.UpdateMultiAlerts();
   c.bars.push(200);
@@ -142,6 +143,20 @@ test("pending exits hold later entries and recover in chronological order", () =
   ]);
   assert.equal(c.MultiAlertStates[0].pendingExitBar, 0);
   assert.equal(c.MultiAlertStates[0].pendingBar, 0);
+});
+
+test("chart alert keeps its close time even when its description is long", () => {
+  const c = runtime(5, 5);
+  c.UpdateMultiAlerts();
+  c.MultiAlertChartEntryTime = 100;
+  c.MultiAlertChartEntryDirection = 1;
+  c.MultiAlertChartEntryMessage = "ENTRÉE achat : " + "x".repeat(300);
+  c.bars.push(200);
+  c.values[100] = {0: 1};
+  c.UpdateMultiAlerts();
+  assert.equal(c.alerts.length, 1);
+  assert.equal(c.alerts[0].length, 255);
+  assert(c.alerts[0].endsWith(", clôture 200"));
 });
 
 test("reader recreation retains the oldest pending candle", () => {
@@ -272,55 +287,4 @@ test("backlogs are processed in bounded batches without skipping candles", () =>
   c.UpdateMultiAlerts();
   assert.equal(c.alerts.length, 40);
   assert.equal(c.MultiAlertStates[0].pendingBar, 0);
-});
-
-test("an in-bar zone change can re-evaluate once without duplicating an alert", () => {
-  const c = runtime(1, 1);
-  c.UpdateMultiAlerts();
-  c.bars.push(200);
-  c.UpdateMultiAlerts();
-  assert.deepEqual(c.alerts, []);
-  c.values[100] = {0: 1};
-  c.QueueChartZoneChangeAlerts();
-  c.UpdateMultiAlerts();
-  assert.deepEqual(c.alerts, ["entry:achat:TEST:M1:200"]);
-  c.QueueChartZoneChangeAlerts();
-  c.UpdateMultiAlerts();
-  assert.equal(c.alerts.length, 1);
-});
-
-test("zone changes queue the last closed candle independently for every monitored timeframe", () => {
-  const c = runtime(1, 5);
-  c.MultiAlertStates.push({
-    timeframe: 1, handle: 44, observedBar: 600, pendingBar: 0, pendingExitBar: 0,
-    lastEntryAlertBar: 0, lastExitAlertBar: 0,
-  });
-  c.series[1] = [500, 600];
-  c.bars.push(200);
-  c.series[5] = c.bars;
-  c.MultiAlertStates[0].handle = 43;
-  c.QueueChartZoneChangeAlerts();
-  assert.equal(c.MultiAlertStates[0].pendingBar, 100);
-  assert.equal(c.MultiAlertStates[0].pendingExitBar, 100);
-  assert.equal(c.MultiAlertStates[1].pendingBar, 500);
-  assert.equal(c.MultiAlertStates[1].pendingExitBar, 500);
-  assert.equal(c.MultiAlertStates[0].handle, -1);
-  assert.equal(c.MultiAlertStates[1].handle, -1);
-});
-
-test("zone changes do not queue deselected timeframes", () => {
-  const c = runtime(1, 5);
-  c.IsMultiAlertTimeframeSelected = period => period === 1;
-  c.MultiAlertStates[0].handle = 43;
-  c.MultiAlertStates.push({
-    timeframe: 1, handle: 44, observedBar: 600, pendingBar: 0, pendingExitBar: 0,
-    lastEntryAlertBar: 0, lastExitAlertBar: 0,
-  });
-  c.series[1] = [500, 600];
-  c.QueueChartZoneChangeAlerts();
-  assert.equal(c.MultiAlertStates[0].pendingBar, 0);
-  assert.equal(c.MultiAlertStates[0].handle, 43,
-    "deselected readers are not invalidated or scheduled by a zone change");
-  assert.equal(c.MultiAlertStates[1].pendingBar, 500);
-  assert.equal(c.MultiAlertStates[1].handle, -1);
 });

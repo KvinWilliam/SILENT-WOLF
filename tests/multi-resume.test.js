@@ -33,7 +33,7 @@ function runtime(store, symbol = "TEST", chartId = 42) {
     MQL_PROGRAM_NAME: 3, _Symbol: symbol, _Period: 1, InpZoneHistoryKey: "main",
     ArraySize: value => value.length, AccountInfoString: () => "broker",
     AccountInfoInteger: () => 1, MQLInfoString: () => "indicator",
-    IntegerToString: String, ChartID: () => chartId, ZoneHistoryHash: s => s,
+    IntegerToString: String, ChartID: () => chartId, SwIdentityHash: s => s,
     StringFormat: (fmt, ...args) => fmt.includes("%I64d.")
       ? `${args[0]}:${args[1]}:${args[2]}:${args[3]}`
       : `${args[0]}:${args[1]}:${args[2]}`,

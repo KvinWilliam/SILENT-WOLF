@@ -59,6 +59,7 @@ for (const path of [
     MultiAlertChartEntryTime: 0, MultiAlertChartEntryDirection: 0, MultiAlertChartEntryMessage: "",
     currentBarEntryName: "Marteau", currentBarEntryPatternIndex: 2,
     EMPTY_VALUE: Infinity, SwRsi7: [0], SwRsi14: [1], _Symbol: "TEST", _Period: 1,
+    SwLatestDiv7: "AUCUN", SwLatestDiv14: "AUCUN",
     SwRead: () => false, SignalCanBeTracked: () => false,
     SignalDisplayName: name => name, IsRsiStrengthened: () => false,
     DoubleToString: String, EnumToString: () => "PERIOD_M1",

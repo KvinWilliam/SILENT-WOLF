@@ -9,6 +9,11 @@ datetime SMVAttemptedBarTime = 0;
 ulong SMVNextRetryAt = 0;
 double SMVRetracementPercent = EMPTY_VALUE;
 
+bool SwSMVRetryDue()
+{
+   return SMVNextRetryAt > 0 && GetTickCount64() >= SMVNextRetryAt;
+}
+
 bool SwSMVInputsValid()
 {
    if(InpSMVAutoHigherTimeframeMultiple < 1

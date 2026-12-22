@@ -26,7 +26,7 @@ for (const path of [
       .replace(/\bbool\s+(\w+)\(([^)]*)\)/,
       (_, name, args) => `function ${name}(${args.replace(/\bconst\s+/g, "")
         .replace(/\b(?:int|double|datetime)\s*&?\s*/g, "").replace(/\[\]/g, "")})`)
-      .replace(/\b(?:int|double|datetime|bool)\s+/g, "let ");
+      .replace(/\b(?:int|double|datetime|bool|ulong|ENUM_REJECTION_REASON)\s+/g, "let ");
   }
   const direction = extract(source, "FindPatternSwingDirection")
     .replace("int &direction", "")
@@ -45,6 +45,8 @@ for (const path of [
     StructuralCachedCandidate: -1, StructuralCachedRates: 0,
     StructuralCachedStart: 0, StructuralCachedPoint: 0,
     StructuralCachedTime: [], StructuralCachedHigh: [], StructuralCachedLow: [], StructuralCachedClose: [],
+    HistoricalSignalGapIndex: 0, SignalReadFailureSerial: 0, IndicatorDataPending: false,
+    CandidateRejection: 0, CandidatePatternFound: false,
     DelayedZoneConfirmationTime: 0, DelayedZoneReleaseTime: 0,
     _Point: 0.01, EMPTY_VALUE: Number.MAX_VALUE,
     MathMax: Math.max, MathIsValidNumber: Number.isFinite,
@@ -187,15 +189,15 @@ for (const path of [
   ctx.calls = [];
   ctx.StructuralExtremeIndex[1] = 7;
   ctx.acceptConfirmation = 4;
-  assert.equal(ctx.FindDelayedStructuralSignal(1, 10, [10,9,8,7,6,5,4,3,2,1], [], [], [], []), true);
-  assert.deepEqual(ctx.calls.map(call => call[0]), [6, 5, 4],
-    "delayed release also examines an extreme on the first of three candles");
+  assert.equal(ctx.FindDelayedStructuralSignal(1, 10, [10,9,8,7,6,5,4,3,2,1], [], [], [], []), false);
+  assert.deepEqual(ctx.calls.map(call => call[0]), [6, 5],
+    "delayed release excludes patterns longer than two candles");
   assert.equal(ctx.StructuralReleaseOverride, -1, "release override is restored");
   ctx.calls = [];
   ctx.acceptConfirmation = 2;
-  assert.equal(ctx.FindDelayedStructuralSignal(1, 10, [10,9,8,7,6,5,4,3,2,1], [], [], [], []), true);
-  assert.deepEqual(ctx.calls.map(call => call[0]), [6, 5, 4, 3, 2],
-    "delayed release examines the first candle of a five-candle pattern");
+  assert.equal(ctx.FindDelayedStructuralSignal(1, 10, [10,9,8,7,6,5,4,3,2,1], [], [], [], []), false);
+  assert.deepEqual(ctx.calls.map(call => call[0]), [6, 5],
+    "a five-candle pattern cannot create a delayed marker");
   ctx.calls = [];
   ctx.acceptConfirmation = -1;
   assert.equal(ctx.FindDelayedStructuralSignal(1, 10, [], [], [], [], []), false,

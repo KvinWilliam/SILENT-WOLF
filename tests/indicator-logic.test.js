@@ -28,7 +28,7 @@ function translate(code) {
     .replace(/\b(?:string|bool|int|double|void)\s+(\w+)\(([^)]*)\)/,
       (_, name, args) => "function " + name + "(" +
         args.replace(/\bconst\s+/g, "")
-          .replace(/\b(?:int|double|string|datetime)\s*&?\s*/g, "")
+          .replace(/\b(?:int|double|string|datetime|ENUM_TIMEFRAMES)\s*&?\s*/g, "")
           .replace(/\[\]/g, "") + ")")
     .replace(/\b(?:bool|string|int|double|datetime)\s+/g, "let ")
     .replace(/StringToUpper\((\w+)\);/g, "$1 = $1.toUpperCase();")
@@ -94,7 +94,7 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     let trackedSignalFound = false, trackedSignalActive = false, unknownInitialStatus = false;
     let latestActiveTime = 0, latestActiveDirection = 0;
     let latestSignalIndex = -1, LatestSignalTime = 0, LatestSignalDirection = 0;
-    let searchOldestIndex = ChartZones.length ? oldestSignalIndex : 0;
+    let searchOldestIndex = oldestSignalIndex;
     let LatestEntry1Price = 0, LatestEntry1Risk = EMPTY_VALUE, LatestStopPrice = EMPTY_VALUE;
     let LatestTakeProfit1 = target1, LatestTakeProfit2 = target2;
     let previousTakeProfit1 = target1, previousTakeProfit2 = target2;
@@ -116,9 +116,51 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
 let baseline;
 for (const path of paths) {
   const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
-  const bodies = ["SwSupportsSignals", "SwEmaDirection", "SwTrendAt", "ContextTargetPrice", "SignalEntryPrice", "SignalStatus", "SignalIsActive",
+  const tableCode = extract(source, "UpdateSignalTable");
+  const tablePrefixEnd = tableCode.indexOf("   MeasureTableMetrics();");
+  assert(tablePrefixEnd > 0);
+  const tableContext = {
+    InpShowTable: true, LatestSignalTime: 0, TableObjectsPresent: false,
+    TableRenderCacheValid: false, TableRenderCacheKey: "", renders: 0, deletions: 0, redraws: 0,
+    CHART_WIDTH_IN_PIXELS: 1, CHART_HEIGHT_IN_PIXELS: 2,
+    CHART_COLOR_BACKGROUND: 3, CHART_COLOR_FOREGROUND: 4,
+    ChartGetInteger: () => 100, SwTableRenderSignature: () => "signature",
+    DeleteTableObjects: () => {
+      tableContext.TableObjectsPresent = false;
+      tableContext.TableRenderCacheValid = false;
+      tableContext.deletions++;
+    },
+    ChartRedraw: () => tableContext.redraws++,
+    MeasureTableMetrics: () => tableContext.renders++,
+  };
+  vm.createContext(tableContext);
+  vm.runInContext(translate(tableCode.slice(0, tablePrefixEnd) +
+    "   MeasureTableMetrics();\n}").replace(/\b(?:long|color)\s+/g, "let ")
+    .replace(/\(color\)/g, ""), tableContext);
+  tableContext.UpdateSignalTable();
+  assert.equal(tableContext.renders, 0, "no signal must not create the panel");
+  tableContext.LatestSignalTime = 100;
+  tableContext.UpdateSignalTable();
+  assert.equal(tableContext.renders, 1, "a confirmed signal displays the panel");
+  assert.equal(tableContext.TableObjectsPresent, true);
+  tableContext.TableRenderCacheValid = false;
+  tableContext.LatestSignalTime = 0;
+  tableContext.UpdateSignalTable();
+  assert.equal(tableContext.deletions, 1, "signal loss removes the panel even with an invalid cache");
+  assert.equal(tableContext.redraws, 1);
+  tableContext.UpdateSignalTable();
+  assert.equal(tableContext.deletions, 1, "an already hidden panel is not repeatedly deleted");
+  tableContext.LatestSignalTime = 100;
+  tableContext.InpShowTable = false;
+  tableContext.UpdateSignalTable();
+  assert.equal(tableContext.renders, 1, "the table setting still disables rendering");
+  tableContext.InpShowTable = true;
+  tableContext.UpdateSignalTable();
+  assert.equal(tableContext.renders, 2, "the panel can return when enabled");
+  assert.match(extract(source, "DeleteTableObjects"), /TableObjectsPresent = false;/);
+  const bodies = ["SwSupportsSignalTimeframe", "SwSupportsSignals", "SwEmaDirection", "SwTrendAt", "ContextTargetPrice", "SignalEntryPrice", "SignalStatus", "SignalIsActive",
     "HasOppositeExit", "DisplayedSignalIndex", "TableFieldForRow", "TakeProfitText", "EstimateProfit",
-    "FinalTakeProfitText", "TableUppercaseText", "SwDivergenceClassify",
+    "FinalTakeProfitText", "TableUppercaseText",
     "TableLabelCellText", "TableCellText", "SwForceIndexText", "SignalCanBeTracked",
     "SwRefreshInfo"].map(name => extract(source, name));
   if (baseline) assert.deepEqual(bodies, baseline);
@@ -165,6 +207,8 @@ for (const path of paths) {
     LatestMarketStructureEvent: "Aucun événement",
     LatestMarketStructureRange: "n/d",
     SwCurrentTrend: "n/d",
+    SwSignalTrendStatus: "n/d",
+    SwRefreshSignalTrendStatus: () => {},
     SwLatestRsi: "n/d",
     SwLatestDivergence: "n/d",
     SwLatestDiv7: "n/d",
@@ -195,22 +239,16 @@ for (const path of paths) {
   vm.runInContext(bodies.map(translate).join("\n"), context);
 
   const entryPrice = context.SignalEntryPrice;
-  assert.equal(entryPrice(0, [102], [110], [100], [110]), 105,
-    "an exactly 80% bullish body uses the full candle midpoint");
-  assert.equal(entryPrice(0, [108], [110], [100], [100]), 105,
-    "an exactly 80% bearish body uses the full candle midpoint");
-  assert.equal(entryPrice(0, [102.01], [110], [100], [110]), 110,
-    "a body below 80% retains the confirmation close");
-  assert.equal(entryPrice(0, [100], [100], [100], [100]), 100,
-    "a zero-range candle retains its close");
-  assert.match(source, /double entry1 = SignalEntryPrice\(i, open, high, low, close\);/);
+  assert.equal(entryPrice(0, [110, 100]), 110, "entry uses the confirmation close");
+  assert.equal(entryPrice(1, [110, 100]), 100, "entry uses the requested confirmation bar");
+  assert.match(source, /double entry1 = SignalEntryPrice\(i, close\);/);
 
   for (const period of [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30,
-    101, 102, 103, 104, 106, 108, 112, 201, 202, 203]) {
+    101, 102, 103, 106, 108, 112]) {
     context._Period = period;
     assert.equal(context.SwSupportsSignals(), true);
   }
-  for (const period of [0, 7, 11, 13, 1440, 10080, 43200]) {
+  for (const period of [0, 7, 11, 13, 104, 201, 202, 203, 1440, 10080, 43200]) {
     context._Period = period;
     assert.equal(context.SwSupportsSignals(), false);
   }
@@ -225,10 +263,6 @@ for (const path of paths) {
   context.emaValues = [[null, 2], [2, 2], [null, 2]];
   assert.equal(context.SwTrendAt(1), "50: n/d - 100: INDECIS - 200: n/d");
   assert.equal(context.SwTrendAt(0), "50: n/d - 100: n/d - 200: n/d");
-  assert.equal(context.SwDivergenceClassify(100, 110, 90, 95, 50, 55, 40, 35), "HAUSSIER");
-  assert.equal(context.SwDivergenceClassify(110, 100, 95, 90, 45, 50, 35, 40), "BAISSIER");
-  assert.equal(context.SwDivergenceClassify(110, 100, 90, 95, 45, 50, 40, 35), "INDECIS");
-  assert.equal(context.SwDivergenceClassify(100, 110, 95, 90, 50, 55, 35, 40), "AUCUN");
   context.emaValues = [[3, 2], [3, 2], [3, 2]];
   context._Period = 1;
   const target = context.ContextTargetPrice;
@@ -336,40 +370,43 @@ for (const path of paths) {
   assert.deepEqual(runSelection(source, {}, {}, -1),
     { index: -1, time: 0, direction: 0, status: "--" });
   assert.deepEqual(runSelection(source, { 1: recent }, { 1: "ACTIF" }, -1, {}, false),
-    { index: -1, time: 0, direction: 0, status: "--" });
-  assert.deepEqual(Array.from({ length: 13 }, (_, i) => context.TableFieldForRow(i + 1)),
-    [0, 1, 2, 10, 13, 3, 4, 5, 6, 7, 8, 9, 14]);
+    { index: 1, time: 99, direction: -1, status: "ACTIF" });
+  assert.deepEqual(Array.from({ length: 14 }, (_, i) => context.TableFieldForRow(i + 1)),
+    [0, 1, 2, 15, 10, 13, 3, 4, 5, 6, 7, 8, 9, 14]);
   context._Digits = 2;
   context.SwRefreshInfo();
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(5)), "LECTURE ELDER RAY");
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(13)), "LECTURE FI (MT5)");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(4)), "STATUT");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(6)), "LECTURE ELDER RAY");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(14)), "LECTURE FI (MT5)");
   assert.equal(context.TableLabelCellText(6), "TP");
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(10)), "MONTANT TP MIN");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(11)), "MONTANT TP MIN");
   context.LatestSignalTime = 100;
   context.TIME_DATE = 1;
   context.TIME_MINUTES = 2;
   context.TimeToString = (time, flags) => `${time}:${flags}`;
   assert.equal(context.TableCellText(1, 1), "100:3",
     "the latest signal keeps its date-and-time display");
+  context.SwSignalTrendStatus = "TENDANCE INVERSE";
+  assert.equal(context.TableCellText(4, 1), "TENDANCE INVERSE");
   context.LatestTakeProfitAmount = 3;
   context.RiskText = value => value === Infinity ? "n/d" : value.toFixed(2);
-  assert.equal(context.TableCellText(10, 1), "3.00", "the panel displays the estimated TP amount");
+  assert.equal(context.TableCellText(11, 1), "3.00", "the panel displays the estimated TP amount");
   context.LatestSignalTime = 0;
   context.SwElderPowerText = () => "AUCUN";
   context.SwForceIndexText = () => "AUCUN";
   assert.equal(context.SwLatestDivergence, "AUCUN");
-  assert.equal(context.TableCellText(5, 1), "AUCUN");
-  assert.equal(context.TableCellText(12, 1), "AUCUN");
+  assert.equal(context.TableCellText(6, 1), "AUCUN");
   assert.equal(context.TableCellText(13, 1), "AUCUN");
+  assert.equal(context.TableCellText(14, 1), "AUCUN");
   context.SwForceIndexText = () => "2: HAUSSIER | 13: BAISSIER";
-  assert.equal(context.TableCellText(13, 1), "2: HAUSSIER | 13: BAISSIER");
+  assert.equal(context.TableCellText(14, 1), "2: HAUSSIER | 13: BAISSIER");
   assert.equal(context.TableUppercaseText("Étoile filante"), "ÉTOILE FILANTE");
   assert.equal(context.FinalTakeProfitText(), "120.00");
   context.LatestTakeProfit2 = Infinity;
   assert.equal(context.FinalTakeProfitText(), "110.00",
     "the first target is displayed only when no final target is available");
   context.LatestTakeProfit2 = 120;
-  assert.match(source, /const int FieldCount\s*=\s*13;/);
+  assert.match(source, /const int FieldCount\s*=\s*14;/);
   assert.doesNotMatch(source, /SwForceDivergence|SwForceIndexPlanLabel|TableSignalStatus(?:Text|Detail)|DIVERGENCE FI|ETAT THEORIQUE/);
   const calculate = extract(source, "OnCalculate");
   assert.doesNotMatch(calculate, /UpdateAutoLiquidity|UpdateSweepLines|UpdateSignalLiquidity|UpdateEqualLiquidityLinesCached|UpdateSwingSweepMarkers/);
@@ -378,20 +415,19 @@ for (const path of paths) {
   assert.match(init, /SilentWolfLiquidity(?:Forex|Indices)_/);
   assert.match(init, /SilentWolfSwingSweep(?:Forex|Indices)_/);
   assert.match(init, /PatternFusionPinBarSweep(?:Forex|Indices)_/);
-  assert.match(extract(source, "OnChartEvent"), /if\(!manualZone &&/);
+  assert.doesNotMatch(extract(source, "OnChartEvent"), /manualZone|ZoneHistory/);
   assert.match(source, /const int TableFontSizePoints = 8;/);
   assert.match(source, /const int TableTextPaddingX = 6;/);
   assert.match(source, /const int TableTitleBarHeight = 28;/);
   assert.match(source, /string TableFontName = "Arial Black";/);
   assert.match(source, /ObjectSetString\(0, textName, OBJPROP_TEXT, TableUppercaseText\(text\)\)/);
   assert.match(source, /TextSetFont\(TableFontName, -TableFontSizePoints \* 10, FW_BOLD\)/);
-  assert(source.includes("Type 1 Limit au retour en DZ/SZ; Type 2 sur bougie directionnelle"));
-  assert(source.includes("Type 3 après confirmation à la sortie de zone."));
-  assert(source.includes("Cible RuleBook: zone opposée fraîche LTF (Wick-to-Wick)"));
-  assert(source.includes("Risque RuleBook: taille = budget de risque par trade"));
-  assert(source.includes("Gestion RuleBook: à 1:1, SL au prix d'entrée; trailing technique par zones."));
-  assert(source.includes("milieu de la bougie si corps >= 80% de son amplitude, sinon clôture"));
-  assert.equal(context.TableCellText(4, 1), "50: HAUSSIER - 100: HAUSSIER - 200: HAUSSIER");
+  assert(source.includes("PLAN INDICATIF"));
+  assert(source.includes("clôture de la bougie de confirmation"));
+  assert.doesNotMatch(source, /milieu de la bougie si corps >= 80%/);
+  assert.match(calculate, /SwRead\(SwRsi7\[0\], confirmationIndex, rsi7\)/);
+  assert.match(calculate, /SwRead\(SwRsi14\[0\], confirmationIndex, rsi14\)/);
+  assert.equal(context.TableCellText(5, 1), "50: HAUSSIER - 100: HAUSSIER - 200: HAUSSIER");
   assert.equal(context.TableCellText(1, 1), "--");
   assert.equal(context.TableCellText(8, 1), "--");
   assert.equal(context.TableCellText(10, 1), "--");
@@ -400,11 +436,11 @@ for (const path of paths) {
     LatestEntry1Price: 117300.00, LatestTakeProfit1: 115500.00, LatestTakeProfit2: 115399.17,
     LatestLiquidityStop: "Intact SELLER 117695.31", LatestLiquidityTarget: "Jour L 116898.25",
   });
-  assert.equal(context.TableCellText(7, 1), "117400");
-  assert.equal(context.TableCellText(9, 1), "115399.17");
+  assert.equal(context.TableCellText(8, 1), "117400");
+  assert.equal(context.TableCellText(10, 1), "115399.17");
   context.LatestSignalDirection = 1;
   context.LatestLiquidityStop = "Intact BUYER 100.00";
-  assert.equal(context.TableCellText(7, 1), "117400");
+  assert.equal(context.TableCellText(8, 1), "117400");
   assert(!/VWAP|Vwap|vwap/.test(source));
   assert.equal((source.match(/BullishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
   assert.equal((source.match(/BearishBuffer\[latestSignalIndex\] =/g) || []).length, 1);

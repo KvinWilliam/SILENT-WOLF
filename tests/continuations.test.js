@@ -19,11 +19,6 @@ for (const path of [
   "MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5",
 ]) {
   const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
-  let three = extract(source, "bool", "FindThreeContinuation")
-    .replace(/bool FindThreeContinuation\([\s\S]*?\)\n\{/,
-      "function FindThreeContinuation(i, rates_total, open, close)\n{ let direction, name;")
-    .replace("return true;", "return direction;")
-    .replace(/\b(?:int|double|bool)\s+/g, "let ");
   let name = extract(source, "bool", "IsContinuationName")
     .replace("bool IsContinuationName(const string name)", "function IsContinuationName(name)");
   let breakout = extract(source, "bool", "IsHaramiConfirmationBreakout")
@@ -48,27 +43,14 @@ for (const path of [
     REJECT_ZONE: 4, REJECT_DATA: 5, REJECT_STOP: 6,
     cfg: { trend: true, zone: true, follow: true, stopOk: true, pin: false, force: true }, pinCalls: 0,
     HasContinuationTrend: () => ctx.cfg.trend,
-    SwEntryForceTrend: () => ctx.cfg.force,
+    SwEntryConvergence: () => ctx.cfg.force,
     IsConfirmedPinBar: () => { ctx.pinCalls++; return ctx.cfg.pin; },
     PassesMinRangeFilter: () => true,
     IsFollowThroughCandle: () => ctx.cfg.follow,
     IsPatternInAnyZone: () => ctx.cfg.zone,
   };
   vm.createContext(ctx);
-  vm.runInContext([three, name, breakout, candidate].join("\n"), ctx);
-  const upO = [0, 0, 13, 12, 10], upC = [0, 0, 15, 14, 13];
-  const downO = [0, 0, 7, 8, 10], downC = [0, 0, 5, 6, 7];
-  assert.equal(ctx.FindThreeContinuation(2, 5, upO, upC), 1);
-  assert.equal(ctx.FindThreeContinuation(2, 5, downO, downC), -1);
-  assert.equal(ctx.FindThreeContinuation(2, 5, [999, 999, 13, 12, 10],
-    [-999, -999, 15, 14, 13]), 1, "later and forming candles cannot influence the pattern");
-  assert.equal(ctx.FindThreeContinuation(2, 4, upO, upC), false, "three bars required");
-  assert.equal(ctx.FindThreeContinuation(2, 5, [0, 0, 13, 13, 10], upC), false,
-    "opening exactly at prior close is outside the strict body");
-  assert.equal(ctx.FindThreeContinuation(2, 5, upO, [0, 0, 14, 14, 13]), false,
-    "closes must progress strictly");
-  assert.equal(ctx.FindThreeContinuation(2, 5, downO, [0, 0, 5, 9, 7]), false,
-    "all three candles must point in the same direction");
+  vm.runInContext([name, breakout, candidate].join("\n"), ctx);
   function check(direction, patternName, length, confirmationClose, cfg = {}) {
     Object.assign(ctx.cfg, { trend: true, zone: true, follow: true, stopOk: true, pin: false, force: true }, cfg);
     ctx.pinCalls = 0;
@@ -78,15 +60,14 @@ for (const path of [
       true, 2, length, direction, patternName);
   }
   for (const [direction, name, good, bad] of [
-    [1, "Trois soldats blancs", 15, 14], [-1, "Trois corbeaux noirs", 5, 6],
     [1, "Continuation : gap", 14, 13], [-1, "Continuation : gap", 6, 7],
   ]) {
-    const length = name.startsWith("Continuation : ") ? 2 : 3;
+    const length = 2;
     assert.equal(check(direction, name, length, good), true, `${name}: accepted`);
     assert.equal(ctx.pinCalls, 0, `${name}: no artificial pin requirement`);
     assert.equal(check(direction, name, length, bad), false, `${name}: breakout required`);
     assert.equal(check(direction, name, length, good, { trend: false }), false, `${name}: trend required`);
-    assert.equal(check(direction, name, length, good, { zone: false }), false, `${name}: zone required`);
+    assert.equal(check(direction, name, length, good, { zone: false }), true, `${name}: no zone required`);
     assert.equal(check(direction, name, length, good, { follow: false }), false, `${name}: confirmation required`);
     assert.equal(check(direction, name, length, good, { stopOk: false }), false, `${name}: valid stop required`);
     assert.equal(check(direction, name, length, good, { force: false }), false, `${name}: FI trend required`);
@@ -98,7 +79,7 @@ for (const path of [
     assert.equal(check(direction, "Inside bar", 2, good, { trend: false, pin: false }), false);
     assert.equal(check(direction, "Inside bar", 2, bad, { trend: false, pin: true }), false,
       "reversal inside still requires breakout");
-    assert.equal(check(direction, "Inside bar", 2, good, { zone: false, pin: true }), false);
+    assert.equal(check(direction, "Inside bar", 2, good, { zone: false, pin: true }), true);
   }
 
   let other = extract(source, "bool", "FindOtherContinuation")
@@ -118,12 +99,6 @@ for (const path of [
     return ctx.FindOtherContinuation(1, bars.length + 1, field(0), field(1), field(2), field(3));
   };
   const cases = [
-    ["trois methodes", [[10,19,9,18], [17,18,15,16], [16,17,14,15], [15,16,13,14], [14,21,13,20]]],
-    ["porte-drapeau", [[10,19,9,18], [24,25,23,23.5], [23.5,24,22,22.5], [22.5,23,21,21.5], [25,28,24,27]]],
-    ["gapping play", [[10,19,9,18], [17,18,16,17.2], [17,18,16,17.1], [17,18,16,17.2], [20,23,20,22]]],
-    ["trois lignes brisees", [[10,14,9,13], [13,17,12,16], [16,20,15,19], [21,22,7,8]]],
-    ["tasuki gap", [[10,15,9,14], [17,21,16,20], [19,20,15.3,15.5]]],
-    ["jumeaux", [[10,15,9,14], [17,21,16,20], [17,22,16,20]]],
     ["irikubi", [[10,19,9,18], [20,21,18.5,19]]],
     ["atekubi", [[10,19,9,18], [19,20,17.5,18]]],
     ["ligne de poussee", [[10,19,9,18], [19,20,15.5,16]]],
@@ -138,11 +113,15 @@ for (const path of [
       assert.equal(actual[1], candles.length, `${label}: length`);
       assert.equal(actual[2], `Continuation : ${label}`);
     }
-    const whiteBearish = detect([[20,21,15,16], [12,14,11,13], [12,14,11,13]]);
-    assert(whiteBearish);
-    assert.equal(whiteBearish[0], -1);
-    assert.equal(whiteBearish[2], "Continuation : lignes blanches cote a cote");
   }
+  const overlap = [[10,19,9,18], [17,18,15,16], [16,17,14,15], [15,16,13,14], [15,21,13,20]];
+  const bars = overlap.slice().reverse();
+  const field = n => [0, ...bars.map(bar => bar[n])];
+  assert.equal(ctx.FindOtherContinuation(1, 6, field(0), field(1), field(2), field(3))[1], 2,
+    "longer history cannot turn a two-bar continuation into a longer one");
+  const bounded = ctx.FindOtherContinuation(1, 3, field(0), field(1), field(2), field(3));
+  assert.equal(bounded[1], 2);
+  assert.equal(bounded[2], "Continuation : ligne de separation");
   assert.equal(detect([[10,15,9,14], [14,21,14,20]]), false, "no gap when ranges touch or overlap");
   assert.equal(detect([[10,19,9,18], [19,20,13,13.5]]), false, "deep penetration is not a pushing line");
 }
