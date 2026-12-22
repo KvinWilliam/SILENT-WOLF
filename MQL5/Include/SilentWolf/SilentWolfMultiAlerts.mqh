@@ -410,7 +410,8 @@ bool EnqueueMultiAlert(const string message)
 
 bool MultiAlertOldQueuedMessage(const string message, const datetime serverNow)
 {
-   if(serverNow <= 0 || (StringFind(message, "ENTRÉE ") != 0 && StringFind(message, "SORTIE ") != 0))
+   if(serverNow <= 0 || (StringFind(message, "ENTRÉE ") != 0 && StringFind(message, "SORTIE ") != 0
+                         && StringFind(message, "EMA : ") != 0))
       return false;
    string marker = ", clôture ";
    int position = StringFind(message, marker);
@@ -633,28 +634,28 @@ string MultiAlertResumeKey(const ENUM_TIMEFRAMES period, const string field)
 {
    string identity = AccountInfoString(ACCOUNT_SERVER)
                      + ":" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))
-                     + ":" + _Symbol + ":" + InpZoneHistoryKey
+                     + ":" + _Symbol + ":convergence-v1"
                      + ":" + MQLInfoString(MQL_PROGRAM_NAME);
-   return StringFormat("SWMA.%u.%d.%s", ZoneHistoryHash(identity), (int)period, field);
+   return StringFormat("SWMA.%u.%d.%s", SwIdentityHash(identity), (int)period, field);
 }
 
 string MultiAlertResumePeriodKey(const ENUM_TIMEFRAMES period, const string field)
 {
    string identity = AccountInfoString(ACCOUNT_SERVER)
                      + ":" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))
-                     + ":" + _Symbol + ":" + InpZoneHistoryKey
+                     + ":" + _Symbol + ":convergence-v1"
                      + ":" + MQLInfoString(MQL_PROGRAM_NAME)
                      + ":" + IntegerToString(_Period);
-   return StringFormat("SWMA.%u.%d.%s", ZoneHistoryHash(identity), (int)period, field);
+   return StringFormat("SWMA.%u.%d.%s", SwIdentityHash(identity), (int)period, field);
 }
 
 string MultiAlertResumeLegacyKey(const ENUM_TIMEFRAMES period, const string field)
 {
    string identity = AccountInfoString(ACCOUNT_SERVER)
                      + ":" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))
-                     + ":" + _Symbol + ":" + InpZoneHistoryKey
+                     + ":" + _Symbol + ":convergence-v1"
                      + ":" + MQLInfoString(MQL_PROGRAM_NAME);
-   return StringFormat("SWMA.%I64d.%u.%d.%s", ChartID(), ZoneHistoryHash(identity),
+   return StringFormat("SWMA.%I64d.%u.%d.%s", ChartID(), SwIdentityHash(identity),
                        (int)period, field);
 }
 
@@ -871,6 +872,8 @@ bool ConfigureMultiAlertTimeframes()
 
 bool IsMultiAlertTimeframeSelected(const ENUM_TIMEFRAMES timeframe)
 {
+   if(!SwSupportsSignalTimeframe(timeframe))
+      return false;
    for(int i = 0; i < ArraySize(SelectedMultiAlertTimeframes); ++i)
       if(SelectedMultiAlertTimeframes[i] == timeframe)
          return true;
@@ -945,7 +948,7 @@ bool PrepareMultiAlertParameters()
       return false;
    }
    path = StringSubstr(path, position + StringLen(root));
-   if(path == "" || ArrayResize(MultiAlertParameters, 45) != 45)
+   if(path == "" || ArrayResize(MultiAlertParameters, 38) != 38)
    {
       ArrayResize(MultiAlertParameters, 0);
       MultiAlertWarning("copie des paramètres impossible.");
@@ -957,13 +960,8 @@ bool PrepareMultiAlertParameters()
 #define SW_READER_STRING(value) MultiAlertParameters[index].type = TYPE_STRING; MultiAlertParameters[index++].string_value = value;
    SW_READER_STRING(path)
    SW_READER_INT(true, TYPE_BOOL)
-   SW_READER_INT(ChartID(), TYPE_LONG)
    SW_READER_DOUBLE(InpWickBodyRatio)
    SW_READER_DOUBLE(InpArrowOffsetRangeRatio)
-   SW_READER_STRING(InpBullishZonePrefix)
-   SW_READER_STRING(InpBearishZonePrefix)
-   SW_READER_INT(InpExtendZonesRight, TYPE_BOOL)
-   SW_READER_INT(InpZoneMatchMode, TYPE_INT)
    SW_READER_INT(InpStopBufferMode, TYPE_INT)
    SW_READER_DOUBLE(InpStopBufferPoints)
    SW_READER_INT(InpAtrPeriod, TYPE_INT)
@@ -990,8 +988,6 @@ bool PrepareMultiAlertParameters()
    SW_READER_INT(InpShowTable, TYPE_BOOL)
    SW_READER_DOUBLE(InpInsideBarMaxRatio)
    SW_READER_INT(InpAutoCompactTable, TYPE_BOOL)
-   SW_READER_INT(InpAlertOnZoneChange, TYPE_BOOL)
-   SW_READER_STRING(InpZoneHistoryKey)
    SW_READER_STRING(InpAlertTimeframes)
    SW_READER_INT(true, TYPE_BOOL)
    SW_READER_INT(InpElderEmaPeriod, TYPE_INT)
@@ -1166,7 +1162,11 @@ bool ProcessMultiAlertCursor(const int index, const bool exitRead, const datetim
          if(period == _Period && pending == MultiAlertChartEntryTime
             && MultiAlertChartEntryDirection == (first[0] != EMPTY_VALUE ? 1 : -1)
             && MultiAlertChartEntryMessage != "")
-            message = MultiAlertChartEntryMessage;
+         {
+            string suffix = ", clôture " + TimeToString(next, TIME_DATE | TIME_MINUTES);
+            message = StringSubstr(MultiAlertChartEntryMessage, 0, 255 - StringLen(suffix))
+                      + suffix;
+         }
          if(!EnqueueMultiAlert(message))
             return false;
          MultiAlertStates[index].lastEntryAlertBar = pending;
@@ -1236,13 +1236,14 @@ void UpdateMultiAlerts()
       }
       int processedBars = 0;
       datetime lastProcessedBar = 0;
+      bool exitBlocked = false;
       for(int processed = 0; processed < 64; ++processed)
       {
          datetime entry = MultiAlertStates[i].pendingBar;
          datetime exit = MultiAlertStates[i].pendingExitBar;
-         if(entry == 0 && exit == 0)
+         if(entry == 0 && (exit == 0 || exitBlocked))
             break;
-         bool exitFirst = exit > 0 && (entry == 0 || exit <= entry);
+         bool exitFirst = !exitBlocked && exit > 0 && (entry == 0 || exit <= entry);
          datetime nextBar = exitFirst ? exit : entry;
          if(nextBar != lastProcessedBar)
          {
@@ -1252,7 +1253,11 @@ void UpdateMultiAlerts()
             lastProcessedBar = nextBar;
          }
          if(!ProcessMultiAlertCursor(i, exitFirst, current))
-            break;
+         {
+            if(!exitFirst)
+               break;
+            exitBlocked = true;
+         }
       }
    }
    bool checkpointed = !MultiAlertProgressDirty;
@@ -1263,37 +1268,4 @@ void UpdateMultiAlerts()
    }
    if(checkpointed)
       DrainMultiAlerts();
-}
-
-void QueueChartZoneChangeAlerts()
-{
-   bool queued = false;
-   for(int i = 0; i < ArraySize(MultiAlertStates); ++i)
-   {
-      ENUM_TIMEFRAMES period = MultiAlertStates[i].timeframe;
-      if(!IsMultiAlertTimeframeSelected(period))
-         continue;
-      datetime barTime = iTime(_Symbol, period, 1);
-      if(barTime <= 0)
-      {
-         MultiAlertWarning("bougie clôturée indisponible après changement de zone sur "
-                           + EnumToString(period) + ".");
-         continue;
-      }
-      MultiAlertProgressDirty = true;
-      if(MultiAlertStates[i].pendingBar == 0)
-         MultiAlertStates[i].pendingBar = barTime;
-      else if(barTime < MultiAlertStates[i].pendingBar)
-         MultiAlertStates[i].pendingBar = barTime;
-      if(MultiAlertStates[i].pendingExitBar == 0)
-         MultiAlertStates[i].pendingExitBar = barTime;
-      else if(barTime < MultiAlertStates[i].pendingExitBar)
-         MultiAlertStates[i].pendingExitBar = barTime;
-      if(MultiAlertStates[i].handle != INVALID_HANDLE)
-         IndicatorRelease(MultiAlertStates[i].handle);
-      MultiAlertStates[i].handle = INVALID_HANDLE;
-      queued = true;
-   }
-   if(!queued)
-      Print("SilentWolf : aucune unité de temps ne peut être réévaluée après modification de zone.");
 }

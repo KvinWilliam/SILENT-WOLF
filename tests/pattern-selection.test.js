@@ -29,15 +29,11 @@ for (const path of [
     [/FindPatternSwingDirection\(patternIndex, patternLength, rates_total,\s*high, low, patternSwingDirection\)/, "((patternSwingDirection = 1), cfg.swingOk)"],
     [/FindSinglePinBar\(patternIndex, rates_total, open, high, low, close,\s*direction, patternName\)/, '((direction = 1, patternName = "single"), cfg.single)'],
     [/FindPatternSwingDirection\(patternIndex, 2, rates_total, high, low,\s*fusionDirection\)/, "((fusionDirection = 1), cfg.swingOk)"],
-    [/FindThreeContinuation\(patternIndex, rates_total, open, close,\s*direction, patternName\)/,
-      '((direction = 1, patternName = "Trois soldats blancs"), cfg.three)'],
-    [/FindOtherContinuation\(patternIndex, rates_total, open, high, low, close,\s*direction, patternLength, patternName\)/,
-      '((direction = 1, patternLength = 5, patternName = "Continuation : trois methodes"), cfg.other)'],
-    [/FindPatternSwingDirection\(patternIndex, patternLength,\s*rates_total, high, low, threeSwingDirection\)/,
-      "((threeSwingDirection = 1), cfg.swingOk)"],
+    [/FindOtherContinuation\(patternIndex, twoBarLimit, open, high, low, close,\s*direction, patternLength, patternName\)/,
+      '((direction = 1, patternLength = cfg.otherLength || 2, patternName = "Continuation : gap"), cfg.other)'],
     [/FindPatternSwingDirection\(patternIndex, patternLength, rates_total,\s*high, low, continuationSwing\)/,
       "((continuationSwing = 1), cfg.swingOk)"],
-    [/IsConfirmedSignalCandidate\(confirmationIndex, rates_total, time,\s*open, high, low, close,\s*requireZone,\s*applyStopCheck, patternIndex,\s*patternLength,\s*direction, patternName,\s*(?:fusedShape|pinShape|unclassifiedShape|unusedShape), stopPrice\)/g, "candidate(patternName, patternLength)"],
+    [/IsConfirmedSignalCandidate\(confirmationIndex, rates_total, time,\s*open, high, low, close,\s*applyStopCheck, patternIndex,\s*patternLength,\s*direction, patternName,\s*(?:fusedShape|pinShape|unclassifiedShape|unusedShape), stopPrice\)/g, "candidate(patternName, patternLength)"],
   ];
   for (const [pattern, replacement] of substitutions) {
     assert(pattern.test(code), `substitution missing: ${pattern}`);
@@ -46,7 +42,7 @@ for (const path of [
   code = code.replace(/\b(?:bool|int|string|double)\s+/g, "let ");
   const context = {
     EMPTY_VALUE: Infinity, REJECT_SWING: 1, CandidateRejection: 0,
-    CandidatePatternFound: false, cfg: {}, calls: [],
+    CandidatePatternFound: false, cfg: {}, calls: [], MathMin: Math.min,
     StringFind: (value, part) => value.indexOf(part),
     IsInsideBarName: name => name.startsWith("Inside bar"),
     IsInsideBar: () => context.cfg.inside,
@@ -95,19 +91,19 @@ for (const path of [
   assert.deepEqual(context.calls, [["Inside bar", 2]],
     "a rejected inside-bar candidate is not evaluated a second time unchanged");
   assert.equal(run({ inside: true, merged: true, mergedName: "Inside bar", accepted: [] }), false);
-  assert.equal(run({ three: true, accepted: ["Trois soldats blancs"] }), true);
-  assert.deepEqual(context.calls, [["Fusion sans pattern", 2], ["Trois soldats blancs", 3]]);
+  assert.equal(run({ three: true, accepted: ["Trois soldats blancs"] }), false);
+  assert.deepEqual(context.calls, [["Fusion sans pattern", 2]]);
   assert.equal(run({ merged: true, three: true, accepted: ["merged", "Trois soldats blancs"] }), true);
   assert.deepEqual(context.calls, [["merged", 2]], "two candles precede three");
   assert.equal(run({ three: true, accepted: ["Fusion sans pattern"] }), true,
     "free fusion precedes three-candle continuation candidates");
   assert.equal(run({ three: true, accepted: ["Trois soldats blancs"] }, false), false,
     "continuations are not exits");
-  assert.equal(run({ other: true, accepted: ["Continuation : trois methodes"] }), true);
-  assert.deepEqual(context.calls, [["Fusion sans pattern", 2], ["Continuation : trois methodes", 5]]);
-  assert.equal(run({ other: true, swingOk: false, accepted: ["Continuation : trois methodes"] }), false);
-  assert.equal(context.CandidateRejection, context.REJECT_SWING, "missing continuation swing is diagnosed");
-  assert.equal(run({ other: true, accepted: ["Continuation : trois methodes"] }, false), false);
+  assert.equal(run({ other: true, accepted: ["Continuation : gap"] }), true);
+  assert.deepEqual(context.calls, [["Fusion sans pattern", 2], ["Continuation : gap", 2]]);
+  assert.equal(run({ other: true, otherLength: 5, accepted: ["Continuation : gap"] }), false);
+  assert.equal(run({ other: true, swingOk: false, accepted: ["Continuation : gap"] }), false);
+  assert.equal(run({ other: true, accepted: ["Continuation : gap"] }, false), false);
 
   let patternCode = extract(source, "FindPattern")
     .replace(/bool FindPattern\([\s\S]*?\)\n\{/,

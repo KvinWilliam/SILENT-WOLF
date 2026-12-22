@@ -1,0 +1,264 @@
+const fs = require("node:fs");
+const vm = require("node:vm");
+const assert = require("node:assert/strict");
+const test = require("node:test");
+
+function extract(source, name) {
+  const start = source.search(new RegExp(`\\b(?:bool|string) ${name}\\(`));
+  assert(start >= 0, name);
+  const open = source.indexOf("{", start);
+  let end = open + 1, depth = 1;
+  for (; depth && end < source.length; end++) {
+    if (source[end] === "{") depth++;
+    if (source[end] === "}") depth--;
+  }
+  assert.equal(depth, 0, name);
+  return source.slice(start, end);
+}
+
+function translateReads(code) {
+  return code.replace(/SwRead\(([^,]+),\s*([^,]+),\s*(\w+)\)/g,
+    "((temp = read($1, $2)), temp === null ? false : ($3 = temp, true))");
+}
+
+for (const path of [
+  "MQL5/Indicators/Forex/silentwolfforex.mq5",
+  "MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5",
+]) {
+  test(`${path}: signal convergence uses the confirmation bar`, () => {
+    const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+    let code = extract(source, "SwEntryConvergence")
+      .replace(/bool SwEntryConvergence\([\s\S]*?\)\n\{/,
+        "function SwEntryConvergence(direction, confirmationIndex, high, low, contextOnly = false)\n{ let temp;")
+      .replace("MqlRates bars[];", "let bars = [];")
+      .replace(/\bconst int\b/g, "let")
+      .replace(/\b(?:int|double|string)\s+/g, "let ");
+    code = translateReads(code);
+    const c = {
+      INVALID_HANDLE: -1, SwForceIndex: [1, 2], SwEma: [3, 4, 5],
+      SwElderEma: 6, SwRsi7: [7], SwRsi14: [8], SwNextHandleRetry: 0,
+      _Symbol: "X", _Period: 1, REJECT_DATA: 6, REJECT_FORCE: 8,
+      CandidateRejection: 0, now: 10, failures: [], direction: 1,
+      forces: [2, 3], slopes: [1, 1, 1], emaValues: [103, 102, 101],
+      divergences: ["AUCUN", "AUCUN"],
+      TimeLocal: () => c.now, SwInitHandles: () => {}, BarsCalculated: () => 1000,
+      ReportDataIssue: context => c.failures.push(context),
+      ReportSignalReadFailure: (context, shift) => c.failures.push([context, shift]),
+      SwConvergenceDataFailure: (context, shift, contextOnly, initialization) => {
+        c.failures.push(initialization ? context : [context, shift, ...(contextOnly ? ["context"] : [])]);
+      },
+      read: (handle, shift) => {
+        c.reads.push([handle, shift]);
+        if (handle === c.missing) return null;
+        if (handle <= 2) return c.forces[handle - 1];
+        if (handle <= 5) return shift === 4 ? c.emaValues[handle - 3]
+          : c.emaValues[handle - 3] - c.slopes[handle - 3];
+        return shift === 4 ? 101 : 100;
+      },
+      reads: [], SwElderDirection: () => c.direction,
+      ArraySetAsSeries: () => {}, CopyRates: () => c.ratesReady ? 104 : 0,
+      ratesReady: true,
+      SwDivergenceFor: handle => c.divergences[handle - 7],
+      StringFind: (text, part) => text.indexOf(part),
+    };
+    vm.createContext(c);
+    vm.runInContext(code, c);
+    const run = direction => c.SwEntryConvergence(direction, 4, [], []);
+    assert.equal(run(1), true, "no RSI divergence is neutral");
+    assert.deepEqual(c.reads.slice(0, 2), [[1, 4], [2, 4]]);
+    assert(c.reads.some(([handle, shift]) => handle === 5 && shift === 5),
+      "EMA slope uses this confirmation and its previous bar");
+    c.divergences = ["HAUSSIER", "AUCUN"];
+    assert.equal(run(1), true, "an aligned divergence strengthens rather than blocks");
+    c.divergences = ["HAUSSIER", "BAISSIER"];
+    assert.equal(run(1), false, "an opposite divergence prevents convergence");
+    c.divergences = ["AUCUN", "INDECIS"];
+    assert.equal(run(1), false);
+    c.divergences = ["n/d", "AUCUN"];
+    assert.equal(run(1), false, "unknown divergence is not treated as absent");
+    assert.deepEqual(c.failures.at(-1), ["divergence RSI de confirmation", 4]);
+    c.divergences = ["AUCUN", "AUCUN"];
+    for (const forces of [[0, 1], [1, 0], [1, -1], [-1, 1]]) {
+      c.forces = forces;
+      assert.equal(run(1), false, `both FI signs are required: ${forces}`);
+    }
+    c.forces = [1, 1];
+    for (const emaValues of [[102, 103, 101], [103, 101, 102], [103, 103, 101], [103, 101, 101]]) {
+      c.emaValues = emaValues;
+      assert.equal(run(1), false, `buy requires strict EMA ordering: ${emaValues}`);
+    }
+    c.emaValues = [103, 102, 101];
+    for (const slopes of [[0, 1, 1], [1, -1, 1], [1, 1, 0]]) {
+      c.slopes = slopes;
+      assert.equal(run(1), false, `all EMA slopes are required: ${slopes}`);
+    }
+    c.slopes = [-1, -1, -1];
+    c.emaValues = [101, 102, 103];
+    c.forces = [-1, -1];
+    c.direction = -1;
+    c.divergences = ["BAISSIER", "AUCUN"];
+    assert.equal(run(-1), true, "sell is symmetric");
+    for (const emaValues of [[102, 101, 103], [101, 103, 102], [101, 101, 103], [101, 103, 103]]) {
+      c.emaValues = emaValues;
+      assert.equal(run(-1), false, `sell requires strict EMA ordering: ${emaValues}`);
+    }
+    c.emaValues = [101, 102, 103];
+    c.direction = 0;
+    assert.equal(run(-1), false, "indecisive Elder Ray does not confirm");
+    c.direction = -1;
+    c.missing = 2;
+    assert.equal(run(-1), false, "missing indicator data blocks the signal");
+    assert.deepEqual(c.failures.at(-1), ["Force Index de confirmation", 4]);
+    c.missing = undefined;
+    c.missing = 4;
+    assert.equal(run(-1), false, "missing EMA blocks the signal");
+    assert.deepEqual(c.failures.at(-1), ["EMA de confirmation", 4]);
+    assert.equal(c.SwEntryConvergence(-1, 4, [], [], true), false);
+    assert.deepEqual(c.failures.at(-1), ["EMA de confirmation", 4, "context"]);
+    c.missing = undefined;
+    c.ratesReady = false;
+    assert.equal(run(-1), false, "missing historical candles do not mean no divergence");
+    assert.match(source, /if\(applyStopCheck && !SwEntryConvergence\(direction, confirmationIndex, high, low\)\)/);
+    assert.match(source, /SwInitHandles\(\);[\s\S]*?if\(InpInternalBufferOnly\)\s*return INIT_SUCCEEDED;/);
+    assert.doesNotMatch(source, /\b(?:IsPatternInAnyZone|InpZoneHistoryKey|TOOL_RECTANGLE_BULL)\b/);
+    assert.match(source, /OBJ_RECTANGLE_LABEL/, "panel backgrounds remain");
+  });
+
+  test(`${path}: trend status follows closed-bar convergence without a pattern`, () => {
+    const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+    const start = source.indexOf("void SwRefreshSignalTrendStatus()");
+    const end = source.indexOf("\nbool SwInfoForceContext", start);
+    assert(start >= 0 && end > start);
+    const code = source.slice(start, end)
+      .replace("void SwRefreshSignalTrendStatus()", "function SwRefreshSignalTrendStatus()")
+      .replace("MqlRates bars[];", "let bars = [];")
+      .replace("double high[3], low[3];", "let high = [], low = [];")
+      .replace(/\b(?:datetime|bool|ENUM_REJECTION_REASON)\s+/g, "let ");
+    const c = {
+      LatestSignalTime: 50, LatestSignalDirection: 1, InpShowTable: true,
+      SwSignalTrendStatus: "n/d", SwTrendStatusReady: false,
+      SwTrendStatusBar: 0, SwTrendStatusDirection: 0, CandidateRejection: 42, REJECT_DATA: 6,
+      _Symbol: "X", _Period: 1, barTime: 100, mode: "aligned", calls: [], issues: [],
+      iTime: () => c.moving && c.calls.length > 0 ? c.barTime + 1 : c.barTime,
+      ReportContextIssue: message => c.issues.push(message),
+      ArraySetAsSeries: () => {},
+      CopyRates: (_symbol, _period, _shift, _count, bars) => {
+        if (c.mode === "no-bars") return 0;
+        bars.push({ time: c.barTime, high: 12, low: 7 }, { time: 99, high: 11, low: 6 });
+        return 2;
+      },
+      SwEntryConvergence: (direction, shift, high, low, contextOnly) => {
+        c.calls.push([direction, shift, high[1], high[2], low[1], low[2], contextOnly]);
+        c.CandidateRejection = c.mode === "unavailable" ? 6 : 8;
+        return c.mode === "aligned" ? direction === c.LatestSignalDirection
+          : c.mode === "opposite" ? direction === -c.LatestSignalDirection : false;
+      },
+    };
+    vm.createContext(c);
+    vm.runInContext(code, c);
+    c.SwRefreshSignalTrendStatus();
+    assert.equal(c.SwSignalTrendStatus, "EN TENDANCE");
+    assert.deepEqual(c.calls[0], [1, 1, 12, 11, 7, 6, true]);
+    assert.equal(c.CandidateRejection, 42, "informational evaluation restores rejection state");
+    c.SwRefreshSignalTrendStatus();
+    assert.equal(c.calls.length, 1, "same closed candle is cached");
+    c.barTime++;
+    c.mode = "opposite";
+    c.SwRefreshSignalTrendStatus();
+    assert.equal(c.SwSignalTrendStatus, "TENDANCE INVERSE");
+    c.barTime++;
+    c.mode = "mixed";
+    c.SwRefreshSignalTrendStatus();
+    assert.equal(c.SwSignalTrendStatus, "NON CONVERGENT");
+    c.barTime++;
+    c.mode = "unavailable";
+    c.SwRefreshSignalTrendStatus();
+    assert.equal(c.SwSignalTrendStatus, "n/d");
+    assert.equal(c.SwTrendStatusReady, false);
+    assert.equal(c.CandidateRejection, 42);
+    c.mode = "aligned";
+    c.SwRefreshSignalTrendStatus();
+    assert.equal(c.SwSignalTrendStatus, "EN TENDANCE", "unavailable data is retried");
+    c.LatestSignalDirection = -1;
+    c.SwRefreshSignalTrendStatus();
+    assert.equal(c.calls.at(-1)[0], -1, "a new opposite signal invalidates the cache");
+    c.barTime++;
+    c.mode = "no-bars";
+    c.SwRefreshSignalTrendStatus();
+    assert.equal(c.SwSignalTrendStatus, "n/d");
+    assert.equal(c.issues.at(-1), "historique du statut de tendance");
+    c.mode = "aligned";
+    c.calls = [];
+    c.moving = true;
+    c.SwRefreshSignalTrendStatus();
+    assert.equal(c.SwSignalTrendStatus, "n/d", "a moving closed candle is not cached");
+    assert.equal(c.issues.at(-1), "bougie du statut de tendance modifiée");
+    c.moving = false;
+    c.LatestSignalTime = 0;
+    c.SwRefreshSignalTrendStatus();
+    assert.equal(c.SwTrendStatusReady, false);
+  });
+
+  test(`${path}: status data failures stay separate from signal failures`, () => {
+    const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+    const start = source.indexOf("void SwConvergenceDataFailure(");
+    const end = source.indexOf("\nbool SwEntryConvergence(", start);
+    assert(start >= 0 && end > start);
+    const code = source.slice(start, end)
+      .replace(/void SwConvergenceDataFailure\([\s\S]*?\)\n\{/,
+        "function SwConvergenceDataFailure(context, index, contextOnly, initialization = false)\n{");
+    const calls = [];
+    const c = {
+      ReportContextIssue: context => calls.push(["context", context]),
+      ReportDataIssue: context => calls.push(["signal initialization", context]),
+      ReportSignalReadFailure: (context, index) => calls.push(["signal", context, index]),
+    };
+    vm.createContext(c);
+    vm.runInContext(code, c);
+    c.SwConvergenceDataFailure("ema", 1, true);
+    c.SwConvergenceDataFailure("ema", 1, true, true);
+    c.SwConvergenceDataFailure("ema", 1, false);
+    c.SwConvergenceDataFailure("ema", 1, false, true);
+    assert.deepEqual(calls, [
+      ["context", "ema"], ["context", "ema"],
+      ["signal", "ema", 1], ["signal initialization", "ema"],
+    ]);
+  });
+
+  test(`${path}: RSI divergence distinguishes absence from missing data`, () => {
+    const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+    let code = [
+      extract(source, "SwDivergencePivot")
+        .replace(/bool SwDivergencePivot\([\s\S]*?\)\n\{/,
+          "function SwDivergencePivot(bars, index, high)\n{"),
+      extract(source, "SwDivergenceFor")
+        .replace(/string SwDivergenceFor\([\s\S]*?\)\n\{/,
+          "function SwDivergenceFor(handle, bars, firstShift)\n{ let temp;"),
+    ].join("\n").replace(/\b(?:int|double|bool)\s+/g, "let ");
+    code = translateReads(code);
+    const c = {
+      EMPTY_VALUE: Infinity, ArraySize: value => value.length,
+      read: (_, shift) => c.values[shift] ?? null, values: {},
+    };
+    vm.createContext(c);
+    vm.runInContext(code, c);
+    const bars = Array.from({ length: 104 }, () => ({ high: 10, low: 5 }));
+    c.values[1] = 50;
+    assert.equal(c.SwDivergenceFor(7, bars, 1), "AUCUN", "no pivot pair means no divergence");
+    delete c.values[1];
+    assert.equal(c.SwDivergenceFor(7, bars, 1), "n/d", "missing RSI is not neutral");
+    c.values[1] = 50;
+    bars[10].high = 12;
+    bars[30].high = 11;
+    c.values[11] = 40;
+    c.values[31] = 50;
+    assert.equal(c.SwDivergenceFor(7, bars, 1), "BAISSIER");
+    bars[15].low = 3;
+    bars[35].low = 4;
+    c.values[16] = 40;
+    c.values[36] = 30;
+    assert.equal(c.SwDivergenceFor(7, bars, 1), "INDECIS");
+    delete c.values[36];
+    assert.equal(c.SwDivergenceFor(7, bars, 1), "n/d");
+  });
+}

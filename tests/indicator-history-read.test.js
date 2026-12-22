@@ -91,6 +91,35 @@ for (const path of [
   assert.equal(c.IndicatorRetryDue(), false);
   c.clock = 5000;
   assert.equal(c.IndicatorRetryDue(), true, "informational context is retried");
+  const handleRetry = extract(source, "SwHandleDataRetry")
+    .replace("void SwHandleDataRetry()", "function SwHandleDataRetry()")
+    .replace(/\bbool\s+/g, "let ");
+  Object.assign(c, {
+    SignalsDirty: false, InpInternalBufferOnly: false, InpShowTable: true,
+    refreshes: 0, renders: 0, stillUnavailable: true,
+    SwRefreshInfo: () => { c.refreshes++; c.ContextDataPending = c.stillUnavailable; return true; },
+    UpdateSignalTable: () => c.renders++,
+  });
+  vm.runInContext(handleRetry, c);
+  c.SwHandleDataRetry();
+  assert.equal(c.SignalsDirty, false, "optional visual data does not trigger a full history scan");
+  assert.equal(c.refreshes, 1);
+  assert.equal(c.renders, 1);
+  assert.equal(c.NextDataRetryMs, 10000, "a missing optional value keeps the retry delay");
+  c.clock = 10000;
+  c.stillUnavailable = false;
+  c.SwHandleDataRetry();
+  assert.equal(c.ContextDataPending, false);
+  assert.equal(c.NextDataRetryMs, 0);
+  c.IndicatorDataPending = true;
+  c.SwHandleDataRetry();
+  assert.equal(c.SignalsDirty, true, "missing required signal data still rebuilds history");
+  c.SignalsDirty = false;
+  c.IndicatorDataPending = false;
+  c.ContextDataPending = true;
+  c.InpInternalBufferOnly = true;
+  c.SwHandleDataRetry();
+  assert.equal(c.SignalsDirty, true, "internal alert replay still rebuilds its buffers");
   assert.match(source, /SignalReadyBuffer\[1\] = IndicatorDataPending \? 0\.0 : 1\.0;/,
     "multi-timeframe readiness depends on signal data");
   assert.match(source, /if\(!IndicatorDataPending && currentBarEntrySignal/,
@@ -103,5 +132,42 @@ for (const path of [
     "unknown initial state must be reconstructed again on the next bar");
   assert.match(source, /LatestSignalStatus != "n\/d \(HISTORIQUE\)"/,
     "a tick-only update must not replace a historical-data status");
+  const delayed = extract(source, "FindDelayedStructuralSignal")
+    .replace(/bool FindDelayedStructuralSignal\([\s\S]*?\)\s*\{/,
+      "function FindDelayedStructuralSignal(releaseIndex, rates_total, time, open, high, low, close) { let direction, patternIndex, patternLength, patternName;")
+    .replace(/FindConfirmedSignal\(confirmation, rates_total, time, open,\s*high, low, close, true, true,\s*direction, patternIndex, patternLength,\s*patternName, unusedStop\)/,
+      "probe(confirmation)")
+    .replace(/\b(?:ENUM_REJECTION_REASON|int|double|bool|ulong)\s+/g, "let ");
+  Object.assign(c, {
+    StructuralExtremeIndex: [0, 0, 0, 0, 0, 8, 0, 0, 0, 0],
+    StructuralDirection: [0, 0, 0, 0, 0, 1, 0, 0, -1, 0],
+    StructuralReleaseOverride: 42, HistoricalSignalGapIndex: 12, SignalReadFailureSerial: 7,
+    IndicatorDataPending: false, CandidateRejection: 3, CandidatePatternFound: false,
+    confirmations: [], shouldFind: false,
+    probe: confirmation => {
+      c.confirmations.push(confirmation);
+      c.HistoricalSignalGapIndex = confirmation;
+      c.SignalReadFailureSerial++;
+      c.IndicatorDataPending = true;
+      c.CandidateRejection = 8;
+      c.CandidatePatternFound = true;
+      return c.shouldFind;
+    },
+  });
+  vm.runInContext(delayed, c);
+  assert.equal(c.FindDelayedStructuralSignal(5, 10, [], [], [], [], []), false);
+  assert.deepEqual(c.confirmations, [7, 6], "only one- and two-candle patterns can contain the extreme");
+  assert.equal(c.HistoricalSignalGapIndex, 12, "informational failures do not hide entry signals");
+  assert.equal(c.SignalReadFailureSerial, 7);
+  assert.equal(c.IndicatorDataPending, false);
+  assert.equal(c.CandidateRejection, 3);
+  assert.equal(c.CandidatePatternFound, false);
+  assert.equal(c.StructuralDirection[7], 0);
+  assert.equal(c.StructuralExtremeIndex[7], 0);
+  assert.equal(c.StructuralReleaseOverride, 42);
+  c.confirmations = [];
+  c.shouldFind = true;
+  assert.equal(c.FindDelayedStructuralSignal(5, 10, [], [], [], [], []), true);
+  assert.equal(c.HistoricalSignalGapIndex, 12, "a successful probe also restores signal state");
   console.log(`${path}: historical data cases passed`);
 }

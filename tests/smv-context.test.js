@@ -25,6 +25,7 @@ function translate(code) {
 }
 const ctx = {
   InpSMVPivotBars: 2, EMPTY_VALUE: Infinity,
+  SMVNextRetryAt: 0, clock: 0, GetTickCount64: () => ctx.clock,
   SwMarketStructureBias: (h1, h2, l1, l2) =>
     [h1, h2, l1, l2].includes(Infinity) ? 2 :
       h1 > h2 && l1 > l2 ? 1 : h1 < h2 && l1 < l2 ? -1 : 0,
@@ -32,6 +33,13 @@ const ctx = {
 vm.createContext(ctx);
 for (const name of ["SwSMVRatesPivotHigh", "SwSMVRatesPivotLow", "SwSMVCalculateRatesBias"])
   vm.runInContext(translate(extract(name)), ctx);
+vm.runInContext(translate(extract("SwSMVRetryDue")), ctx);
+assert.equal(ctx.SwSMVRetryDue(), false);
+ctx.SMVNextRetryAt = 5000;
+ctx.clock = 4999;
+assert.equal(ctx.SwSMVRetryDue(), false);
+ctx.clock = 5000;
+assert.equal(ctx.SwSMVRetryDue(), true);
 const rates = [1, 2, 8, 3, 1, 3, 7, 2, 0, 2, 6, 1, -1].map(n => ({ high: n, low: n }));
 assert.equal(ctx.SwSMVRatesPivotHigh(rates, rates.length, 2), true);
 assert.equal(ctx.SwSMVRatesPivotHigh(rates, rates.length, 1), false);
@@ -47,6 +55,8 @@ for (const path of [
 ]) {
   const indicator = fs.readFileSync(path, "utf8");
   assert.match(indicator, /SwSMVUpdateContext\(rates_total, time, close\)/);
+  assert.match(indicator, /if\(!recalculateSignals\)\s*\{\s*if\(!InpInternalBufferOnly && SwSMVRetryDue\(\)\)[\s\S]*?SwSMVUpdateContext\(rates_total, time, close\)[\s\S]*?UpdateSignalTable\(\)/,
+    "a due informational retry runs without a new bar or full signal scan");
   assert.match(indicator, /InpSMVRetracementMaxPercent = 20/);
   assert.doesNotMatch(indicator, /InpSMVZoneBodyOnly|InpSMVDojiMaxBodyPercent/);
 }

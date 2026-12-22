@@ -32,56 +32,16 @@ enum ENUM_SW_STRUCTURE_BREAK_MODE
    SW_STRUCTURE_BREAK_WICK = 1
 };
 
-enum ENUM_ZONE_MATCH_MODE
-{
-   ZONE_BODY_OR_WICK_OVERLAP = 0,
-   ZONE_BODY_OVERLAP = 1,
-   ZONE_WICK_OVERLAP = 2,
-   ZONE_BODY_AND_WICK_OVERLAP = 3,
-   ZONE_DIRECTIONAL_WICK_OVERLAP = 4
-};
-
 enum ENUM_REJECTION_REASON
 {
    REJECT_NONE = 0,
    REJECT_SWING,
-   REJECT_ZONE,
    REJECT_CONFIRMATION,
    REJECT_STOP,
    REJECT_GEOMETRY,
    REJECT_DATA,
    REJECT_RANGE,
    REJECT_FORCE
-};
-
-struct ChartZone
-{
-   ulong id;
-   datetime start;
-   datetime end;
-   double low;
-   double high;
-   int direction;
-};
-
-enum ENUM_ZONE_HISTORY_KIND
-{
-   ZONE_HISTORY_UPSERT = 1,
-   ZONE_HISTORY_DELETE = 2,
-   ZONE_HISTORY_RESET = 3
-};
-
-struct ZoneHistoryRecord
-{
-   int version;
-   int kind;
-   long eventTime;
-   ulong id;
-   long start;
-   long end;
-   double low;
-   double high;
-   int direction;
 };
 
 // P4 : etat d'une lecture de buffer d'indicateur.
@@ -97,13 +57,8 @@ enum ENUM_INDICATOR_READ
 };
 
 input bool   InpInternalBufferOnly  = false;     // Instance interne de surveillance multi-TF
-input long   InpInternalSourceChartId = 0;       // Graphique source des zones pour les lecteurs internes
 input double InpWickBodyRatio       = 2.0;       // Dominant wick / body: strictly greater than this ratio
 input double InpArrowOffsetRangeRatio = 0.10;      // Automatic arrow distance as a fraction of candle range
-input string InpBullishZonePrefix    = "Zone_Haussière_"; // Préfixe des zones d'achat
-input string InpBearishZonePrefix    = "Zone_Baissière_"; // Préfixe des zones de vente
-input bool   InpExtendZonesRight     = true;      // Zone active après son bord droit
-input ENUM_ZONE_MATCH_MODE InpZoneMatchMode = ZONE_DIRECTIONAL_WICK_OVERLAP;
 input ENUM_STOP_BUFFER_MODE InpStopBufferMode = STOP_BUFFER_FIXED_POINTS;
 input double InpStopBufferPoints    = 1.0;       // Fixed stop buffer in points
 input int    InpAtrPeriod            = 14;        // ATR period for stop buffer
@@ -134,12 +89,6 @@ input bool   InpShowTable            = true;     // P6 : afficher le panneau de 
 // bougies est sans importance. Ce n'est PAS un Harami (corps + couleurs).
 input double InpInsideBarMaxRatio       = 1.0;   // A1 : range inside / range mère maximum
 input bool   InpAutoCompactTable        = true;  // Adapter le nombre de lignes à la hauteur du graphique
-// C-R1 : false (défaut) = alerte d'ENTRÉE uniquement à l'ouverture de barre
-// (avec rattrapage si des données d'indicateur manquaient alors). true =
-// une modification de zone en cours de barre peut aussi émettre l'alerte
-// (comportement P3 antérieur).
-input bool   InpAlertOnZoneChange       = false; // C-R1 : alerter aussi en cours de barre
-input string InpZoneHistoryKey          = "main"; // Identifiant stable du jeu de zones archivé
 input string InpAlertTimeframes         = "ALL"; // ALL ou liste séparée par des virgules (M5,H1)
 input bool   InpInternalVisualAlerts    = false; // Réservé aux instances internes d'alerte
 input int    InpElderEmaPeriod          = 13;
@@ -247,20 +196,16 @@ bool ReplayPreviousSignalKnown = true;
 // complète s'achève avec des données exploitables (alerte émise, ou
 // désarmement définitif si aucun signal). Persiste tant que des données
 // manquent : la relance au tick suivant peut encore émettre l'alerte
-// (rattrapage). Une modification de zone en cours de barre déclenche un
-// recalcul mais ne réarme PAS ; InpAlertOnZoneChange = true court-circuite
-// cette limitation.
+// (rattrapage).
 datetime EntryAlertArmedBarTime = 0;       // C-R1
-bool ChartEventCreateForced = false;       // P5
-bool ChartEventDeleteForced = false;       // P5
 
 // C12: field indexes determine panel rows and colorization.
-const int FieldCount     = 13;
+const int FieldCount     = 14;
 double LatestTakeProfit1 = EMPTY_VALUE;
 double LatestTakeProfit2 = EMPTY_VALUE;
 ENUM_REJECTION_REASON CandidateRejection = REJECT_NONE;
 bool CandidatePatternFound = false;
-int RejectedByReason[9];
+int RejectedByReason[8];
 int FoundPatternCount = 0;
 int AcceptedSignalCount = 0;
 int UnclassifiedRejectionCount = 0;
@@ -271,571 +216,21 @@ string TableHandleName = "PatternFusionPinBarFloatingHandle";
 string TableTitleName = "PatternFusionPinBarFloatingTitle";
 string TableRenderCacheKey = "";
 bool TableRenderCacheValid = false;
+bool TableObjectsPresent = false;
 int TableX = 0;
 int TableY = 12;
 bool TablePositionCustomized = false;
-ChartZone ChartZones[];
-ChartZone LiveChartZones[];
-ChartZone ZoneHistoryCurrentZones[];
-ZoneHistoryRecord ZoneHistoryEvents[];
-#include "../../Include/SilentWolf/SilentWolfZoneCoordination.mqh"
-int PendingZoneHistoryKinds[];
-ChartZone PendingZoneHistoryEvents[];
-datetime PendingZoneHistoryTimes[];
-string PendingZoneHistoryMarker = "";
-bool ZoneHistoryLoaded = false;
-bool ZoneHistorySeenFile = false;
-bool ZoneHistoryObservationFailed = false;
-int ZoneHistoryWriter = INVALID_HANDLE;
-string ZoneHistoryWriterPath = "";
-ulong ZoneHistoryFileBytes = 0;
-long ZoneHistoryModifyDate = 0;
-ulong ZoneHistoryLastFullValidationMs = 0;
-int ZoneHistoryAppliedIndex = 0;
-bool ZoneHistorySessionStarted = false;
-datetime ZoneHistoryFirstUpsertTime = 0;
-const int MAX_PENDING_ZONE_HISTORY_EVENTS = 1024;
-const ulong ZONE_HISTORY_FULL_VALIDATION_MS = 60000;
-
 string TablePositionKey(const string axis)
 {
    return "PBF.table." + IntegerToString(ChartID()) + "." + axis;
 }
 
-uint ZoneHistoryHash(const string value)
+uint SwIdentityHash(const string value)
 {
    uint hash = 2166136261;
    for(int i = 0; i < StringLen(value); ++i)
       hash = (hash ^ (uint)StringGetCharacter(value, i)) * 16777619;
    return hash;
-}
-
-ulong ZoneObjectId(const string name)
-{
-   uint hash = ZoneHistoryHash(name);
-   return hash == 0 ? 1 : (ulong)hash;
-}
-
-string ZoneHistoryPath()
-{
-   return SwZoneCoordinationPath(_Symbol, InpZoneHistoryKey);
-}
-
-bool EnsureZoneWriterIdentity()
-{
-   if(InpInternalBufferOnly)
-      return true;
-   if(ZoneHistoryWriter != INVALID_HANDLE && ZoneHistoryWriterPath == ZoneHistoryPath()
-      && AccountInfoInteger(ACCOUNT_LOGIN) > 0 && AccountInfoString(ACCOUNT_SERVER) != "")
-      return true;
-   ZoneHistoryObservationFailed = true;
-   Print("SilentWolf : identité du verrou de source modifiée ; redémarrage nécessaire.");
-   return false;
-}
-
-bool ZoneHistoryRecordValid(const ZoneHistoryRecord &record)
-{
-   if(record.version != 1 || record.eventTime <= 0
-      || (record.kind != ZONE_HISTORY_UPSERT && record.kind != ZONE_HISTORY_DELETE
-          && record.kind != ZONE_HISTORY_RESET))
-      return false;
-   if(record.kind == ZONE_HISTORY_RESET)
-      return true;
-   if(record.id == 0)
-      return false;
-   if(record.kind == ZONE_HISTORY_DELETE)
-      return true;
-   return record.start > 0 && record.end >= record.start
-          && MathIsValidNumber(record.low) && MathIsValidNumber(record.high)
-          && record.low > 0.0 && record.high >= record.low
-          && (record.direction == 1 || record.direction == -1);
-}
-
-int FindZoneById(const ChartZone &zones[], const ulong id)
-{
-   for(int i = 0; i < ArraySize(zones); ++i)
-      if(zones[i].id == id)
-         return i;
-   return -1;
-}
-
-bool ApplyZoneHistoryRecord(const ZoneHistoryRecord &record, ChartZone &zones[])
-{
-   if(record.kind == ZONE_HISTORY_RESET)
-   {
-      ArrayResize(zones, 0);
-      return true;
-   }
-   int index = FindZoneById(zones, record.id);
-   if(record.kind == ZONE_HISTORY_DELETE)
-   {
-      if(index >= 0)
-      {
-         for(int i = index; i + 1 < ArraySize(zones); ++i)
-            zones[i] = zones[i + 1];
-         ArrayResize(zones, ArraySize(zones) - 1);
-      }
-      return true;
-   }
-   ChartZone zone;
-   zone.id = record.id;
-   zone.start = (datetime)record.start;
-   zone.end = (datetime)record.end;
-   zone.low = record.low;
-   zone.high = record.high;
-   zone.direction = record.direction;
-   if(index < 0)
-   {
-      int size = ArraySize(zones);
-      if(ArrayResize(zones, size + 1) != size + 1)
-      {
-         Print("SilentWolf : mémoire insuffisante pour appliquer une zone : ", GetLastError());
-         return false;
-      }
-      zones[size] = zone;
-   }
-   else
-      zones[index] = zone;
-   return true;
-}
-
-// The journal handle is the inter-process lock. All cooperating readers and
-// writers use it without FILE_SHARE_* and keep it through the transaction.
-int OpenZoneHistory()
-{
-   string path = ZoneHistoryPath();
-   if(ZoneHistorySeenFile && !FileIsExist(path, FILE_COMMON))
-   {
-      Print("SilentWolf : journal des zones disparu ; signaux bloqués jusqu'à sa restauration.");
-      ZoneHistoryLoaded = false;
-      return INVALID_HANDLE;
-   }
-   FolderCreate("SilentWolf", FILE_COMMON);
-   FolderCreate("SilentWolf\\ZoneHistory", FILE_COMMON);
-   int file = FileOpen(path, FILE_READ | FILE_WRITE | FILE_BIN | FILE_COMMON);
-   if(file == INVALID_HANDLE)
-   {
-      Print("SilentWolf : journal des zones inaccessible ou occupé : ", GetLastError());
-      ZoneHistoryLoaded = false;
-      return INVALID_HANDLE;
-   }
-   ZoneHistorySeenFile = true;
-   return file;
-}
-
-bool CloseZoneHistory(const int file, const bool ok)
-{
-   ResetLastError();
-   FileClose(file);
-   if(GetLastError() != 0)
-   {
-      ZoneHistoryLoaded = false;
-      ZoneHistoryObservationFailed = true;
-      Print("SilentWolf : fermeture du journal incertaine ; signaux bloqués.");
-      return false;
-   }
-   return ok;
-}
-
-bool SameZoneHistoryRecord(const ZoneHistoryRecord &a, const ZoneHistoryRecord &b)
-{
-   return a.version == b.version && a.kind == b.kind && a.eventTime == b.eventTime
-          && a.id == b.id && a.start == b.start && a.end == b.end
-          && a.low == b.low && a.high == b.high && a.direction == b.direction;
-}
-
-bool LoadZoneHistory(const int file)
-{
-   ResetLastError();
-   ulong size = FileSize(file);
-   int sizeError = GetLastError();
-   int recordSize = sizeof(ZoneHistoryRecord);
-   if(sizeError != 0 || recordSize <= 0 || size < ZoneHistoryFileBytes
-      || size / (ulong)recordSize > 2147483647 || size % (ulong)recordSize != 0)
-   {
-      ZoneHistoryLoaded = false;
-      Print("SilentWolf : journal des zones incomplet, réduit ou inaccessible.");
-      return false;
-   }
-   int cachedCount = ArraySize(ZoneHistoryEvents);
-   if((ulong)cachedCount != ZoneHistoryFileBytes / (ulong)recordSize)
-   {
-      ZoneHistoryLoaded = false;
-      Print("SilentWolf : cache du journal incohérent ; signaux bloqués.");
-      return false;
-   }
-   ResetLastError();
-   long modifyDate = FileGetInteger(file, FILE_MODIFY_DATE);
-   int dateError = GetLastError();
-   ulong nowMs = GetTickCount64();
-   if(dateError != 0)
-   {
-      ZoneHistoryLoaded = false;
-      Print("SilentWolf : date de modification du journal inaccessible : ", dateError);
-      return false;
-   }
-   if(ZoneHistoryLoaded && size == ZoneHistoryFileBytes
-      && modifyDate == ZoneHistoryModifyDate && ZoneHistoryLastFullValidationMs > 0
-      && nowMs >= ZoneHistoryLastFullValidationMs
-      && nowMs - ZoneHistoryLastFullValidationMs < ZONE_HISTORY_FULL_VALIDATION_MS)
-      return true;
-   ZoneHistoryLoaded = false;
-   if(!FileSeek(file, 0, SEEK_SET))
-   {
-      Print("SilentWolf : déplacement dans le journal impossible : ", GetLastError());
-      return false;
-   }
-   ZoneHistoryRecord events[];
-   ChartZone zones[];
-   datetime firstUpsert = ZoneHistoryFirstUpsertTime;
-   long lastEventTime = 0;
-   ulong records = size / (ulong)recordSize;
-   if(records > (ulong)cachedCount)
-   {
-      int currentZones = ArraySize(ZoneHistoryCurrentZones);
-      if(ArrayResize(zones, currentZones) != currentZones
-         || (currentZones > 0 && ArrayCopy(zones, ZoneHistoryCurrentZones) != currentZones))
-      {
-         Print("SilentWolf : copie des zones du journal impossible : ", GetLastError());
-         return false;
-      }
-   }
-   for(ulong i = 0; i < records; ++i)
-   {
-      ZoneHistoryRecord record;
-      if(FileReadStruct(file, record) != recordSize || !ZoneHistoryRecordValid(record)
-         || record.eventTime < lastEventTime
-         || (i < (ulong)cachedCount
-             && !SameZoneHistoryRecord(record, ZoneHistoryEvents[(int)i])))
-      {
-         Print("SilentWolf : événement de zone invalide ou journal modifié ; signaux bloqués.");
-         return false;
-      }
-      lastEventTime = record.eventTime;
-      if(i < (ulong)cachedCount)
-         continue;
-      if(record.kind == ZONE_HISTORY_UPSERT && firstUpsert == 0)
-         firstUpsert = (datetime)record.eventTime;
-      int count = ArraySize(events);
-      if(ArrayResize(events, count + 1, 1024) != count + 1)
-      {
-         Print("SilentWolf : mémoire insuffisante pour charger le journal : ", GetLastError());
-         return false;
-      }
-      events[count] = record;
-      if(!ApplyZoneHistoryRecord(record, zones))
-         return false;
-   }
-   int added = ArraySize(events);
-   if(added == 0)
-   {
-      ZoneHistoryModifyDate = modifyDate;
-      ZoneHistoryLastFullValidationMs = nowMs;
-      ZoneHistoryLoaded = true;
-      return true;
-   }
-   int count = cachedCount + added, zoneCount = ArraySize(zones);
-   if(ArrayResize(ZoneHistoryEvents, count) != count
-      || ArrayResize(ZoneHistoryCurrentZones, zoneCount) != zoneCount
-      || (zoneCount > 0 && ArrayCopy(ZoneHistoryCurrentZones, zones) != zoneCount))
-   {
-      // A partially replaced cache cannot be used as a trusted prefix on retry.
-      ZoneHistoryObservationFailed = true;
-      Print("SilentWolf : mémoire insuffisante pour remplacer le cache du journal.");
-      return false;
-   }
-   for(int i = 0; i < added; ++i)
-      ZoneHistoryEvents[cachedCount + i] = events[i];
-   ZoneHistoryFirstUpsertTime = firstUpsert;
-   ZoneHistoryAppliedIndex = 0;
-   ZoneHistoryFileBytes = size;
-   ZoneHistoryModifyDate = modifyDate;
-   ZoneHistoryLastFullValidationMs = nowMs;
-   ZoneHistoryLoaded = true;
-   return true;
-}
-
-bool EnsurePendingZoneHistoryMarker()
-{
-   if(PendingZoneHistoryMarker != "")
-      return FileIsExist(PendingZoneHistoryMarker, FILE_COMMON);
-   FolderCreate("SilentWolf", FILE_COMMON);
-   FolderCreate("SilentWolf\\ZoneHistory", FILE_COMMON);
-   string path = ZoneHistoryPath() + ".pending."
-                 + IntegerToString((int)ZoneHistoryHash(TerminalInfoString(TERMINAL_DATA_PATH))) + "."
-                 + IntegerToString(ChartID()) + "."
-                 + IntegerToString((long)GetTickCount64()) + "."
-                 + IntegerToString((long)GetMicrosecondCount());
-   if(FileIsExist(path, FILE_COMMON))
-   {
-      Print("SilentWolf : collision de témoin de zone ; signaux bloqués.");
-      return false;
-   }
-   ResetLastError();
-   int file = FileOpen(path, FILE_WRITE | FILE_BIN | FILE_COMMON);
-   if(file == INVALID_HANDLE)
-   {
-      Print("SilentWolf : création du témoin de zone impossible : ", GetLastError());
-      return false;
-   }
-   PendingZoneHistoryMarker = path;
-   ResetLastError();
-   FileFlush(file);
-   int error = GetLastError();
-   FileClose(file);
-   if(error != 0 || GetLastError() != 0)
-   {
-      Print("SilentWolf : témoin de zone incertain ; signaux bloqués.");
-      return false;
-   }
-   return true;
-}
-
-bool AppendZoneHistoryRecordLocked(const int file, const int kind, const ChartZone &zone,
-                                   const datetime observedTime = 0)
-{
-   ZoneHistoryRecord record;
-   ZeroMemory(record);
-   record.version = 1;
-   record.kind = kind;
-   record.eventTime = (long)(observedTime > 0 ? observedTime : TimeTradeServer());
-   if(record.eventTime <= 0)
-   {
-      ZoneHistoryObservationFailed = true;
-      return false;
-   }
-   if(observedTime > 0 && ArraySize(ZoneHistoryEvents) > 0
-      && record.eventTime < ZoneHistoryEvents[ArraySize(ZoneHistoryEvents) - 1].eventTime)
-   {
-      ZoneHistoryObservationFailed = true;
-      Print("SilentWolf : événement différé antérieur au journal ; signaux bloqués.");
-      return false;
-   }
-   if(ArraySize(ZoneHistoryEvents) > 0)
-      record.eventTime = MathMax(record.eventTime,
-                                 ZoneHistoryEvents[ArraySize(ZoneHistoryEvents) - 1].eventTime);
-   record.id = zone.id;
-   record.start = (long)zone.start;
-   record.end = (long)zone.end;
-   record.low = zone.low;
-   record.high = zone.high;
-   record.direction = zone.direction;
-   if(kind == ZONE_HISTORY_DELETE)
-   {
-      record.start = 0;
-      record.end = 0;
-      record.low = 0.0;
-      record.high = 0.0;
-      record.direction = 0;
-   }
-   if(!ZoneHistoryRecordValid(record))
-   {
-      ZoneHistoryObservationFailed = true;
-      return false;
-   }
-   if(!FileSeek(file, 0, SEEK_END))
-   {
-      ZoneHistoryLoaded = false;
-      ZoneHistoryObservationFailed = true;
-      return false;
-   }
-   ResetLastError();
-   uint written = FileWriteStruct(file, record);
-   if(written != sizeof(ZoneHistoryRecord))
-   {
-      ZoneHistoryLoaded = false;
-      ZoneHistoryObservationFailed = true;
-      Print("SilentWolf : événement de zone non enregistré : ", GetLastError());
-      return false;
-   }
-   ResetLastError();
-   FileFlush(file);
-   int flushError = GetLastError();
-   if(flushError != 0 || FileSize(file) != ZoneHistoryFileBytes + (ulong)sizeof(ZoneHistoryRecord))
-   {
-      ZoneHistoryLoaded = false;
-      ZoneHistoryObservationFailed = true;
-      Print("SilentWolf : écriture du journal incertaine : ", flushError);
-      return false;
-   }
-   int count = ArraySize(ZoneHistoryEvents);
-   if(ArrayResize(ZoneHistoryEvents, count + 1, 1024) != count + 1)
-   {
-      ZoneHistoryLoaded = false;
-      ZoneHistoryObservationFailed = true;
-      return false;
-   }
-   ZoneHistoryEvents[count] = record;
-   if(record.kind == ZONE_HISTORY_UPSERT && ZoneHistoryFirstUpsertTime == 0)
-      ZoneHistoryFirstUpsertTime = (datetime)record.eventTime;
-   if(!ApplyZoneHistoryRecord(record, ZoneHistoryCurrentZones))
-   {
-      ZoneHistoryLoaded = false;
-      ZoneHistoryObservationFailed = true;
-      return false;
-   }
-   ZoneHistoryFileBytes += (ulong)sizeof(ZoneHistoryRecord);
-   // This append was serialized by the writer lock and is already validated
-   // in memory. Keep the trusted prefix warm instead of rescanning it on every
-   // later append; the periodic full validation still checks the whole file.
-   ResetLastError();
-   ZoneHistoryModifyDate = FileGetInteger(file, FILE_MODIFY_DATE);
-   int dateError = GetLastError();
-   if(dateError != 0)
-   {
-      ZoneHistoryLoaded = false;
-      ZoneHistoryObservationFailed = true;
-      Print("SilentWolf : date du journal inaccessible après écriture : ", dateError);
-      return false;
-   }
-   ZoneHistoryLoaded = true;
-   return true;
-}
-
-bool AppendZoneHistoryRecord(const int kind, const ChartZone &zone)
-{
-   if(ZoneHistoryObservationFailed || !EnsureZoneWriterIdentity())
-      return false;
-   int pendingCount = ArraySize(PendingZoneHistoryEvents);
-   if(pendingCount >= MAX_PENDING_ZONE_HISTORY_EVENTS)
-   {
-      ZoneHistoryObservationFailed = true;
-      Print("SilentWolf : file d’événements de zone saturée ; signaux bloqués.");
-      return false;
-   }
-   if(!EnsurePendingZoneHistoryMarker())
-   {
-      ZoneHistoryObservationFailed = true;
-      return false;
-   }
-   datetime observedTime = TimeTradeServer();
-   if(observedTime <= 0)
-   {
-      ZoneHistoryObservationFailed = true;
-      Print("SilentWolf : date d'observation de zone indisponible ; signaux bloqués.");
-      return false;
-   }
-   int count = ArraySize(PendingZoneHistoryEvents);
-   if(ArrayResize(PendingZoneHistoryEvents, count + 1) != count + 1
-      || ArrayResize(PendingZoneHistoryKinds, count + 1) != count + 1
-      || ArrayResize(PendingZoneHistoryTimes, count + 1) != count + 1)
-   {
-      ZoneHistoryObservationFailed = true;
-      Print("SilentWolf : mise en attente de l’événement de zone impossible.");
-      return false;
-   }
-   PendingZoneHistoryEvents[count] = zone;
-   PendingZoneHistoryKinds[count] = kind;
-   PendingZoneHistoryTimes[count] = observedTime;
-   return FlushPendingZoneHistoryEvents();
-}
-
-bool FlushPendingZoneHistoryEvents()
-{
-   if(ZoneHistoryObservationFailed || !EnsureZoneWriterIdentity())
-      return false;
-   int count = ArraySize(PendingZoneHistoryEvents);
-   if(count == 0)
-      return true;
-   int file = OpenZoneHistory();
-   if(file == INVALID_HANDLE)
-      return false;
-   bool ok = LoadZoneHistory(file);
-   while(ok && ArraySize(PendingZoneHistoryEvents) > 0)
-   {
-      if(!AppendZoneHistoryRecordLocked(file, PendingZoneHistoryKinds[0],
-                                        PendingZoneHistoryEvents[0], PendingZoneHistoryTimes[0]))
-      {
-         ok = false;
-         break;
-      }
-      int remaining = ArraySize(PendingZoneHistoryEvents) - 1;
-      for(int i = 0; i < remaining; ++i)
-      {
-         PendingZoneHistoryEvents[i] = PendingZoneHistoryEvents[i + 1];
-         PendingZoneHistoryKinds[i] = PendingZoneHistoryKinds[i + 1];
-         PendingZoneHistoryTimes[i] = PendingZoneHistoryTimes[i + 1];
-      }
-      ArrayResize(PendingZoneHistoryEvents, remaining);
-      ArrayResize(PendingZoneHistoryKinds, remaining);
-      ArrayResize(PendingZoneHistoryTimes, remaining);
-   }
-   if(!CloseZoneHistory(file, ok))
-      return false;
-   if(PendingZoneHistoryMarker == "" || !FileIsExist(PendingZoneHistoryMarker, FILE_COMMON)
-      || !FileDelete(PendingZoneHistoryMarker, FILE_COMMON))
-   {
-      ZoneHistoryObservationFailed = true;
-      Print("SilentWolf : suppression du témoin de zone impossible ; signaux bloqués : ", GetLastError());
-      return false;
-   }
-   PendingZoneHistoryMarker = "";
-   return true;
-}
-
-bool SynchronizeZoneHistoryLocked(const int file)
-{
-   if(!LoadZoneHistory(file))
-      return false;
-   if(!ZoneHistorySessionStarted)
-   {
-      if(ArraySize(ZoneHistoryEvents) > 0)
-      {
-         ChartZone resetZone;
-         ZeroMemory(resetZone);
-         resetZone.id = 1;
-         if(!AppendZoneHistoryRecordLocked(file, ZONE_HISTORY_RESET, resetZone))
-            return false;
-      }
-      ZoneHistorySessionStarted = true;
-   }
-   for(int i = 0; i < ArraySize(LiveChartZones); ++i)
-   {
-      int old = FindZoneById(ZoneHistoryCurrentZones, LiveChartZones[i].id);
-      bool changed = old < 0;
-      if(!changed)
-      {
-         ChartZone previous = ZoneHistoryCurrentZones[old];
-         ChartZone current = LiveChartZones[i];
-         changed = previous.start != current.start || previous.end != current.end
-                  || previous.low != current.low || previous.high != current.high
-                  || previous.direction != current.direction;
-      }
-      if(changed && ArraySize(ZoneHistoryEvents) == 0)
-         Print("SilentWolf : l'archive des zones commence maintenant ; l'historique antérieur n'est pas reconstitué.");
-      if(changed && !AppendZoneHistoryRecordLocked(file, ZONE_HISTORY_UPSERT, LiveChartZones[i]))
-         return false;
-   }
-   for(int i = 0; i < ArraySize(ZoneHistoryCurrentZones);)
-   {
-      if(FindZoneById(LiveChartZones, ZoneHistoryCurrentZones[i].id) < 0)
-      {
-         ChartZone removed = ZoneHistoryCurrentZones[i];
-         if(!AppendZoneHistoryRecordLocked(file, ZONE_HISTORY_DELETE, removed))
-            return false;
-      }
-      else
-         ++i;
-   }
-   return true;
-}
-
-void ResetZoneHistoryReplay()
-{
-   ArrayResize(ChartZones, 0);
-   ZoneHistoryAppliedIndex = 0;
-}
-
-bool ApplyZoneHistoryUntil(const datetime exclusiveTime)
-{
-   while(ZoneHistoryAppliedIndex < ArraySize(ZoneHistoryEvents)
-         && ZoneHistoryEvents[ZoneHistoryAppliedIndex].eventTime < exclusiveTime)
-   {
-      if(!ApplyZoneHistoryRecord(ZoneHistoryEvents[ZoneHistoryAppliedIndex], ChartZones))
-         return false;
-      ++ZoneHistoryAppliedIndex;
-   }
-   return true;
 }
 
 int EffectiveMaxSignalAgeBars()
@@ -920,7 +315,7 @@ int SwForceIndexPatternLength = 0;
 int SwForceIndexSignalDirection = 0;
 string SwForceIndexSignalName = "", SwForceIndexCached = "";
 string SwLatestRsi;
-string SwLatestDivergence = "AUCUN";
+string SwLatestDivergence = "n/d";
 string SwLatestDiv7 = "AUCUN";
 string SwLatestDiv14 = "AUCUN";
 string SwCurrentTrend = "n/d";
@@ -969,7 +364,7 @@ bool SwInitHandles()
    if(SwRsi14[0] == INVALID_HANDLE)
       SwRsi14[0] = iRSI(_Symbol, _Period, 14, PRICE_CLOSE);
    if(SwRsi7[0] == INVALID_HANDLE || SwRsi14[0] == INVALID_HANDLE)
-      Print("SilentWolf : RSI informatif indisponible sur ", SwTimeframeName(),
+      Print("SilentWolf : RSI indisponible sur ", SwTimeframeName(),
             ", erreur ", GetLastError());
    for(int i = 0; i < 3; ++i)
    {
@@ -979,7 +374,7 @@ bool SwInitHandles()
       if(SwEma[i] == INVALID_HANDLE)
          Print("SilentWolf : EMA ", period, " indisponible, erreur ", GetLastError());
    }
-   SwNextHandleRetry = TimeLocal() + 60;
+   SwNextHandleRetry = TimeLocal() + 5;
    return true;
 }
 
@@ -993,42 +388,6 @@ bool SwRead(const int handle, const int shift, double &value)
       || data[0] == EMPTY_VALUE || !MathIsValidNumber(data[0]))
       return false;
    value = data[0];
-   return true;
-}
-
-datetime SwForceTrendRetry = 0;
-
-bool SwEntryForceTrend(const int direction, const int confirmationIndex)
-{
-   if(SwForceIndex[1] == INVALID_HANDLE && TimeLocal() >= SwForceTrendRetry)
-   {
-      SwForceIndex[1] = iForce(_Symbol, _Period, InpForceIndexTrendPeriod, MODE_EMA, VOLUME_TICK);
-      SwForceTrendRetry = TimeLocal() + 5;
-   }
-   if(SwForceIndex[1] == INVALID_HANDLE)
-   {
-      ReportDataIssue("handle Force Index tendance");
-      CandidateRejection = REJECT_DATA;
-      return false;
-   }
-   if(BarsCalculated(SwForceIndex[1]) <= 1)
-   {
-      ReportDataIssue("calcul Force Index tendance");
-      CandidateRejection = REJECT_DATA;
-      return false;
-   }
-   double trend;
-   if(!SwRead(SwForceIndex[1], confirmationIndex, trend))
-   {
-      ReportSignalReadFailure("Force Index tendance", confirmationIndex);
-      CandidateRejection = REJECT_DATA;
-      return false;
-   }
-   if((direction != 1 && direction != -1) || direction * trend <= 0.0)
-   {
-      CandidateRejection = REJECT_FORCE;
-      return false;
-   }
    return true;
 }
 
@@ -1168,32 +527,18 @@ string SwForceIndexText()
 string SwForceIndexTradePlanTooltip()
 {
    if(LatestSignalTime <= 0)
-      return "Aucun signal confirmé : aucun plan d'entrée/sortie.";
-
-   string forceText = SwForceIndexText();
-   return "PLAN THÉORIQUE — aucune exécution d'ordre. SENS: "
+      return "Aucun signal confirmé : aucun plan indicatif.";
+   return "PLAN INDICATIF — aucune exécution d'ordre. SENS: "
           + (LatestSignalDirection > 0 ? "ACHAT" : "VENTE")
-          + " | LECTURE FI MT5 (instant du signal): " + forceText
-          + " | RuleBook: Type 1 Limit au retour en DZ/SZ; Type 2 sur bougie directionnelle "
-            "RTF en zone; Type 3 après confirmation à la sortie de zone."
-          + " | Entrée de référence (milieu de la bougie si corps >= 80% de son amplitude, sinon clôture; pas un prix Limit): "
+          + " | FI à la confirmation : " + SwForceIndexText()
+          + " | Entrée de référence (clôture de la bougie de confirmation) : "
           + PriceText(LatestEntry1Price)
-          + " | SL initial: " + PriceText(LatestStopPrice)
-          + " | TP final: " + FinalTakeProfitText()
-          + " | Cible RuleBook: zone opposée fraîche LTF (Wick-to-Wick), ITF aux meilleurs emplacements; "
-            "le TP de l'indicateur est fixe à 2R, arrondi au tick dans le sens favorable."
-          + " | MONTANT TP MIN: estimation au volume minimum, en devise du compte, hors commission et swap."
-          + " | Risque RuleBook: taille = budget de risque par trade / perte monétaire d'un lot "
-            "à la distance entrée-SL; budget journalier "
-            "et nombre moyen de trades sont à définir. RISQUE MIN n'est pas un sizing personnalisé."
-          + " | Gestion RuleBook: à 1:1, SL au prix d'entrée; trailing technique par zones. "
-            "L'indicateur ne déplace pas le SL et ne gère aucune position."
-          + " | SL: le RuleBook conseille de placer le stop au-delà du high/low journalier s'il est proche; "
-            "aucun seuil automatique de proximité n'est défini ici."
+          + " | SL initial : " + PriceText(LatestStopPrice)
+          + " | TP indicatif à 2R : " + FinalTakeProfitText()
+          + " | MONTANT TP MIN : estimation au volume minimum, hors commission et swap."
           + " | Contexte structure LTF/HTF et range 80/20 : "
           + LatestMarketStructure + " / " + LatestMarketStructureRange
-          + ". Ce plan d'entrée/SL correspond uniquement à SENS; un FI opposé ne crée pas de plan inverse. "
-            "Le FI est calculé sur volume tick.";
+          + ". Les FI utilisent le volume de ticks.";
 }
 
 int SwLastClosedShift(const ENUM_TIMEFRAMES tf, const datetime at)
@@ -1258,19 +603,6 @@ bool SwDivergencePivot(const MqlRates &bars[], const int index, const bool high)
    return true;
 }
 
-string SwDivergenceClassify(const double highRecent, const double highOlder,
-                            const double lowRecent, const double lowOlder,
-                            const double rsiHighRecent, const double rsiHighOlder,
-                            const double rsiLowRecent, const double rsiLowOlder)
-{
-   bool bullish = lowRecent < lowOlder && rsiLowRecent > rsiLowOlder;
-   bool bearish = highRecent > highOlder && rsiHighRecent < rsiHighOlder;
-   if(bullish && bearish) return "INDECIS";
-   if(bullish) return "HAUSSIER";
-   if(bearish) return "BAISSIER";
-   return "AUCUN";
-}
-
 string SwDivergenceFor(const int handle, const MqlRates &bars[], const int firstShift)
 {
    int highRecent = -1, highOlder = -1, lowRecent = -1, lowOlder = -1;
@@ -1288,33 +620,32 @@ string SwDivergenceFor(const int handle, const MqlRates &bars[], const int first
       }
       if(highOlder >= 0 && lowOlder >= 0) break;
    }
-   double rh1 = EMPTY_VALUE, rh2 = EMPTY_VALUE, rl1 = EMPTY_VALUE, rl2 = EMPTY_VALUE;
-   bool highReady = highOlder >= 0
-                    && SwRead(handle, firstShift + highRecent, rh1)
-                    && SwRead(handle, firstShift + highOlder, rh2);
-   bool lowReady = lowOlder >= 0
-                   && SwRead(handle, firstShift + lowRecent, rl1)
-                   && SwRead(handle, firstShift + lowOlder, rl2);
-   if(!highReady || !lowReady)
-   {
-      if(lowReady && bars[lowRecent].low < bars[lowOlder].low && rl1 > rl2)
-         return "HAUSSIER (PARTIEL)";
-      if(highReady && bars[highRecent].high > bars[highOlder].high && rh1 < rh2)
-         return "BAISSIER (PARTIEL)";
+   double currentRsi;
+   if(!SwRead(handle, firstShift, currentRsi))
       return "n/d";
-   }
-   return SwDivergenceClassify(bars[highRecent].high, bars[highOlder].high,
-                               bars[lowRecent].low, bars[lowOlder].low,
-                               rh1, rh2, rl1, rl2);
+   double rh1 = EMPTY_VALUE, rh2 = EMPTY_VALUE, rl1 = EMPTY_VALUE, rl2 = EMPTY_VALUE;
+   if((highOlder >= 0
+       && (!SwRead(handle, firstShift + highRecent, rh1)
+           || !SwRead(handle, firstShift + highOlder, rh2)))
+      || (lowOlder >= 0
+          && (!SwRead(handle, firstShift + lowRecent, rl1)
+              || !SwRead(handle, firstShift + lowOlder, rl2))))
+      return "n/d";
+   bool bullish = lowOlder >= 0 && bars[lowRecent].low < bars[lowOlder].low && rl1 > rl2;
+   bool bearish = highOlder >= 0 && bars[highRecent].high > bars[highOlder].high && rh1 < rh2;
+   if(bullish && bearish) return "INDECIS";
+   if(bullish) return "HAUSSIER";
+   if(bearish) return "BAISSIER";
+   return "AUCUN";
 }
 
 string SwDivergenceAt(const datetime at, string &rsi7, string &rsi14)
 {
-   rsi7 = "AUCUN";
-   rsi14 = "AUCUN";
+   rsi7 = "n/d";
+   rsi14 = "n/d";
    int shift = SwLastClosedShift((ENUM_TIMEFRAMES)_Period, at);
    const int count = 104;
-   if(shift < 0 || Bars(_Symbol, _Period) <= shift + count + 14)
+   if(shift < 0 || Bars(_Symbol, _Period) < shift + count)
       return "7:n/d 14:n/d";
    MqlRates bars[];
    ArraySetAsSeries(bars, true);
@@ -1328,6 +659,120 @@ string SwDivergenceAt(const datetime at, string &rsi7, string &rsi14)
    return "7: " + rsi7 + " 14: " + rsi14;
 }
 
+
+
+void SwConvergenceDataFailure(const string context, const int index,
+                              const bool contextOnly, const bool initialization = false)
+{
+   if(contextOnly)
+      ReportContextIssue(context);
+   else if(initialization)
+      ReportDataIssue(context);
+   else
+      ReportSignalReadFailure(context, index);
+}
+
+bool SwEntryConvergence(const int direction, const int confirmationIndex,
+                        const double &high[], const double &low[],
+                        const bool contextOnly = false)
+{
+   if(direction != 1 && direction != -1)
+      return false;
+   if(TimeLocal() >= SwNextHandleRetry
+      && (SwForceIndex[0] == INVALID_HANDLE || SwForceIndex[1] == INVALID_HANDLE
+          || SwEma[0] == INVALID_HANDLE || SwEma[1] == INVALID_HANDLE
+          || SwEma[2] == INVALID_HANDLE || SwElderEma == INVALID_HANDLE
+          || SwRsi7[0] == INVALID_HANDLE || SwRsi14[0] == INVALID_HANDLE))
+      SwInitHandles();
+   if(SwForceIndex[0] == INVALID_HANDLE || SwForceIndex[1] == INVALID_HANDLE
+      || SwEma[0] == INVALID_HANDLE || SwEma[1] == INVALID_HANDLE
+      || SwEma[2] == INVALID_HANDLE || SwElderEma == INVALID_HANDLE
+      || SwRsi7[0] == INVALID_HANDLE || SwRsi14[0] == INVALID_HANDLE
+      || BarsCalculated(SwForceIndex[0]) <= 1 || BarsCalculated(SwForceIndex[1]) <= 1
+      || BarsCalculated(SwEma[0]) <= 1 || BarsCalculated(SwEma[1]) <= 1
+      || BarsCalculated(SwEma[2]) <= 1 || BarsCalculated(SwElderEma) <= 1
+      || BarsCalculated(SwRsi7[0]) <= 1 || BarsCalculated(SwRsi14[0]) <= 1)
+   {
+      SwConvergenceDataFailure("initialisation des indicateurs de convergence", confirmationIndex, contextOnly, true);
+      CandidateRejection = REJECT_DATA;
+      return false;
+   }
+
+   for(int i = 0; i < 2; ++i)
+   {
+      double force;
+      if(!SwRead(SwForceIndex[i], confirmationIndex, force))
+      {
+         SwConvergenceDataFailure("Force Index de confirmation", confirmationIndex, contextOnly);
+         CandidateRejection = REJECT_DATA;
+         return false;
+      }
+      if(direction * force <= 0.0)
+      {
+         CandidateRejection = REJECT_FORCE;
+         return false;
+      }
+   }
+   double fasterEma = 0.0;
+   for(int i = 0; i < 3; ++i)
+   {
+      double current, previous;
+      if(!SwRead(SwEma[i], confirmationIndex, current)
+         || !SwRead(SwEma[i], confirmationIndex + 1, previous))
+      {
+         SwConvergenceDataFailure("EMA de confirmation", confirmationIndex, contextOnly);
+         CandidateRejection = REJECT_DATA;
+         return false;
+      }
+      if(direction * (current - previous) <= 0.0
+         || (i > 0 && direction * (fasterEma - current) <= 0.0))
+      {
+         CandidateRejection = REJECT_FORCE;
+         return false;
+      }
+      fasterEma = current;
+   }
+   double ema, previousEma;
+   if(!SwRead(SwElderEma, confirmationIndex, ema)
+      || !SwRead(SwElderEma, confirmationIndex + 1, previousEma))
+   {
+      SwConvergenceDataFailure("Elder Ray de confirmation", confirmationIndex, contextOnly);
+      CandidateRejection = REJECT_DATA;
+      return false;
+   }
+   if(SwElderDirection(ema, previousEma, high[confirmationIndex],
+                       high[confirmationIndex + 1], low[confirmationIndex],
+                       low[confirmationIndex + 1]) != direction)
+   {
+      CandidateRejection = REJECT_FORCE;
+      return false;
+   }
+   const int count = 104;
+   MqlRates bars[];
+   ArraySetAsSeries(bars, true);
+   if(CopyRates(_Symbol, _Period, confirmationIndex, count, bars) != count)
+   {
+      SwConvergenceDataFailure("historique divergence RSI", confirmationIndex, contextOnly);
+      CandidateRejection = REJECT_DATA;
+      return false;
+   }
+   string div7 = SwDivergenceFor(SwRsi7[0], bars, confirmationIndex);
+   string div14 = SwDivergenceFor(SwRsi14[0], bars, confirmationIndex);
+   if(div7 == "n/d" || div14 == "n/d"
+      || StringFind(div7, "(PARTIEL)") >= 0 || StringFind(div14, "(PARTIEL)") >= 0)
+   {
+      SwConvergenceDataFailure("divergence RSI de confirmation", confirmationIndex, contextOnly);
+      CandidateRejection = REJECT_DATA;
+      return false;
+   }
+   string opposite = direction > 0 ? "BAISSIER" : "HAUSSIER";
+   if(div7 == opposite || div14 == opposite || div7 == "INDECIS" || div14 == "INDECIS")
+   {
+      CandidateRejection = REJECT_FORCE;
+      return false;
+   }
+   return true;
+}
 
 string SwEmaDirection(const int handle, const int shift)
 {
@@ -1346,56 +791,79 @@ string SwTrendAt(const int shift)
           + " - 200: " + SwEmaDirection(SwEma[2], shift);
 }
 
-bool SwSupportsSignals()
+bool SwSupportsSignalTimeframe(const ENUM_TIMEFRAMES period)
 {
-   return _Period == PERIOD_M1 || _Period == PERIOD_M2 || _Period == PERIOD_M3
-          || _Period == PERIOD_M4 || _Period == PERIOD_M5 || _Period == PERIOD_M6
-          || _Period == PERIOD_M10 || _Period == PERIOD_M12 || _Period == PERIOD_M15
-          || _Period == PERIOD_M20 || _Period == PERIOD_M30 || _Period == PERIOD_H1
-          || _Period == PERIOD_H2 || _Period == PERIOD_H3 || _Period == PERIOD_H4
-          || _Period == PERIOD_H6 || _Period == PERIOD_H8 || _Period == PERIOD_H12
-          || _Period == PERIOD_D1 || _Period == PERIOD_W1 || _Period == PERIOD_MN1;
+   return period == PERIOD_M1 || period == PERIOD_M2 || period == PERIOD_M3
+          || period == PERIOD_M4 || period == PERIOD_M5 || period == PERIOD_M6
+          || period == PERIOD_M10 || period == PERIOD_M12 || period == PERIOD_M15
+          || period == PERIOD_M20 || period == PERIOD_M30 || period == PERIOD_H1
+          || period == PERIOD_H2 || period == PERIOD_H3
+          || period == PERIOD_H6 || period == PERIOD_H8 || period == PERIOD_H12;
 }
 
-datetime SignalBarEndTime(const datetime barOpen, const int shift, const int barCount)
+bool SwSupportsSignals()
 {
-   int seconds = PeriodSeconds(_Period);
-   if(barOpen <= 0 || shift < 0 || barCount < 1 || seconds <= 0)
-      return 0;
+   return SwSupportsSignalTimeframe(_Period);
+}
 
-   if(_Period == PERIOD_MN1)
-   {
-      MqlDateTime parts;
-      if(!TimeToStruct(barOpen, parts))
-         return 0;
-      int months = parts.year * 12 + parts.mon - 1 + barCount;
-      parts.year = months / 12;
-      parts.mon = months % 12 + 1;
-      parts.day = 1;
-      parts.hour = 0;
-      parts.min = 0;
-      parts.sec = 0;
-      datetime calendarEnd = StructToTime(parts);
-      if(barCount == 1 && shift > 0)
-      {
-         datetime nextOpen = iTime(_Symbol, _Period, shift - 1);
-         MqlDateTime nextParts;
-         if(nextOpen > barOpen && TimeToStruct(nextOpen, nextParts)
-            && nextParts.year == parts.year && nextParts.mon == parts.mon)
-            return nextOpen;
-      }
-      return calendarEnd;
-   }
+string SwSignalTrendStatus = "n/d";
+datetime SwTrendStatusBar = 0;
+int SwTrendStatusDirection = 0;
+bool SwTrendStatusReady = false;
 
-   datetime end = barOpen + (datetime)(seconds * barCount);
-   if(barCount == 1 && shift > 0
-      && (_Period == PERIOD_D1 || _Period == PERIOD_W1))
+void SwRefreshSignalTrendStatus()
+{
+   if(LatestSignalTime <= 0 || !InpShowTable)
    {
-      datetime nextOpen = iTime(_Symbol, _Period, shift - 1);
-      if(nextOpen > barOpen && MathAbs((double)(nextOpen - end)) <= 3600.0)
-         return nextOpen;
+      SwSignalTrendStatus = "n/d";
+      SwTrendStatusReady = false;
+      return;
    }
-   return end;
+   datetime barTime = iTime(_Symbol, _Period, 1);
+   if(barTime <= 0)
+   {
+      SwSignalTrendStatus = "n/d";
+      SwTrendStatusReady = false;
+      ReportContextIssue("bougie du statut de tendance");
+      return;
+   }
+   if(SwTrendStatusReady && SwTrendStatusBar == barTime
+      && SwTrendStatusDirection == LatestSignalDirection)
+      return;
+
+   SwSignalTrendStatus = "n/d";
+   SwTrendStatusReady = false;
+   MqlRates bars[];
+   ArraySetAsSeries(bars, true);
+   if(CopyRates(_Symbol, _Period, 1, 2, bars) != 2 || bars[0].time != barTime)
+   {
+      ReportContextIssue("historique du statut de tendance");
+      return;
+   }
+   double high[3], low[3];
+   high[1] = bars[0].high; high[2] = bars[1].high;
+   low[1] = bars[0].low; low[2] = bars[1].low;
+   ENUM_REJECTION_REASON savedRejection = CandidateRejection;
+   bool aligned = SwEntryConvergence(LatestSignalDirection, 1, high, low, true);
+   bool unavailable = !aligned && CandidateRejection == REJECT_DATA;
+   bool opposite = false;
+   if(!aligned && !unavailable)
+   {
+      opposite = SwEntryConvergence(-LatestSignalDirection, 1, high, low, true);
+      unavailable = !opposite && CandidateRejection == REJECT_DATA;
+   }
+   CandidateRejection = savedRejection;
+   if(unavailable)
+      return;
+   if(iTime(_Symbol, _Period, 1) != barTime)
+   {
+      ReportContextIssue("bougie du statut de tendance modifiée");
+      return;
+   }
+   SwSignalTrendStatus = aligned ? "EN TENDANCE" : opposite ? "TENDANCE INVERSE" : "NON CONVERGENT";
+   SwTrendStatusBar = barTime;
+   SwTrendStatusDirection = LatestSignalDirection;
+   SwTrendStatusReady = true;
 }
 
 bool SwInfoForceContext = false;
@@ -1414,6 +882,7 @@ bool SwRefreshInfo()
    string oldDiv7 = SwLatestDiv7;
    string oldDiv14 = SwLatestDiv14;
    string oldTrend = SwCurrentTrend;
+   string oldStatus = SwSignalTrendStatus;
    if(TimeLocal() >= SwNextHandleRetry
       && (SwRsi7[0] == INVALID_HANDLE || SwRsi14[0] == INVALID_HANDLE
           || SwEma[0] == INVALID_HANDLE || SwEma[1] == INVALID_HANDLE
@@ -1428,6 +897,7 @@ bool SwRefreshInfo()
    if(StringFind(SwCurrentTrend, "n/d") >= 0 || SwInfoForceContext)
       SwCurrentTrend = SwTrendAt(1);
 
+   SwRefreshSignalTrendStatus();
    if(LatestSignalTime <= 0)
    {
       SwLatestRsi = "n/d";
@@ -1441,7 +911,7 @@ bool SwRefreshInfo()
       SwInfoContextReady = false;
       bool changed = oldRsi != SwLatestRsi || oldDivergence != SwLatestDivergence
                      || oldDiv7 != SwLatestDiv7 || oldDiv14 != SwLatestDiv14
-                     || oldTrend != SwCurrentTrend;
+                     || oldTrend != SwCurrentTrend || oldStatus != SwSignalTrendStatus;
       return changed;
    }
 
@@ -1479,7 +949,7 @@ bool SwRefreshInfo()
 
    bool changed = oldRsi != SwLatestRsi || oldDivergence != SwLatestDivergence
                   || oldDiv7 != SwLatestDiv7 || oldDiv14 != SwLatestDiv14
-                  || oldTrend != SwCurrentTrend;
+                  || oldTrend != SwCurrentTrend || oldStatus != SwSignalTrendStatus;
    if(InpShowTable)
    {
       string elderText = SwElderPowerText();
@@ -1491,146 +961,20 @@ bool SwRefreshInfo()
    return changed;
 }
 
-bool RefreshChartZonesLocked(const int file)
+void SwHandleDataRetry()
 {
-   if(ZoneHistoryObservationFailed)
-      return false;
-   long sourceChart = InpInternalBufferOnly ? InpInternalSourceChartId : 0;
-   if(InpInternalBufferOnly
-      && (sourceChart <= 0 || ChartSymbol(sourceChart) != _Symbol))
+   if(!IndicatorRetryDue())
+      return;
+   if(IndicatorDataPending || InpInternalBufferOnly)
    {
-      Print("SilentWolf : graphique source des zones indisponible ou symbole incorrect.");
-      return false;
+      SignalsDirty = true;
+      return;
    }
-   int objectCount = ObjectsTotal(sourceChart, 0, OBJ_RECTANGLE);
-   if(objectCount < 0)
-   {
-      Print("SilentWolf : lecture des zones impossible : ", GetLastError());
-      return false;
-   }
-   if(ArrayResize(LiveChartZones, objectCount) != objectCount)
-   {
-      Print("Impossible de mettre en cache les rectangles de zones. Erreur: ",
-            GetLastError());
-      return false;
-   }
-   int zoneCount = 0;
-
-   for(int index = 0; index < objectCount; ++index)
-   {
-      string objectName = ObjectName(sourceChart, index, 0, OBJ_RECTANGLE);
-      if(objectName == "")
-      {
-         Print("SilentWolf : lecture du nom d'une zone impossible : ", GetLastError());
-         return false;
-      }
-      if(objectName == "SilentWolfCurrentStructureRangeForex"
-         || objectName == "SilentWolfCurrentStructureRangeIndices")
-         continue;
-      int direction = 0;
-      if(StringFind(objectName, InpBullishZonePrefix) == 0)
-         direction = 1;
-      else if(StringFind(objectName, InpBearishZonePrefix) == 0)
-         direction = -1;
-      if(direction == 0)
-         continue;
-
-      long time1, time2;
-      double price1, price2;
-      if(!ObjectGetInteger(sourceChart, objectName, OBJPROP_TIME, 0, time1)
-         || !ObjectGetInteger(sourceChart, objectName, OBJPROP_TIME, 1, time2)
-         || !ObjectGetDouble(sourceChart, objectName, OBJPROP_PRICE, 0, price1)
-         || !ObjectGetDouble(sourceChart, objectName, OBJPROP_PRICE, 1, price2)
-         || time1 <= 0 || time2 <= 0 || !MathIsValidNumber(price1)
-         || !MathIsValidNumber(price2) || price1 <= 0.0 || price2 <= 0.0)
-      {
-         Print("SilentWolf : lecture de la zone ", objectName, " impossible ou invalide : ",
-               GetLastError());
-         return false;
-      }
-      LiveChartZones[zoneCount].id = ZoneObjectId(objectName);
-      for(int previousZone = 0; previousZone < zoneCount; ++previousZone)
-         if(LiveChartZones[previousZone].id == LiveChartZones[zoneCount].id)
-         {
-            Print("SilentWolf : identifiants de zones en collision ; signaux bloqués.");
-            return false;
-         }
-      LiveChartZones[zoneCount].start = (datetime)(time1 < time2 ? time1 : time2);
-      LiveChartZones[zoneCount].end = (datetime)(time1 > time2 ? time1 : time2);
-      LiveChartZones[zoneCount].low = MathMin(price1, price2);
-      LiveChartZones[zoneCount].high = MathMax(price1, price2);
-      LiveChartZones[zoneCount].direction = direction;
-      ++zoneCount;
-   }
-
-   if(ArrayResize(LiveChartZones, zoneCount) != zoneCount)
-   {
-      Print("Impossible d'ajuster le cache des rectangles de zones. Erreur: ",
-            GetLastError());
-      return false;
-   }
-   if(InpInternalBufferOnly)
-      return LoadZoneHistory(file);
-   return SynchronizeZoneHistoryLocked(file);
-}
-
-bool RefreshChartZones()
-{
-   if(ZoneHistoryObservationFailed || !EnsureZoneWriterIdentity() || !FlushPendingZoneHistoryEvents())
-      return false;
-   int file = OpenZoneHistory();
-   if(file == INVALID_HANDLE)
-      return false;
-   bool ok = SwZoneHistoryUnblocked(ZoneHistoryPath()) && RefreshChartZonesLocked(file)
-             && SwZoneHistoryUnblocked(ZoneHistoryPath());
-   return CloseZoneHistory(file, ok);
-}
-
-bool RefreshZonesIfChanged(bool &changed)
-{
-   ulong previousHistoryBytes = ZoneHistoryFileBytes;
-   ChartZone previous[];
-   int count = ArraySize(LiveChartZones);
-   if(ArrayResize(previous, count) != count
-      || (count > 0 && ArrayCopy(previous, LiveChartZones) != count))
-   {
-      Print("Impossible de sauvegarder les zones avant leur actualisation. Erreur: ", GetLastError());
-      return false;
-   }
-   if(!RefreshChartZones())
-      return false;
-   changed = count != ArraySize(LiveChartZones);
-   for(int i = 0; !changed && i < count; ++i)
-      changed = previous[i].id != LiveChartZones[i].id
-                || previous[i].start != LiveChartZones[i].start
-                || previous[i].end != LiveChartZones[i].end
-                || previous[i].low != LiveChartZones[i].low
-                || previous[i].high != LiveChartZones[i].high
-                || previous[i].direction != LiveChartZones[i].direction;
-   changed = changed || ZoneHistoryFileBytes != previousHistoryBytes;
-   return true;
-}
-
-int OldestZoneSignalIndex(const int limit, const datetime &time[])
-{
-   datetime firstStart = ZoneHistoryFirstUpsertTime;
-   if(firstStart == 0)
-      return 0;
-
-   int first = 1, last = limit, result = 0;
-   while(first <= last)
-   {
-      int middle = first + (last - first) / 2;
-      datetime patternEnd = SignalBarEndTime(time[middle + 1], middle + 1, 1);
-      if(patternEnd >= firstStart)
-      {
-         result = middle;
-         first = middle + 1;
-      }
-      else
-         last = middle - 1;
-   }
-   return result;
+   ContextDataPending = false;
+   bool changed = SwRefreshInfo();
+   NextDataRetryMs = ContextDataPending ? GetTickCount64() + 5000 : 0;
+   if(InpShowTable && changed)
+      UpdateSignalTable();
 }
 
 // C13 : extrêmes fusionnés d'une plage de barres (indexation série, donc
@@ -1649,15 +993,6 @@ void PatternExtremes(const int newestIndex, const int oldestIndex,
 }
 
 // C13 : règle « RSI renforcé ». direction <= 0 utilise le seuil de surachat.
-bool IsRsiStrengthened(const int direction, const double rsi7, const double rsi14)
-{
-   if(rsi7 == EMPTY_VALUE || rsi14 == EMPTY_VALUE)
-      return false;
-   if(direction > 0)
-      return rsi7 <= InpRsiOversold && rsi14 <= InpRsiOversold;
-   return rsi7 >= InpRsiOverbought && rsi14 >= InpRsiOverbought;
-}
-
 // Conventions de géométrie, pas des normes : les seuils proposés sont à tester.
 bool PassesWickGeometry(const double dominant, const double opposite,
                         const double range)
@@ -1822,88 +1157,6 @@ bool FindOtherContinuation(const int i, const int rates_total,
       double l1 = side > 0 ? low[i + 1] : -high[i + 1];
       if(h0 <= l0 || h1 <= l1)
          continue;
-      if(i + 4 < rates_total)
-      {
-         int first = i + 4;
-         double of = side * open[first], cf = side * close[first];
-         double hf = side > 0 ? high[first] : -low[first];
-         double lf = side > 0 ? low[first] : -high[first];
-         bool impulse = hf > lf && cf > of && 2.0 * (cf - of) > hf - lf;
-         bool contained = true, aboveMid = true, flag = true;
-         double consolidationHigh = -DBL_MAX;
-         for(int bar = i + 3; bar > i; --bar)
-         {
-            double h = side > 0 ? high[bar] : -low[bar];
-            double l = side > 0 ? low[bar] : -high[bar];
-            if(h <= l) { contained = false; aboveMid = false; flag = false; break; }
-            if(h >= hf || l <= lf || side * close[bar] >= side * open[bar]
-               || 2.0 * MathAbs(close[bar] - open[bar]) >= cf - of)
-               contained = false;
-            if(l <= (of + cf) / 2.0
-               || 2.0 * MathAbs(close[bar] - open[bar]) >= cf - of)
-               aboveMid = false;
-            if(side * close[bar] >= side * open[bar]
-               || MathAbs(close[bar] - open[bar]) >= cf - of
-               || (bar == i + 3 && l <= hf)
-               || (bar < i + 3
-                   && (h >= (side > 0 ? high[bar + 1] : -low[bar + 1])
-                       || l >= (side > 0 ? low[bar + 1] : -high[bar + 1]))))
-               flag = false;
-            consolidationHigh = MathMax(consolidationHigh, h);
-         }
-         if(impulse && c0 > o0 && c0 > cf && contained)
-         {
-            direction = side; length = 5; name = "Continuation : trois methodes";
-            return true;
-         }
-         if(impulse && flag && c0 > o0 && l0 > h1)
-         {
-            direction = side; length = 5; name = "Continuation : porte-drapeau";
-            return true;
-         }
-         if(impulse && aboveMid && c0 > o0 && l0 > consolidationHigh)
-         {
-            direction = side; length = 5; name = "Continuation : gapping play";
-            return true;
-         }
-      }
-      if(i + 3 < rates_total)
-      {
-         double o2 = side * open[i + 2], c2 = side * close[i + 2];
-         double o3 = side * open[i + 3], c3 = side * close[i + 3];
-         double l3 = side > 0 ? low[i + 3] : -high[i + 3];
-         if(c3 > o3 && c2 > o2 && c1 > o1 && c2 > c3 && c1 > c2
-            && o0 > c1 && c0 < l3 && 2.0 * (o0 - c0) > h0 - l0)
-         {
-            direction = side; length = 4; name = "Continuation : trois lignes brisees";
-            return true;
-         }
-      }
-      if(i + 2 < rates_total)
-      {
-         double o2 = side * open[i + 2], c2 = side * close[i + 2];
-         double h2 = side > 0 ? high[i + 2] : -low[i + 2];
-         double l2 = side > 0 ? low[i + 2] : -high[i + 2];
-         if(h2 > l2 && c2 > o2 && c1 > o1 && l1 > h2
-            && c0 < o0 && o0 > o1 && o0 < c1 && c0 > h2 && c0 < l1)
-         {
-            direction = side; length = 3; name = "Continuation : tasuki gap";
-            return true;
-         }
-         if(h2 > l2 && c2 > o2 && l1 > h2 && l0 > h2 && c1 > o1 && c0 > o0
-            && MathAbs(o0 - o1) <= tick && MathAbs((c0 - o0) - (c1 - o1)) <= tick)
-         {
-            direction = side; length = 3; name = "Continuation : jumeaux";
-            return true;
-         }
-         if(side < 0 && h2 > l2 && c2 > o2 && l1 > h2 && l0 > h2
-            && c1 < o1 && c0 < o0 && MathAbs(o0 - o1) <= tick
-            && MathAbs((c0 - o0) - (c1 - o1)) <= tick)
-         {
-            direction = side; length = 3; name = "Continuation : lignes blanches cote a cote";
-            return true;
-         }
-      }
       if(c1 > o1 && c0 < o0 && o0 >= c1 - tick && c0 > (o1 + c1) / 2.0)
       {
          if(MathAbs(c0 - h1) <= tick)
@@ -1932,40 +1185,9 @@ bool FindOtherContinuation(const int i, const int rates_total,
    return false;
 }
 
-bool FindThreeContinuation(const int i, const int rates_total,
-                           const double &open[], const double &close[],
-                           int &direction, string &name)
-{
-   direction = 0;
-   name = "";
-   if(i + 2 >= rates_total)
-      return false;
-   bool bullish = true, bearish = true;
-   for(int bar = i + 2; bar >= i; --bar)
-   {
-      bullish = bullish && close[bar] > open[bar];
-      bearish = bearish && close[bar] < open[bar];
-      if(bar < i + 2)
-      {
-         double bodyLow = MathMin(open[bar + 1], close[bar + 1]);
-         double bodyHigh = MathMax(open[bar + 1], close[bar + 1]);
-         if(open[bar] <= bodyLow || open[bar] >= bodyHigh)
-            return false;
-         bullish = bullish && close[bar] > close[bar + 1];
-         bearish = bearish && close[bar] < close[bar + 1];
-      }
-   }
-   if(!bullish && !bearish)
-      return false;
-   direction = bullish ? 1 : -1;
-   name = bullish ? "Trois soldats blancs" : "Trois corbeaux noirs";
-   return true;
-}
-
 bool IsContinuationName(const string name)
 {
-   return StringFind(name, "Continuation : ") == 0
-          || name == "Trois soldats blancs" || name == "Trois corbeaux noirs";
+   return StringFind(name, "Continuation : ") == 0;
 }
 
 // A2 : reconnaît un nom de pattern inside bar.
@@ -1979,7 +1201,7 @@ bool IsInsideBarName(const string patternName)
 // comparaison au swing (toujours +1/-1) la rejetait systématiquement, donc
 // l'inside bar ne produisait jamais de signal. La direction est désormais
 // affectée dans FindConfirmedSignal, immédiatement après la résolution du
-// swing et AVANT tout usage de direction (zone, cassure, follow-through,
+// swing et AVANT tout usage de direction (cassure, follow-through,
 // stop). FindPattern continue de retourner direction = 0 pour l'inside bar :
 // ce contrat est documenté ici et consommé par l'appelant.
 bool FindPattern(const int i, const int rates_total,
@@ -2418,294 +1640,6 @@ bool IsConfirmedPinBar(const int i, const int patternLength,
    return pinShape != "";
 }
 
-bool PriceRangesOverlap(const double firstLow, const double firstHigh,
-                        const double secondLow, const double secondHigh)
-{
-   return firstHigh >= secondLow && secondHigh >= firstLow;
-}
-
-datetime DelayedZoneConfirmationTime = 0;
-datetime DelayedZoneReleaseTime = 0;
-datetime DelayedObservationStart = 0;
-ChartZone PatternZoneCache1[], PatternZoneCache2[], PatternZoneCache3[];
-int PatternZoneCursor1 = 0, PatternZoneCursor2 = 0, PatternZoneCursor3 = 0;
-datetime PatternZoneTime1 = 0, PatternZoneTime2 = 0, PatternZoneTime3 = 0;
-ChartZone DelayedPatternZoneCache1[], DelayedPatternZoneCache2[], DelayedPatternZoneCache3[];
-int DelayedPatternZoneCursor1 = 0, DelayedPatternZoneCursor2 = 0, DelayedPatternZoneCursor3 = 0;
-datetime DelayedPatternZoneTime1 = 0, DelayedPatternZoneTime2 = 0, DelayedPatternZoneTime3 = 0;
-ChartZone PatternZoneCache4[], PatternZoneCache5[], DelayedPatternZoneCache4[], DelayedPatternZoneCache5[];
-int PatternZoneCursor4 = 0, PatternZoneCursor5 = 0, DelayedPatternZoneCursor4 = 0, DelayedPatternZoneCursor5 = 0;
-datetime PatternZoneTime4 = 0, PatternZoneTime5 = 0, DelayedPatternZoneTime4 = 0, DelayedPatternZoneTime5 = 0;
-
-void ResetPatternZoneCaches()
-{
-   ArrayResize(PatternZoneCache1, 0);
-   ArrayResize(PatternZoneCache2, 0);
-   ArrayResize(PatternZoneCache3, 0);
-   ArrayResize(DelayedPatternZoneCache1, 0);
-   ArrayResize(DelayedPatternZoneCache2, 0);
-   ArrayResize(DelayedPatternZoneCache3, 0);
-   ArrayResize(PatternZoneCache4, 0); ArrayResize(PatternZoneCache5, 0);
-   ArrayResize(DelayedPatternZoneCache4, 0); ArrayResize(DelayedPatternZoneCache5, 0);
-   PatternZoneCursor4 = 0; PatternZoneCursor5 = 0; PatternZoneTime4 = 0; PatternZoneTime5 = 0;
-   DelayedPatternZoneCursor4 = 0; DelayedPatternZoneCursor5 = 0;
-   DelayedPatternZoneTime4 = 0; DelayedPatternZoneTime5 = 0;
-   PatternZoneCursor1 = 0; PatternZoneCursor2 = 0; PatternZoneCursor3 = 0;
-   PatternZoneTime1 = 0; PatternZoneTime2 = 0; PatternZoneTime3 = 0;
-   DelayedPatternZoneCursor1 = 0; DelayedPatternZoneCursor2 = 0; DelayedPatternZoneCursor3 = 0;
-   DelayedPatternZoneTime1 = 0; DelayedPatternZoneTime2 = 0; DelayedPatternZoneTime3 = 0;
-}
-
-bool AdvancePatternZoneCache(const datetime snapshotTime, ChartZone &zones[],
-                             int &cursor, datetime &lastTime)
-{
-   if(snapshotTime < lastTime)
-   {
-      ArrayResize(zones, 0);
-      cursor = 0;
-   }
-   lastTime = snapshotTime;
-   while(cursor < ArraySize(ZoneHistoryEvents)
-         && ZoneHistoryEvents[cursor].eventTime < snapshotTime)
-   {
-      if(!ApplyZoneHistoryRecord(ZoneHistoryEvents[cursor], zones))
-         return false;
-      ++cursor;
-   }
-   return true;
-}
-
-bool PatternZonesAt(const int length, const datetime snapshotTime, ChartZone &result[])
-{
-   if(ArrayResize(result, 0) != 0)
-      return false;
-   if(length < 1 || length > 5)
-   {
-      int cursor = 0;
-      datetime lastTime = 0;
-      return AdvancePatternZoneCache(snapshotTime, result, cursor, lastTime);
-   }
-   int count = 0, copied = 0;
-   if(DelayedZoneConfirmationTime > 0 && length == 1)
-   {
-      if(!AdvancePatternZoneCache(snapshotTime, DelayedPatternZoneCache1, DelayedPatternZoneCursor1, DelayedPatternZoneTime1))
-         return false;
-      count = ArraySize(DelayedPatternZoneCache1);
-      if(count > 0) copied = ArrayCopy(result, DelayedPatternZoneCache1);
-   }
-   else if(DelayedZoneConfirmationTime > 0 && length == 2)
-   {
-      if(!AdvancePatternZoneCache(snapshotTime, DelayedPatternZoneCache2, DelayedPatternZoneCursor2, DelayedPatternZoneTime2))
-         return false;
-      count = ArraySize(DelayedPatternZoneCache2);
-      if(count > 0) copied = ArrayCopy(result, DelayedPatternZoneCache2);
-   }
-   else if(DelayedZoneConfirmationTime > 0 && length == 3)
-   {
-      if(!AdvancePatternZoneCache(snapshotTime, DelayedPatternZoneCache3, DelayedPatternZoneCursor3, DelayedPatternZoneTime3))
-         return false;
-      count = ArraySize(DelayedPatternZoneCache3);
-      if(count > 0) copied = ArrayCopy(result, DelayedPatternZoneCache3);
-   }
-   else if(DelayedZoneConfirmationTime > 0 && length == 4)
-   {
-      if(!AdvancePatternZoneCache(snapshotTime, DelayedPatternZoneCache4, DelayedPatternZoneCursor4, DelayedPatternZoneTime4))
-         return false;
-      count = ArraySize(DelayedPatternZoneCache4);
-      if(count > 0) copied = ArrayCopy(result, DelayedPatternZoneCache4);
-   }
-   else if(DelayedZoneConfirmationTime > 0 && length == 5)
-   {
-      if(!AdvancePatternZoneCache(snapshotTime, DelayedPatternZoneCache5, DelayedPatternZoneCursor5, DelayedPatternZoneTime5))
-         return false;
-      count = ArraySize(DelayedPatternZoneCache5);
-      if(count > 0) copied = ArrayCopy(result, DelayedPatternZoneCache5);
-   }
-   else if(length == 1)
-   {
-      if(!AdvancePatternZoneCache(snapshotTime, PatternZoneCache1, PatternZoneCursor1, PatternZoneTime1))
-         return false;
-      count = ArraySize(PatternZoneCache1);
-      if(count > 0) copied = ArrayCopy(result, PatternZoneCache1);
-   }
-   else if(length == 2)
-   {
-      if(!AdvancePatternZoneCache(snapshotTime, PatternZoneCache2, PatternZoneCursor2, PatternZoneTime2))
-         return false;
-      count = ArraySize(PatternZoneCache2);
-      if(count > 0) copied = ArrayCopy(result, PatternZoneCache2);
-   }
-   else if(length == 3)
-   {
-      if(!AdvancePatternZoneCache(snapshotTime, PatternZoneCache3, PatternZoneCursor3, PatternZoneTime3))
-         return false;
-      count = ArraySize(PatternZoneCache3);
-      if(count > 0) copied = ArrayCopy(result, PatternZoneCache3);
-   }
-   else if(length == 4)
-   {
-      if(!AdvancePatternZoneCache(snapshotTime, PatternZoneCache4, PatternZoneCursor4, PatternZoneTime4))
-         return false;
-      count = ArraySize(PatternZoneCache4);
-      if(count > 0) copied = ArrayCopy(result, PatternZoneCache4);
-   }
-   else
-   {
-      if(!AdvancePatternZoneCache(snapshotTime, PatternZoneCache5, PatternZoneCursor5, PatternZoneTime5))
-         return false;
-      count = ArraySize(PatternZoneCache5);
-      if(count > 0) copied = ArrayCopy(result, PatternZoneCache5);
-   }
-   return copied == count;
-}
-
-bool ZoneUnchangedThroughRelease(const ulong zoneId, const datetime patternStart,
-                                 const datetime releaseTime)
-{
-   int first = 0, last = ArraySize(ZoneHistoryEvents);
-   while(first < last)
-   {
-      int middle = first + (last - first) / 2;
-      if(ZoneHistoryEvents[middle].eventTime < patternStart)
-         first = middle + 1;
-      else
-         last = middle;
-   }
-   for(int event = first; event < ArraySize(ZoneHistoryEvents); ++event)
-   {
-      if(ZoneHistoryEvents[event].eventTime > releaseTime)
-         break;
-      if(ZoneHistoryEvents[event].kind == ZONE_HISTORY_RESET
-         || ZoneHistoryEvents[event].id == zoneId)
-         return false;
-   }
-   return true;
-}
-
-bool ZoneMatchesAtConfirmation(const ChartZone &zone, const datetime patternStart,
-                               const datetime confirmationTime)
-{
-   if(ZoneUnchangedThroughRelease(zone.id, patternStart, confirmationTime))
-      return true;
-   int first = 0, last = ArraySize(ZoneHistoryEvents);
-   while(first < last)
-   {
-      int middle = first + (last - first) / 2;
-      if(ZoneHistoryEvents[middle].eventTime <= confirmationTime)
-         first = middle + 1;
-      else
-         last = middle;
-   }
-   for(int event = first - 1; event >= 0; --event)
-   {
-      if(ZoneHistoryEvents[event].eventTime < patternStart)
-         break;
-      if(ZoneHistoryEvents[event].kind == ZONE_HISTORY_RESET)
-         return false;
-      if(ZoneHistoryEvents[event].id == zone.id)
-         return ZoneHistoryEvents[event].kind == ZONE_HISTORY_UPSERT
-                && ZoneHistoryEvents[event].direction == zone.direction
-                && ZoneHistoryEvents[event].start == zone.start
-                && ZoneHistoryEvents[event].end == zone.end
-                && ZoneHistoryEvents[event].low == zone.low
-                && ZoneHistoryEvents[event].high == zone.high;
-   }
-   return false;
-}
-
-// A5 : le mode de zone directionnel (ZONE_DIRECTIONAL_WICK_OVERLAP) pour une
-// inside bar se réfère aux mèches de la bougie FUSIONNÉE (mère + inside) :
-// signal haussier -> mèche basse fusionnée, signal baissier -> mèche haute
-// fusionnée. Les extrêmes de la bougie fusionnée sont exactement ceux de la
-// MÈRE (l'inside est contenue), donc l'exigence se ramène pratiquement au
-// recouvrement de la mèche de la mère. Comportement volontairement NON
-// modifié (réutilisation sans changement, comme imposé par A5) ;
-// inadaptation potentielle listée dans les risques résiduels.
-bool IsPatternInAnyZone(const int pinBarIndex, const int patternLength,
-                        const int direction,
-                        const datetime &time[], const double &open[],
-                        const double &high[], const double &low[],
-                        const double &close[])
-{
-   int first = pinBarIndex + patternLength - 1;
-   double fusedOpen = open[first];
-   double fusedClose = close[pinBarIndex];
-   double fusedHigh, fusedLow;
-   PatternExtremes(pinBarIndex, first, high, low, fusedHigh, fusedLow);
-
-   double bodyLow = MathMin(fusedOpen, fusedClose);
-   double bodyHigh = MathMax(fusedOpen, fusedClose);
-   double lowerWickLow = fusedLow;
-   double lowerWickHigh = bodyLow;
-   double upperWickLow = bodyHigh;
-   double upperWickHigh = fusedHigh;
-   datetime patternStart = time[first];
-   datetime patternEnd = SignalBarEndTime(time[pinBarIndex], pinBarIndex, 1);
-   if(DelayedZoneConfirmationTime > 0
-      && (DelayedObservationStart <= 0 || patternStart <= DelayedObservationStart))
-      return false;
-   datetime snapshotTime = DelayedZoneConfirmationTime > 0
-                           ? DelayedZoneConfirmationTime : patternStart;
-
-   ChartZone historicalZones[];
-   if(!PatternZonesAt(patternLength, snapshotTime, historicalZones))
-   {
-      ReportDataIssue("historique des zones du pattern");
-      return false;
-   }
-   int zoneCount = ArraySize(historicalZones);
-   for(int index = 0; index < zoneCount; ++index)
-   {
-      if(historicalZones[index].direction != direction)
-         continue;
-      if(!InpInternalBufferOnly || InpInternalVisualAlerts)
-      {
-         int live = FindZoneById(LiveChartZones, historicalZones[index].id);
-         bool liveMatches = live >= 0
-                            && LiveChartZones[live].direction == historicalZones[index].direction
-                            && LiveChartZones[live].start == historicalZones[index].start
-                            && LiveChartZones[live].end == historicalZones[index].end
-                            && LiveChartZones[live].low == historicalZones[index].low
-                            && LiveChartZones[live].high == historicalZones[index].high;
-         bool confirmationMatches = InpInternalBufferOnly && pinBarIndex >= 2
-                                    && ZoneMatchesAtConfirmation(historicalZones[index],
-                                                                 patternStart, time[pinBarIndex - 2]);
-         if(!InpInternalBufferOnly && !liveMatches)
-            continue;
-         if(InpInternalBufferOnly && !confirmationMatches
-            && !(InpAlertOnZoneChange && pinBarIndex == 2 && liveMatches))
-            continue;
-      }
-      if(DelayedZoneConfirmationTime > 0
-         && !ZoneUnchangedThroughRelease(historicalZones[index].id, patternStart,
-                                         DelayedZoneReleaseTime))
-         continue;
-      if(patternEnd < historicalZones[index].start
-         || (!InpExtendZonesRight && patternStart > historicalZones[index].end))
-         continue;
-
-      double zoneLow = historicalZones[index].low;
-      double zoneHigh = historicalZones[index].high;
-      bool bodyOverlaps = PriceRangesOverlap(bodyLow, bodyHigh,
-                                             zoneLow, zoneHigh);
-      bool lowerWickOverlaps = PriceRangesOverlap(lowerWickLow, lowerWickHigh,
-                                                  zoneLow, zoneHigh);
-      bool upperWickOverlaps = PriceRangesOverlap(upperWickLow, upperWickHigh,
-                                                  zoneLow, zoneHigh);
-      bool wickOverlaps = lowerWickOverlaps || upperWickOverlaps;
-      bool matched = (InpZoneMatchMode == ZONE_DIRECTIONAL_WICK_OVERLAP
-                      && (direction > 0 ? lowerWickOverlaps : upperWickOverlaps))
-                  || (InpZoneMatchMode == ZONE_BODY_OR_WICK_OVERLAP && (bodyOverlaps || wickOverlaps))
-                  || (InpZoneMatchMode == ZONE_BODY_OVERLAP && bodyOverlaps)
-                  || (InpZoneMatchMode == ZONE_WICK_OVERLAP && wickOverlaps)
-                  || (InpZoneMatchMode == ZONE_BODY_AND_WICK_OVERLAP && bodyOverlaps && wickOverlaps);
-      if(matched)
-         return true;
-   }
-
-   return false;
-}
-
 bool IsFollowThroughCandle(const int i, const int direction,
                            const double &open[], const double &high[],
                            const double &low[], const double &close[])
@@ -2921,7 +1855,7 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
                              const int ratesTotal,
                              const datetime &time[], const double &open[],
                              const double &high[], const double &low[],
-                             const double &close[], const bool requireZone,
+                             const double &close[],
                              const bool applyStopCheck,
                              const int patternIndex, const int patternLength,
                              const int direction, const string &patternName,
@@ -2960,14 +1894,6 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
       CandidateRejection = REJECT_CONFIRMATION;
       return false;
    }
-   if(requireZone
-      && !IsPatternInAnyZone(patternIndex, patternLength, direction, time,
-                             open, high, low, close))
-   {
-      CandidateRejection = REJECT_ZONE;
-      return false;
-   }
-
    // C3 : le stop est calculé ici, avant le tracé de la flèche. P1 : le
    // calcul a lieu même quand applyStopCheck est faux (panneau, RISQUE).
    double spreadPrice;
@@ -2996,7 +1922,7 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
       }
    }
 
-   if(applyStopCheck && !SwEntryForceTrend(direction, confirmationIndex))
+   if(applyStopCheck && !SwEntryConvergence(direction, confirmationIndex, high, low))
       return false;
 
    return true;
@@ -3007,14 +1933,14 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
 // F1 (CORRECTIF MAJEUR) : pour un pattern inside bar, la direction retournée
 // par FindPattern vaut 0 (contrat documenté). Elle est affectée ICI, à partir
 // du swing résolu, AVANT la comparaison et AVANT tout usage de direction
-// (zone, cassure, follow-through, stop). Sans cela, la comparaison
+// (cassure, follow-through, stop). Sans cela, la comparaison
 // patternSwingDirection != direction était vraie systématiquement (le swing
 // vaut toujours +1 ou -1 quand il est résolu) et l'inside bar ne produisait
 // JAMAIS de signal.
 bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
                          const datetime &time[], const double &open[],
                          const double &high[], const double &low[],
-                         const double &close[], const bool requireZone,
+                         const double &close[],
                          const bool applyStopCheck,
                          const bool allowInsideBar,
                          int &direction, int &signalPatternIndex,
@@ -3035,7 +1961,7 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
       patternLength = 1;
       string pinShape;
       if(IsConfirmedSignalCandidate(confirmationIndex, rates_total, time,
-                                    open, high, low, close, requireZone,
+                                    open, high, low, close,
                                     applyStopCheck, patternIndex, patternLength,
                                     direction, patternName, pinShape, stopPrice))
       {
@@ -3088,7 +2014,7 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
       string fusedShape = "";
       if(mergedAccepted
          && !IsConfirmedSignalCandidate(confirmationIndex, rates_total, time,
-                                        open, high, low, close, requireZone,
+                                        open, high, low, close,
                                         applyStopCheck, patternIndex,
                                         patternLength, direction, patternName,
                                         fusedShape, stopPrice))
@@ -3123,7 +2049,7 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
          patternName = "Fusion sans pattern";
          string unclassifiedShape;
          if(IsConfirmedSignalCandidate(confirmationIndex, rates_total, time,
-                                       open, high, low, close, requireZone,
+                                       open, high, low, close,
                                        applyStopCheck, patternIndex, patternLength,
                                        direction, patternName, unclassifiedShape, stopPrice))
          {
@@ -3139,61 +2065,35 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
       }
    }
 
-   bool threePattern = applyStopCheck
-                       && FindThreeContinuation(patternIndex, rates_total, open, close,
-                                                direction, patternName);
-   if(threePattern)
+   // Limiter la recherche aux deux bougies du pattern, sans supprimer les
+   // continuations à deux bougies reconnues auparavant.
+   int twoBarLimit = MathMin(rates_total, patternIndex + 2);
+   bool continuation = applyStopCheck
+                       && FindOtherContinuation(patternIndex, twoBarLimit, open, high, low, close,
+                                                direction, patternLength, patternName);
+   if(continuation && patternLength == 2)
    {
       CandidatePatternFound = true;
-      patternLength = 3;
-      int threeSwingDirection;
+      int continuationSwing;
       string unusedShape;
-      bool threeSwing = FindPatternSwingDirection(patternIndex, patternLength,
-                                                 rates_total, high, low, threeSwingDirection)
-                        && threeSwingDirection == direction;
-      if(!threeSwing)
+      bool swingMatches = FindPatternSwingDirection(patternIndex, patternLength, rates_total,
+                                                   high, low, continuationSwing)
+                          && continuationSwing == direction;
+      if(!swingMatches)
          CandidateRejection = REJECT_SWING;
-      if(threeSwing && IsConfirmedSignalCandidate(confirmationIndex, rates_total, time,
-                                       open, high, low, close, requireZone,
+      if(swingMatches
+         && IsConfirmedSignalCandidate(confirmationIndex, rates_total, time, open, high, low, close,
                                        applyStopCheck, patternIndex, patternLength,
                                        direction, patternName, unusedShape, stopPrice))
       {
          signalPatternIndex = patternIndex;
          return true;
       }
-      direction = 0;
-      patternLength = 0;
-      patternName = "";
-      stopPrice = EMPTY_VALUE;
    }
-
-   bool otherPattern = applyStopCheck
-                       && FindOtherContinuation(patternIndex, rates_total, open, high, low, close,
-                                                direction, patternLength, patternName);
-   if(otherPattern)
-   {
-      CandidatePatternFound = true;
-      int continuationSwing;
-      string unusedShape;
-      bool continuationSwingMatches = FindPatternSwingDirection(patternIndex, patternLength, rates_total,
-                                                                 high, low, continuationSwing)
-                                      && continuationSwing == direction;
-      if(!continuationSwingMatches)
-         CandidateRejection = REJECT_SWING;
-      if(continuationSwingMatches
-         && IsConfirmedSignalCandidate(confirmationIndex, rates_total, time, open, high, low, close,
-                                       requireZone, applyStopCheck, patternIndex, patternLength,
-                                       direction, patternName, unusedShape, stopPrice))
-      {
-         signalPatternIndex = patternIndex;
-         return true;
-      }
-      direction = 0;
-      patternLength = 0;
-      patternName = "";
-      stopPrice = EMPTY_VALUE;
-   }
-
+   direction = 0;
+   patternLength = 0;
+   patternName = "";
+   stopPrice = EMPTY_VALUE;
    return false;
 }
 
@@ -3210,7 +2110,7 @@ bool FindDelayedStructuralSignal(const int releaseIndex, const int rates_total,
    int side = StructuralDirection[releaseIndex];
    if(side == 0 || extreme < 2)
       return false;
-   for(int candidate = extreme; candidate >= extreme - 4; --candidate)
+   for(int candidate = extreme; candidate >= extreme - 1; --candidate)
    {
       int confirmation = candidate - 1;
       if(confirmation <= releaseIndex || confirmation < 1)
@@ -3219,19 +2119,23 @@ bool FindDelayedStructuralSignal(const int releaseIndex, const int rates_total,
       int savedExtreme = StructuralExtremeIndex[confirmation];
       StructuralDirection[confirmation] = side;
       StructuralExtremeIndex[confirmation] = extreme;
-      datetime savedZoneConfirmation = DelayedZoneConfirmationTime;
-      datetime savedZoneRelease = DelayedZoneReleaseTime;
       int savedReleaseOverride = StructuralReleaseOverride;
       StructuralReleaseOverride = releaseIndex;
-      DelayedZoneConfirmationTime = time[confirmation - 1];
-      DelayedZoneReleaseTime = time[releaseIndex - 1];
+      int savedGap = HistoricalSignalGapIndex;
+      ulong savedReadFailures = SignalReadFailureSerial;
+      bool savedPending = IndicatorDataPending;
+      ENUM_REJECTION_REASON savedRejection = CandidateRejection;
+      bool savedPatternFound = CandidatePatternFound;
       double unusedStop;
       bool found = FindConfirmedSignal(confirmation, rates_total, time, open,
-                                       high, low, close, true, true, true,
+                                       high, low, close, true, true,
                                        direction, patternIndex, patternLength,
                                        patternName, unusedStop);
-      DelayedZoneConfirmationTime = savedZoneConfirmation;
-      DelayedZoneReleaseTime = savedZoneRelease;
+      HistoricalSignalGapIndex = savedGap;
+      SignalReadFailureSerial = savedReadFailures;
+      IndicatorDataPending = savedPending;
+      CandidateRejection = savedRejection;
+      CandidatePatternFound = savedPatternFound;
       StructuralReleaseOverride = savedReleaseOverride;
       StructuralDirection[confirmation] = savedDirection;
       StructuralExtremeIndex[confirmation] = savedExtreme;
@@ -3312,14 +2216,8 @@ void UpdateDelayedStructuralMarker()
 
 
 
-double SignalEntryPrice(const int confirmationIndex, const double &open[],
-                        const double &high[], const double &low[],
-                        const double &close[])
+double SignalEntryPrice(const int confirmationIndex, const double &close[])
 {
-   double range = high[confirmationIndex] - low[confirmationIndex];
-   double body = MathAbs(close[confirmationIndex] - open[confirmationIndex]);
-   if(range > 0.0 && body >= range * 0.80)
-      return low[confirmationIndex] + range * 0.50;
    return close[confirmationIndex];
 }
 
@@ -3412,11 +2310,13 @@ int TableSectionRowCount()
 
 int TableFieldForRow(const int row)
 {
-   if(row == 4) return 10;
-   if(row == 5) return 13;
-   if(row == 13) return 14;
-   if(row >= 10 && row <= 12) return row - 3;
-   return row >= 6 && row <= 9 ? row - 3 : row - 1;
+   if(row == 4) return 15;
+   int index = row > 4 ? row - 1 : row;
+   if(index == 4) return 10;
+   if(index == 5) return 13;
+   if(index == 13) return 14;
+   if(index >= 10 && index <= 12) return index - 3;
+   return index >= 6 && index <= 9 ? index - 3 : index - 1;
 }
 
 int TableColumnWidth(const int section, const int column)
@@ -3500,6 +2400,7 @@ string TableLabelCellText(const int field)
    if(field == 10) return "TENDANCE EMA";
    if(field == 13) return "LECTURE ELDER RAY";
    if(field == 14) return "LECTURE FI (MT5)";
+   if(field == 15) return "STATUT";
    return "";
 }
 
@@ -3682,7 +2583,7 @@ bool HasOppositeExit(const int signalIndex, const int direction, const int rates
       string patternName;
       double stop;
       if(FindConfirmedSignal(bar, ratesTotal, time, open, high, low, close,
-                             false, false, false,
+                             false, false,
                              exitDirection, patternIndex, patternLength, patternName, stop)
          && exitDirection != direction)
          return true;
@@ -3712,11 +2613,18 @@ string TableCellText(const int row, const int column)
    if(field == 10) return SwCurrentTrend;
    if(field == 13) return SwElderPowerText();
    if(field == 14) return SwForceIndexText();
+   if(field == 15) return SwSignalTrendStatus;
    if(field == 9) return SwLatestDivergence;
    if(LatestSignalTime == 0) return "--";
    if(field == 0) return TimeToString(LatestSignalTime, TIME_DATE | TIME_MINUTES);
    if(field == 1) return ShortPatternName(LatestSignalName);
-   if(field == 2) return LatestSignalDirection > 0 ? "Achat" : "Vente";
+   if(field == 2)
+   {
+      string side = LatestSignalDirection > 0 ? "Achat" : "Vente";
+      string aligned = LatestSignalDirection > 0 ? "HAUSSIER" : "BAISSIER";
+      return side + ((SwLatestDiv7 == aligned || SwLatestDiv14 == aligned)
+                     ? " + DIVERGENCE RSI" : "");
+   }
    if(field == 3) return PriceText(LatestEntry1Price);
    if(field == 4) return PriceText(LatestStopPrice);
    if(field == 5) return RiskText(LatestEntry1Risk);
@@ -3744,6 +2652,7 @@ void DeleteTableSectionObjects(const int section)
 void DeleteTableObjects()
 {
    TableRenderCacheValid = false;
+   TableObjectsPresent = false;
    for(int section = 0; section < TableMaxSections; ++section)
       DeleteTableSectionObjects(section);
    ObjectDelete(0, TablePanelName);
@@ -3891,10 +2800,9 @@ string SwTableRenderSignature(const int chartWidth, const int chartHeight,
 
 void UpdateSignalTable()
 {
-   // P6 : panneau masqué -> aucun objet résiduel sur le graphique.
-   if(!InpShowTable)
+   if(!InpShowTable || LatestSignalTime <= 0)
    {
-      if(TableRenderCacheValid)
+      if(TableObjectsPresent)
       {
          DeleteTableObjects();
          ChartRedraw(0);
@@ -3909,6 +2817,7 @@ void UpdateSignalTable()
                                                     backgroundColor, foregroundColor);
    if(TableRenderCacheValid && renderSignature == TableRenderCacheKey)
       return;
+   TableObjectsPresent = true;
    MeasureTableMetrics();
    if(chartWidth > 0)
       TableX = (int)MathMax(0, MathMin(TableX, chartWidth - TableTotalWidth()));
@@ -4062,16 +2971,10 @@ void RaiseAlert(const string message)
 
 #define SW_ALERT_PUSH_SPLIT
 #include "../../Include/SilentWolf/SilentWolfMultiAlerts.mqh"
+#include "../../Include/SilentWolf/SilentWolfEmaAlerts.mqh"
 
 int OnInit()
 {
-   if(InpBullishZonePrefix == "" || InpBearishZonePrefix == ""
-      || StringFind(InpBullishZonePrefix, InpBearishZonePrefix) == 0
-      || StringFind(InpBearishZonePrefix, InpBullishZonePrefix) == 0)
-   {
-      Print("Préfixes de zones invalides : ils doivent être non vides et distincts, sans chevauchement.");
-      return INIT_PARAMETERS_INCORRECT;
-   }
    if(InpWickBodyRatio <= 0.0 || InpArrowOffsetRangeRatio < 0.0
       || (InpStructureBreakMode != SW_STRUCTURE_BREAK_CLOSE
           && InpStructureBreakMode != SW_STRUCTURE_BREAK_WICK)
@@ -4087,11 +2990,15 @@ int OnInit()
       || InpHaramiCrossMaxBodyRatio < 0.0 || InpHaramiCrossMaxBodyRatio > 1.0
       || !SwSMVInputsValid()
       // A1 : validation des nouveaux inputs, même mécanisme que les autres.
-       || InpInsideBarMaxRatio <= 0.0
-       || InpZoneHistoryKey == "" || StringLen(InpZoneHistoryKey) > 48
-       || StringFind(InpZoneHistoryKey, "\\") >= 0
-       || StringFind(InpZoneHistoryKey, "/") >= 0)
+       || InpInsideBarMaxRatio <= 0.0)
       return INIT_PARAMETERS_INCORRECT;
+
+   if(InpElderEmaPeriod < 1 || InpElderEmaPeriod > 10000)
+   {
+      Print("Période EMA Elder Ray invalide : ", InpElderEmaPeriod,
+            " ; valeur attendue entre 1 et 10000.");
+      return INIT_PARAMETERS_INCORRECT;
+   }
 
    if(InpForceIndexShortPeriod < 1 || InpForceIndexShortPeriod > 1000
       || InpForceIndexTrendPeriod < 1 || InpForceIndexTrendPeriod > 1000)
@@ -4100,19 +3007,6 @@ int OnInit()
             ", tendance=", InpForceIndexTrendPeriod, ", lecteur interne=", InpInternalBufferOnly,
             " : valeurs attendues entre 1 et 1000.");
       return INIT_PARAMETERS_INCORRECT;
-   }
-
-   if(!InpInternalBufferOnly)
-   {
-      if(AccountInfoInteger(ACCOUNT_LOGIN) <= 0 || AccountInfoString(ACCOUNT_SERVER) == "")
-      {
-         Print("SilentWolf : identité de compte indisponible pour le verrou de source.");
-         return INIT_FAILED;
-      }
-      ZoneHistoryWriterPath = ZoneHistoryPath();
-      ZoneHistoryWriter = SwAcquireZoneWriter(ZoneHistoryWriterPath);
-      if(ZoneHistoryWriter == INVALID_HANDLE)
-         return INIT_FAILED;
    }
 
    if(!InpInternalBufferOnly)
@@ -4155,10 +3049,7 @@ int OnInit()
       return INIT_FAILED;
    }
 
-   if(!InpInternalBufferOnly)
-      SwInitHandles();
-   else if(!SwPrepareForceExitHandles())
-      Print("SilentWolf : initialisation des Force Index en attente : ", GetLastError());
+   SwInitHandles();
    if(InpEnablePush && MQLInfoInteger(MQL_TESTER))
       Print("Notifications push indisponibles dans le testeur MT5.");
    else if(InpEnablePush && !TerminalInfoInteger(TERMINAL_NOTIFICATIONS_ENABLED))
@@ -4209,48 +3100,6 @@ int OnInit()
    if(!SwDeleteLegacyOverlays(AutoLiquidityPrefix, "SilentWolfLiquidityForex_",
                               "SilentWolfSwingSweepForex_", "PatternFusionPinBarSweepForex_"))
       return INIT_FAILED;
-   Print("PinBarFusion : seuls les signaux couverts par l'archive chronologique des zones "
-         "sont calculés ; l'historique antérieur n'est pas reconstitué.");
-
-   // C11 : CHARTEVENT_OBJECT_CREATE et CHARTEVENT_OBJECT_DELETE ne sont
-   // délivrés que si CHART_EVENT_OBJECT_CREATE / _DELETE sont vrais pour le
-   // graphique. Source : « Types of Chart Events - Chart Constants - MQL5
-   // Reference » (https://www.mql5.com/en/docs/constants/chartconstants/
-   // enum_chartevents, consultée le 2026-11-12) : « Graphical object created
-   // (if CHART_EVENT_OBJECT_CREATE=true is set for the chart) », idem pour
-   // DELETE. Les deux propriétés sont de type bool et figurent dans la liste
-   // ChartSetInteger / ChartGetInteger : « Chart Properties - Chart Constants
-   // - MQL5 Reference » (https://www.mql5.com/en/docs/constants/chartconstants/
-   // enum_chart_property, consultée le 2026-11-12) ; cette page ne les marque
-   // pas « r/o » et ne documente PAS leur valeur par défaut. Le défaut false
-   // n'est affirmé que par le MQL5 Book, source secondaire : « Event-related
-   // chart properties » (https://www.mql5.com/en/book/applications/events/
-   // events_properties) : « By default, all properties have the false value ».
-   //
-   // P5 : la propriété appartient au GRAPHIQUE, pas au programme. Le MQL5 Book
-   // (même page, source secondaire) précise qu'une modification « affects all
-   // other programs running on the same chart and remains in effect even after
-   // the original program terminates ». On ne force donc que ce qui était
-   // faux, on mémorise ce qu'on a changé, et OnDeinit ne restaurera que cela.
-   // Risque assumé, non supprimable en MQL5 (aucun comptage de références) :
-   //  - si un autre programme du graphique avait DÉJÀ activé ces événements,
-   //    notre lecture renvoie true, on ne touche à rien, rien ne sera
-   //    restauré (cas sain) ;
-   //  - mais si un autre programme les active APRÈS nous sans les avoir lus,
-   //    notre restauration au retrait de l'indicateur les lui coupera.
-   ChartEventCreateForced = false;
-   ChartEventDeleteForced = false;
-   if(ChartGetInteger(0, CHART_EVENT_OBJECT_CREATE) == 0)
-      ChartEventCreateForced = ChartSetInteger(0, CHART_EVENT_OBJECT_CREATE,
-                                               true);
-   if(ChartGetInteger(0, CHART_EVENT_OBJECT_DELETE) == 0)
-      ChartEventDeleteForced = ChartSetInteger(0, CHART_EVENT_OBJECT_DELETE,
-                                               true);
-   if(ChartGetInteger(0, CHART_EVENT_OBJECT_CREATE) != 0
-      && ChartGetInteger(0, CHART_EVENT_OBJECT_DELETE) != 0)
-      DelayedObservationStart = TimeTradeServer();
-   if(DelayedObservationStart <= 0)
-      Print("SilentWolf : événements de zones indisponibles ; marqueurs tardifs désactivés.");
    int drawingResult = DrawingInit();
    if(drawingResult != INIT_SUCCEEDED)
       return drawingResult;
@@ -4278,11 +3127,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    ForceExitBuffer[0] = EMPTY_VALUE;
    ForceExitReadyBuffer[0] = 0.0;
 
-   if(!EnsureZoneWriterIdentity())
-   {
-      SignalReadyBuffer[1] = 0.0;
-      return 0;
-   }
    ArraySetAsSeries(time, true);
    ArraySetAsSeries(open, true);
    ArraySetAsSeries(high, true);
@@ -4322,17 +3166,9 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    }
 
    bool firstCalculation = LastBarTime == 0;
-   if(!FlushPendingZoneHistoryEvents() || !SwZoneHistoryUnblocked(ZoneHistoryPath()))
-   {
-      SignalsDirty = true;
-      SignalReadyBuffer[1] = 0.0;
-      return 0;
-   }
    bool newBar = !firstCalculation && time[0] != LastBarTime;
    bool missedBars = false;
-   // C8 : l'alerte de la barre est mémorisée dès sa détection. Elle n'est
-   // consommée qu'une fois le recalcul mené à bien, donc un échec de
-   // RefreshChartZones() ne la perd plus.
+   // L'alerte reste armée si des données manquent.
    if(newBar)
    {
       int previousBarShift = iBarShift(_Symbol, _Period, LastBarTime, true);
@@ -4345,20 +3181,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       PendingNewBarAlert = true;
       NextDataRetryMs = 0;
    }
-   if(newBar)
-   {
-      bool zonesChanged = false;
-      if(!RefreshZonesIfChanged(zonesChanged))
-      {
-         SignalsDirty = true;
-         SignalReadyBuffer[1] = 0.0;
-         return 0;
-      }
-      if(zonesChanged)
-         SignalsDirty = true;
-   }
-   if(IndicatorRetryDue())
-      SignalsDirty = true;
+   SwHandleDataRetry();
    bool fullRecalculation = prev_calculated == 0 || SignalsDirty || missedBars
                             || (newBar && !PositionStateInitialized);
    bool recalculateSignals = fullRecalculation || newBar || PendingNewBarAlert;
@@ -4386,7 +3209,18 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       }
    }
    if(!recalculateSignals)
+   {
+      if(!InpInternalBufferOnly && SwSMVRetryDue())
+      {
+         string oldStructure = LatestMarketStructure;
+         string oldRange = LatestMarketStructureRange;
+         SwSMVUpdateContext(rates_total, time, close);
+         if(InpShowTable && (oldStructure != LatestMarketStructure
+                             || oldRange != LatestMarketStructureRange))
+            UpdateSignalTable();
+      }
       return rates_total;
+   }
 
    if(!BuildStructuralSwings(rates_total, time, high, low, close))
    {
@@ -4402,17 +3236,10 @@ int OnCalculate(const int rates_total, const int prev_calculated,
 
    // C-R1 : l'alerte d'ENTRÉE est armée UNIQUEMENT à l'ouverture d'une
    // nouvelle barre (newBar, ou premier calcul pour un chargement à chaud).
-   // Les recalculs en cours de barre (SignalsDirty, par exemple après une
-   // modification de zone) ne réarment PAS ; ils peuvent seulement rattraper
+   // Les recalculs en cours de barre ne réarment pas ; ils peuvent seulement rattraper
    // une alerte armée non encore consommée (données manquantes à l'ouverture).
    if(newBar || firstCalculation)
       EntryAlertArmedBarTime = time[1];
-   // InpAlertOnZoneChange = true rétablit le comportement P3 antérieur :
-   // tout recalcul complet peut armer l'alerte pour la barre de confirmation
-   // courante.
-   if(InpAlertOnZoneChange && fullRecalculation)
-      EntryAlertArmedBarTime = time[1];
-
    int oldestSignalIndex = rates_total - 2;
    int previousShift = LatestSignalTime > 0
                        ? iBarShift(_Symbol, _Period, LatestSignalTime, true) : -1;
@@ -4428,16 +3255,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
 
    if(fullRecalculation)
    {
-      // C8 : en cas d'échec, LastBarTime n'est pas avancé, donc newBar reste
-      // vrai au tick suivant et le recalcul est bien retenté.
-      if(!RefreshChartZones())
-      {
-         SignalsDirty = true;
-         SignalReadyBuffer[1] = 0.0;
-         return 0;
-      }
-      ResetZoneHistoryReplay();
-      ResetPatternZoneCaches();
       ArrayInitialize(BullishBuffer, EMPTY_VALUE);
       ArrayInitialize(BearishBuffer, EMPTY_VALUE);
       ArrayInitialize(SignalReadyBuffer, EMPTY_VALUE);
@@ -4505,7 +3322,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    bool currentBarEntrySignal = false;
    int currentBarEntryDirection = 0;
    string currentBarEntryName = "";
-   int currentBarEntryPatternIndex = -1;
    datetime replayPreviousTime = fullRecalculation ? 0 : ReplayPreviousSignalTime;
    int replayPreviousDirection = fullRecalculation ? 0 : ReplayPreviousSignalDirection;
    bool replayPreviousKnown = fullRecalculation ? true : ReplayPreviousSignalKnown;
@@ -4515,9 +3331,8 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    datetime latestActiveTime = 0;
    int latestActiveDirection = 0;
 
-   int searchOldestIndex = OldestZoneSignalIndex(oldestSignalIndex, time);
-   // La structure est reconstruite sur tout l'historique ; les zones ne sont
-   // rejouées en entier qu'au calcul complet.
+   int searchOldestIndex = oldestSignalIndex;
+   // Un calcul complet parcourt l'historique disponible.
    int scanOldestIndex = fullRecalculation ? searchOldestIndex : 1;
    if(InpInternalBufferOnly && fullRecalculation)
       for(int i = oldestSignalIndex; i > scanOldestIndex; --i)
@@ -4526,17 +3341,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    for(int i = scanOldestIndex; i >= 1; --i)
    {
       datetime confirmationCloseTime = time[i - 1];
-      if(!ApplyZoneHistoryUntil(confirmationCloseTime))
-      {
-         SignalsDirty = true;
-         if(InpInternalBufferOnly)
-         {
-            ArrayInitialize(SignalReadyBuffer, 0.0);
-            ArrayInitialize(ForceExitReadyBuffer, 0.0);
-         }
-         SignalReadyBuffer[1] = 0.0;
-         return 0;
-      }
       if(!InpInternalBufferOnly && StructuralDirection[i] != 0)
       {
          int delayedDirection, delayedPatternIndex, delayedLength;
@@ -4559,13 +3363,13 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       int direction, patternIndex, patternLength;
       string patternName;
       double signalStopPrice = EMPTY_VALUE;
-      // P1 : recherche d'ENTRÉE -> requireZone = true, applyStopCheck = true.
+      // Recherche d'entrée avec tous les filtres de confirmation.
       // Les inside bars sont toujours admises en entrée.
       CandidateRejection = REJECT_NONE;
       CandidatePatternFound = false;
       ulong readFailuresBefore = SignalReadFailureSerial;
       bool accepted = FindConfirmedSignal(i, rates_total, time, open, high, low, close,
-                                        true, true, true, direction, patternIndex,
+                                        true, true, direction, patternIndex,
                                         patternLength, patternName, signalStopPrice);
       if(InpInternalBufferOnly)
          SwPublishReplayBar(i, time[i], accepted ? direction : 0,
@@ -4590,13 +3394,12 @@ int OnCalculate(const int rates_total, const int prev_calculated,
          currentBarEntrySignal = true;
          currentBarEntryDirection = direction;
          currentBarEntryName = patternName;
-         currentBarEntryPatternIndex = patternIndex;
       }
 
       // C3/C13 : le stop vient de FindConfirmedSignal, déjà calculé avant le
       // tracé de la flèche. Plus de second appel à CalculateStopPrice.
       double stopPrice = signalStopPrice;
-      double entry1 = SignalEntryPrice(i, open, high, low, close);
+      double entry1 = SignalEntryPrice(i, close);
       double entry1Risk = stopPrice == EMPTY_VALUE
                           ? EMPTY_VALUE : EstimateLoss(entry1, stopPrice, direction);
 
@@ -4711,25 +3514,14 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    }
 
    if(fullRecalculation)
-      PrintFormat("SilentWolf : patterns=%d acceptes=%d non classes=%d swing=%d zone=%d confirmation=%d stop=%d geometrie=%d donnees=%d range=%d force=%d",
+      PrintFormat("SilentWolf : patterns=%d acceptes=%d non classes=%d swing=%d confirmation=%d stop=%d geometrie=%d donnees=%d range=%d convergence=%d",
                   FoundPatternCount, AcceptedSignalCount,
                   UnclassifiedRejectionCount, RejectedByReason[REJECT_SWING],
-                  RejectedByReason[REJECT_ZONE], RejectedByReason[REJECT_CONFIRMATION],
+                  RejectedByReason[REJECT_CONFIRMATION],
                   RejectedByReason[REJECT_STOP], RejectedByReason[REJECT_GEOMETRY],
                   RejectedByReason[REJECT_DATA], RejectedByReason[REJECT_RANGE],
                   RejectedByReason[REJECT_FORCE]);
 
-   if(!SwZoneHistoryUnblocked(ZoneHistoryPath()))
-   {
-      SignalsDirty = true;
-      if(InpInternalBufferOnly)
-      {
-         ArrayInitialize(SignalReadyBuffer, 0.0);
-         ArrayInitialize(ForceExitReadyBuffer, 0.0);
-      }
-      SignalReadyBuffer[1] = 0.0;
-      return 0;
-   }
    if(!InpInternalBufferOnly)
    {
       SwInfoForceContext = fullRecalculation || newBar;
@@ -4786,12 +3578,10 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       string patternName;
       double alertStopPrice;
 
-      // P1 : recherche de SORTIE -> requireZone = false ET
-      // applyStopCheck = false. Les inside bars ne déclenchent pas de sortie.
+      // Les inside bars ne déclenchent pas de sortie interne.
       bool confirmedPattern = FindConfirmedSignal(confirmationIndex, rates_total,
                                                    time, open, high, low, close,
                                                    false, false,
-                                                   false,
                                                    direction, patternIndex,
                                                    patternLength, patternName,
                                                    alertStopPrice);
@@ -4837,13 +3627,15 @@ int OnCalculate(const int rates_total, const int prev_calculated,
          int direction = currentBarEntryDirection;
          string patternLabel = SignalDisplayName(currentBarEntryName, direction);
          double rsi7 = EMPTY_VALUE, rsi14 = EMPTY_VALUE;
-         SwRead(SwRsi7[0], currentBarEntryPatternIndex, rsi7);
-         SwRead(SwRsi14[0], currentBarEntryPatternIndex, rsi14);
+         SwRead(SwRsi7[0], confirmationIndex, rsi7);
+         SwRead(SwRsi14[0], confirmationIndex, rsi14);
          string side = direction > 0 ? "achat" : "vente";
-         bool strengthened = IsRsiStrengthened(direction, rsi7, rsi14);
-         string rsiStatus = rsi7 == EMPTY_VALUE || rsi14 == EMPTY_VALUE
-                            ? "qualité RSI indisponible"
-                            : (strengthened ? "signal renforcé" : "signal standard");
+         string aligned = direction > 0 ? "HAUSSIER" : "BAISSIER";
+         string rsiStatus = SwLatestDiv7 == "n/d" || SwLatestDiv14 == "n/d"
+                            ? "divergence RSI indisponible"
+                            : (SwLatestDiv7 == aligned || SwLatestDiv14 == aligned
+                               ? "divergence RSI concordante"
+                               : "sans divergence RSI concordante");
          MultiAlertChartEntryTime = time[confirmationIndex];
          MultiAlertChartEntryDirection = direction;
          MultiAlertChartEntryMessage = StringFormat("ENTRÉE %s : %s confirmé sur %s (%s), RSI7=%s RSI14=%s, %s",
@@ -4852,8 +3644,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
                                                      rsi7 == EMPTY_VALUE ? "n/d" : DoubleToString(rsi7, 1),
                                                      rsi14 == EMPTY_VALUE ? "n/d" : DoubleToString(rsi14, 1),
                                                      rsiStatus);
-         if(InpAlertOnZoneChange && !newBar && !firstCalculation)
-            QueueChartZoneChangeAlerts();
       }
    }
 
@@ -4895,13 +3685,6 @@ void OnChartEvent(const int id, const long &lparam,
          || StringFind(sparam, TableCellPrefix) == 0)
          TableRenderCacheValid = false;
    }
-   bool manualZone = StringFind(sparam, InpBullishZonePrefix) == 0
-                     || StringFind(sparam, InpBearishZonePrefix) == 0;
-   if(!manualZone && (StringFind(sparam, AutoLiquidityPrefix) == 0
-      || StringFind(sparam, "SilentWolfLiquidityForex_") == 0
-      || StringFind(sparam, "SilentWolfSwingSweepForex_") == 0
-      || StringFind(sparam, "PatternFusionPinBarSweepForex_") == 0))
-      return;
    if(!InpInternalBufferOnly)
       DrawingChartEvent(id, lparam, dparam, sparam);
    if(!InpInternalBufferOnly && id == CHARTEVENT_OBJECT_DRAG && sparam == TableHandleName)
@@ -4952,64 +3735,6 @@ void OnChartEvent(const int id, const long &lparam,
       return;
    }
 
-   if(id == CHARTEVENT_OBJECT_CREATE || id == CHARTEVENT_OBJECT_DELETE
-      || id == CHARTEVENT_OBJECT_CHANGE || id == CHARTEVENT_OBJECT_DRAG)
-   {
-      // Seuls les préfixes des zones directionnelles déclenchent un recalcul.
-      //
-      // P7 : cas du renommage manuel. NON CONFIRMÉ par la documentation
-      // officielle. La page « OnChartEvent - Event Handling - MQL5 Reference »
-      // (https://www.mql5.com/en/docs/event_handlers/onchartevent, consultée
-      // le 2026-11-12) indique seulement que sparam porte le nom de l'objet
-      // créé, modifié ou supprimé ; elle ne dit rien du renommage. Le MQL5
-      // Book, source secondaire, affirme : « When renaming an object manually
-      // (from the properties dialog), the terminal generates a sequence of
-      // events CHARTEVENT_OBJECT_DELETE, CHARTEVENT_OBJECT_CREATE,
-      // CHARTEVENT_OBJECT_CHANGE » (« Graphical object events »,
-      // https://www.mql5.com/en/book/applications/events/events_objects). Si
-      // cette séquence est exacte, un renommage vers OU depuis le préfixe
-      // produit au moins un événement ; mais AUCUNE source consultée ne
-      // précise si chaque événement porte l'ancien ou le nouveau nom. Le
-      // filtre ci-dessous ne peut donc pas être déclaré exhaustif : un
-      // renommage dont tous les événements porteraient un nom hors préfixe ne
-      // serait rafraîchi qu'au prochain recalcul complet. sparam vide est
-      // traité comme inconnu, donc conservateur.
-      if(StringFind(sparam, "PatternFusionPinBar") == 0)
-         return;
-      if(sparam == "SilentWolfCurrentStructureRangeForex"
-         || sparam == "SilentWolfCurrentStructureRangeIndices")
-         return;
-      if(sparam == "" || StringFind(sparam, InpBullishZonePrefix) == 0
-         || StringFind(sparam, InpBearishZonePrefix) == 0)
-      {
-         SignalsDirty = true;
-         if(ArraySize(SignalReadyBuffer) > 1)
-            SignalReadyBuffer[1] = 0.0;
-         if(!InpInternalBufferOnly)
-           ReleaseMultiAlerts();
-         if(!InpInternalBufferOnly && !ZoneHistoryObservationFailed)
-         {
-            ChartZone barrier;
-            ZeroMemory(barrier);
-            barrier.id = sparam == "" ? 1 : ZoneObjectId(sparam);
-            int kind = sparam == "" ? ZONE_HISTORY_RESET : ZONE_HISTORY_DELETE;
-            if(!AppendZoneHistoryRecord(kind, barrier))
-            {
-               if(ArraySize(SignalReadyBuffer) > 1)
-                  SignalReadyBuffer[1] = 0.0;
-               Print("SilentWolf : événement de zone en attente d’archivage ; signaux bloqués.");
-               return;
-            }
-         }
-         bool zonesChanged = false;
-         if(!RefreshZonesIfChanged(zonesChanged))
-         {
-            SignalsDirty = true;
-            if(ArraySize(SignalReadyBuffer) > 1)
-               SignalReadyBuffer[1] = 0.0;
-         }
-      }
-   }
 }
 
 void OnDeinit(const int reason)
@@ -5034,48 +3759,10 @@ void OnDeinit(const int reason)
          IndicatorRelease(AtrHandle);
       return;
    }
-   if(ZoneHistoryWriter == INVALID_HANDLE)
-      return;
    ObjectsDeleteAll(0, SessionObjectPrefix);
    ObjectDelete(0, "SilentWolfPatternArrowForex");
    ObjectDelete(0, "SilentWolfDelayedStructureForex");
    DrawingDeinit();
-   // P5 : on ne restaure QUE ce que cet indicateur a lui-même forcé dans
-   // OnInit, et seulement si la propriété est encore vraie (si un autre
-   // programme l'a déjà remise à false, il n'y a rien à défaire).
-   //
-   // Choix de conception : la restauration a lieu pour TOUS les codes de
-   // `reason`, y compris les ré-initialisations (REASON_RECOMPILE = 2,
-   // REASON_CHARTCHANGE = 3, REASON_PARAMETERS = 5, REASON_TEMPLATE = 7).
-   // Justification : « OnDeinit - Event Handling - MQL5 Reference »
-   // (https://www.mql5.com/en/docs/event_handlers/ondeinit, consultée le
-   // 2026-11-12) indique que l'événement Deinit précède « a re-initialization
-   // due to the change of a symbol or a chart period » et le changement des
-   // entrées ; le programme est donc déchargé et ses variables globales
-   // perdues. Ne pas restaurer dans ces cas ferait perdre la mémoire de
-   // l'état d'origine : la propriété resterait forcée à true indéfiniment si
-   // le rechargement échoue (OnInit renvoyant INIT_PARAMETERS_INCORRECT, par
-   // exemple). La même page ne dit rien d'une restauration automatique des
-   // propriétés du graphique par le terminal, et aucune page officielle
-   // consultée ne documente une telle restauration : point NON VÉRIFIÉ,
-   // d'où le choix prudent de restaurer nous-mêmes. Conséquence sur un
-   // changement d'unité de temps : la propriété est remise à false puis
-   // forcée par le nouvel OnInit ; les commandes de propriétés de graphique
-   // étant placées dans la file d'attente du graphique (« Chart Operations -
-   // MQL5 Reference », https://www.mql5.com/en/docs/chart_operations), l'ordre
-   // est préservé et la valeur finale est correcte. Les codes de `reason`
-   // sont répertoriés dans « Uninitialization Reason Codes - Named Constants -
-   // MQL5 Reference » (https://www.mql5.com/en/docs/constants/namedconstants/
-   // uninit, consultée le 2026-11-12).
-   if(ChartEventCreateForced
-      && ChartGetInteger(0, CHART_EVENT_OBJECT_CREATE) != 0)
-      ChartSetInteger(0, CHART_EVENT_OBJECT_CREATE, false);
-   if(ChartEventDeleteForced
-      && ChartGetInteger(0, CHART_EVENT_OBJECT_DELETE) != 0)
-      ChartSetInteger(0, CHART_EVENT_OBJECT_DELETE, false);
-   ChartEventCreateForced = false;
-   ChartEventDeleteForced = false;
-
    if(AtrHandle != INVALID_HANDLE)
       IndicatorRelease(AtrHandle);
 
@@ -5112,41 +3799,28 @@ void OnDeinit(const int reason)
    ObjectDelete(0, "PatternFusionPinBarTableHeader");
    ObjectDelete(0, "PatternFusionPinBarTableLatest");
    ObjectDelete(0, "PatternFusionPinBarTablePrevious");
-   ResetLastError();
-   FileClose(ZoneHistoryWriter);
-   if(GetLastError() != 0)
-      Print("SilentWolf : fermeture du verrou de source incertaine : ", GetLastError());
-   ZoneHistoryWriter = INVALID_HANDLE;
 }
-
-input group "Couleurs des rectangles"
-input color Rectangle1Color = clrDodgerBlue;     // Rectangle haussier
-input color Rectangle3Color = clrMediumSeaGreen; // Rectangle baissier
 
 input group "Couleurs des lignes de tendance"
 input color Trendline1Color = clrDeepSkyBlue; // Ligne haussiere
 input color Trendline3Color = clrLimeGreen;   // Ligne baissiere
 
-input group "Aimant des rectangles et lignes"
+input group "Aimant des lignes"
 input int MagnetDistancePixels = 12; // 0 desactive l'aimant
 
 #define PREFIX "MT5_DRAWING_TOOLS_"
 #define BUTTON_WIDTH 120
 #define BUTTON_HEIGHT 25
 #define BUTTON_GAP 8
-#define TOOL_COUNT 4
+#define TOOL_COUNT 2
 #define PANEL_X 12
 #define PANEL_Y 34
-#define BULL_ZONE ("Zone_Haussi" + ShortToString(232) + "re_")
-#define BEAR_ZONE ("Zone_Baissi" + ShortToString(232) + "re_")
 #define BULL_LINE ("Ligne_Haussi" + ShortToString(232) + "re_")
 #define BEAR_LINE ("Ligne_Baissi" + ShortToString(232) + "re_")
 
 enum DrawingTool
 {
    TOOL_NONE = -1,
-   TOOL_RECTANGLE_BULL,
-   TOOL_RECTANGLE_BEAR,
    TOOL_TRENDLINE_BULL,
    TOOL_TRENDLINE_BEAR
 };
@@ -5163,6 +3837,15 @@ int DrawingInit()
    {
       Print("La distance de l'aimant doit etre comprise entre 0 et 200 pixels.");
       return INIT_PARAMETERS_INCORRECT;
+   }
+   for(int i = 3; i <= 4; ++i)
+   {
+      string obsoleteButton = PREFIX + "BUTTON_" + IntegerToString(i);
+      if(ObjectFind(0, obsoleteButton) >= 0 && !ObjectDelete(0, obsoleteButton))
+      {
+         Print("Impossible de supprimer l'ancien bouton ", obsoleteButton, " : erreur ", GetLastError());
+         return INIT_FAILED;
+      }
    }
    for(int i = 0; i < TOOL_COUNT; i++)
    {
@@ -5195,19 +3878,9 @@ void DrawingChartEvent(const int id,
       if(MagnetDistancePixels > 0)
       {
          ENUM_OBJECT type = (ENUM_OBJECT)ObjectGetInteger(0, sparam, OBJPROP_TYPE);
-         if(((StringFind(sparam, InpBullishZonePrefix) == 0 ||
-              StringFind(sparam, InpBearishZonePrefix) == 0 ||
-              StringFind(sparam, "ZONE_") == 0 ||
-              StringFind(sparam, BULL_ZONE) == 0 ||
-              StringFind(sparam, BEAR_ZONE) == 0 ||
-              StringFind(sparam, "Zone_Haussi" + ShortToString(232) + "e_") == 0 ||
-              StringFind(sparam, "Zone_Baissi" + ShortToString(232) + "e_") == 0) && type == OBJ_RECTANGLE) ||
-            ((StringFind(sparam, BULL_LINE) == 0 ||
-              StringFind(sparam, BEAR_LINE) == 0 ||
-              StringFind(sparam, "Ligne_Haussi" + ShortToString(232) + "e_") == 0 ||
-              StringFind(sparam, "Ligne_Baissi" + ShortToString(232) + "e_") == 0) && type == OBJ_TREND) ||
-            (StringFind(sparam, PREFIX + "SHAPE_") == 0 &&
-             (type == OBJ_RECTANGLE || type == OBJ_TREND)))
+         if(type == OBJ_TREND && (StringFind(sparam, BULL_LINE) == 0
+            || StringFind(sparam, BEAR_LINE) == 0
+            || StringFind(sparam, PREFIX + "SHAPE_") == 0))
             SnapObject(sparam);
       }
       return;
@@ -5231,7 +3904,7 @@ void DrawingChartEvent(const int id,
       int chartWidth = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS, 0);
       int panelLeft = chartWidth - PANEL_X - 2 * BUTTON_WIDTH - BUTTON_GAP;
       if(lparam >= panelLeft && lparam < chartWidth - PANEL_X &&
-         dparam >= PANEL_Y && dparam < PANEL_Y + 2 * BUTTON_HEIGHT + BUTTON_GAP)
+         dparam >= PANEL_Y && dparam < PANEL_Y + BUTTON_HEIGHT)
       {
          int y_offset = (int)dparam - PANEL_Y;
          int x_offset = (int)lparam - panelLeft;
@@ -5355,9 +4028,6 @@ void SnapObject(const string name)
    }
    if(changed)
    {
-      if(StringFind(name, InpBullishZonePrefix) == 0 ||
-         StringFind(name, InpBearishZonePrefix) == 0)
-         SignalsDirty = true;
       ChartRedraw(0);
    }
 }
@@ -5420,49 +4090,21 @@ bool DrawSelectedTool(const datetime second_time, const double second_price)
 
    color tool_color = ToolColor((int)active_tool);
 
-   if(active_tool <= TOOL_RECTANGLE_BEAR)
+   if(!ObjectCreate(0, name, OBJ_TREND, 0,
+                    first_time, first_price, second_time, second_price))
    {
-      if(!ObjectCreate(0, name, OBJ_RECTANGLE, 0,
-                       first_time, first_price, second_time, second_price))
-      {
-         Alert("Impossible de creer le rectangle : erreur ", GetLastError());
-         return false;
-      }
-      ObjectSetInteger(0, name, OBJPROP_COLOR, tool_color);
-      ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_SOLID);
-      ObjectSetInteger(0, name, OBJPROP_WIDTH, 2);
-      ObjectSetInteger(0, name, OBJPROP_FILL, true);
-      ObjectSetInteger(0, name, OBJPROP_BACK, false);
+      Alert("Impossible de creer la ligne : erreur ", GetLastError());
+      return false;
    }
-   else
-   {
-      if(!ObjectCreate(0, name, OBJ_TREND, 0,
-                       first_time, first_price, second_time, second_price))
-      {
-         Alert("Impossible de creer la ligne : erreur ", GetLastError());
-         return false;
-      }
-      ObjectSetInteger(0, name, OBJPROP_COLOR, tool_color);
-      ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_SOLID);
-      ObjectSetInteger(0, name, OBJPROP_WIDTH, 2);
-      ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, true);
-      ObjectSetInteger(0, name, OBJPROP_BACK, false);
-   }
+   ObjectSetInteger(0, name, OBJPROP_COLOR, tool_color);
+   ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_SOLID);
+   ObjectSetInteger(0, name, OBJPROP_WIDTH, 2);
+   ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, true);
+   ObjectSetInteger(0, name, OBJPROP_BACK, false);
 
    ObjectSetInteger(0, name, OBJPROP_SELECTABLE, true);
    ObjectSetInteger(0, name, OBJPROP_HIDDEN, false);
    ObjectSetInteger(0, name, OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS);
-   if(active_tool <= TOOL_RECTANGLE_BEAR)
-   {
-      SignalsDirty = true;
-      // Archiver la zone dès sa création par les outils de l'indicateur.
-      if(!RefreshChartZones())
-      {
-         SignalsDirty = true;
-         if(ArraySize(SignalReadyBuffer) > 1)
-            SignalReadyBuffer[1] = 0.0;
-      }
-   }
    return true;
 }
 
@@ -5481,15 +4123,13 @@ string ButtonName(const int index)
 
 string ToolLabel(const int index)
 {
-   string type = index < 2 ? "Rect. " : "Ligne ";
+   string type = "Ligne ";
    return type + (index % 2 == 0 ? "hausse" : "baisse");
 }
 
 string ShapePrefix(const int index)
 {
    bool bullish = index % 2 == 0;
-   if(index < 2)
-      return bullish ? InpBullishZonePrefix : InpBearishZonePrefix;
    return bullish ? BULL_LINE : BEAR_LINE;
 }
 
@@ -5497,10 +4137,8 @@ color ToolColor(const int index)
 {
    switch(index)
    {
-      case 0: return Rectangle1Color;
-      case 1: return Rectangle3Color;
-      case 2: return Trendline1Color;
-      case 3: return Trendline3Color;
+      case 0: return Trendline1Color;
+      case 1: return Trendline3Color;
    }
    return clrWhite;
 }
@@ -5561,18 +4199,8 @@ bool PruneTradingSessions()
 
 void OnTimer()
 {
-   // Rattraper un événement de rectangle manqué sans rescanner les bougies.
-   bool zonesChanged = false;
-   bool zonesReady = FlushPendingZoneHistoryEvents()
-                     && RefreshZonesIfChanged(zonesChanged);
-   if(!zonesReady || zonesChanged)
-      SignalsDirty = true;
-   if((!zonesReady || zonesChanged) && ArraySize(SignalReadyBuffer) > 1)
-      SignalReadyBuffer[1] = 0.0;
-   if(!zonesReady || zonesChanged)
-      ReleaseMultiAlerts();
-   if(zonesReady && !ZoneHistoryObservationFailed)
-      UpdateMultiAlerts();
+   UpdateMultiAlerts();
+   SwUpdateEmaAlerts();
    // Limiter les lectures récurrentes aux sessions récentes entre deux bougies M5.
    datetime m5Bar = iTime(_Symbol, PERIOD_M5, 0);
    if(m5Bar > 0 && m5Bar != LastSessionDrawBar && TimeLocal() >= NextSessionRetry)

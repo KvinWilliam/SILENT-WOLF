@@ -56,6 +56,7 @@ const init = {
   InpAlertTimeframes: "ALL", SelectedMultiAlertTimeframes: [], MultiAlertProgressDirty: false,
   MultiAlertStates: [], _Symbol: "EURUSD", INVALID_HANDLE: -1,
   ArraySize: a => a.length, Print: () => {},
+  SwSupportsSignalTimeframe: period => ![15, 19, 20, 21].includes(period),
   RestoreMultiAlertsCheckpoint: () => true,
   StringSplit: (s, sep, out) => { out.push(...s.split(String.fromCharCode(sep))); return out.length; },
   StringGetCharacter: s => s.charCodeAt(0),
@@ -74,11 +75,40 @@ assert.deepEqual(init.MultiAlertStates.map(x => x.timeframe),
   symbols.map((_, i) => i + 1),
   "state slots preserve checkpoint compatibility across every standard timeframe");
 assert.equal(init.SelectedMultiAlertTimeframes.length, symbols.length,
-  "ALL selects every standard timeframe, including the chart timeframe");
+  "ALL retains every standard timeframe in the configured selection");
+for (const name of symbols) {
+  const period = init[`PERIOD_${name}`];
+  assert.equal(init.IsMultiAlertTimeframeSelected(period), !["H4", "D1", "W1", "MN1"].includes(name),
+    `${name} alert eligibility follows signal eligibility`);
+}
 init.InpAlertTimeframes = "m5, PERIOD_H1, M5";
 assert.equal(init.ConfigureMultiAlertTimeframes(), true);
 assert.deepEqual(Array.from(init.SelectedMultiAlertTimeframes), [5, 12],
   "comma-separated selections are case-insensitive, accept PERIOD_ names, and remove duplicates");
+init.InpAlertTimeframes = "H4,H6,D1,W1,MN1";
+assert.equal(init.ConfigureMultiAlertTimeframes(), true);
+assert.equal(init.IsMultiAlertTimeframeSelected(init.PERIOD_H6), true);
+for (const name of ["H4", "D1", "W1", "MN1"])
+  assert.equal(init.IsMultiAlertTimeframeSelected(init[`PERIOD_${name}`]), false,
+    `${name} remains disabled even when explicitly configured`);
+init.MultiAlertStates = [];
+init.RestoreMultiAlertsCheckpoint = () => {
+  for (const state of init.MultiAlertStates) {
+    state.pendingBar = 50;
+    state.pendingExitBar = 60;
+  }
+  return true;
+};
+assert.equal(init.InitMultiAlerts(), true);
+for (const name of ["H4", "D1", "W1", "MN1"]) {
+  const state = init.MultiAlertStates.find(x => x.timeframe === init[`PERIOD_${name}`]);
+  assert.equal(state.pendingBar, 0, `${name} pending entry is discarded`);
+  assert.equal(state.pendingExitBar, 0, `${name} pending exit is discarded`);
+  assert.equal(state.handle, -1, `${name} creates no reader`);
+}
+assert.equal(init.MultiAlertStates.find(x => x.timeframe === init.PERIOD_H6).pendingBar, 50,
+  "an allowed explicitly selected timeframe retains its pending entries");
+init.RestoreMultiAlertsCheckpoint = () => true;
 init.InpAlertTimeframes = "M5,BOGUS";
 assert.equal(init.ConfigureMultiAlertTimeframes(), false, "unknown timeframes are rejected");
 assert.deepEqual(Array.from(init.SelectedMultiAlertTimeframes), [], "invalid input never leaves a partial selection");
@@ -180,16 +210,17 @@ for (const path of [
   for (let plot = 1; plot <= 5; ++plot)
     assert.match(indicator, new RegExp(`#property indicator_type${plot}\\s+DRAW_NONE`));
   assert.match(indicator, /for\(int plot = 2; plot < 5; \+\+plot\)[\s\S]*?ResetLastError\(\);[\s\S]*?PlotIndexSetInteger\(plot, PLOT_SHOW_DATA, false\)/);
-  assert.match(indicator, /else if\(!SwPrepareForceExitHandles\(\)\)/);
+  assert.match(indicator, /SwInitHandles\(\);/);
   const inputs = [...indicator.matchAll(/^input\s+(?:\w+)\s+(\w+)\s*=/gm)].map(m => m[1]);
   assert.equal(inputs[0], "InpInternalBufferOnly");
-  assert.equal(inputs[1], "InpInternalSourceChartId");
-  assert.equal(inputs[35], "InpZoneHistoryKey");
-  assert.equal(inputs[36], "InpAlertTimeframes");
-  assert.equal(inputs[37], "InpInternalVisualAlerts");
-  assert.equal(inputs[38], "InpElderEmaPeriod");
+  assert(!inputs.includes("InpInternalSourceChartId"));
+  assert(!inputs.includes("InpZoneHistoryKey"));
+  assert(inputs.includes("InpAlertTimeframes"));
+  assert(inputs.includes("InpInternalVisualAlerts"));
+  assert(inputs.includes("InpElderEmaPeriod"));
   assert(!inputs.includes("InpPiercingBeforeHarami"));
-  assert.deepEqual(inputs.slice(39, 43), ["InpStructureBreakMode", "InpForceIndexShortPeriod", "InpForceIndexTrendPeriod", "InpInternalReplayFrom"]);
+  const structure = inputs.indexOf("InpStructureBreakMode");
+  assert.deepEqual(inputs.slice(structure, structure + 4), ["InpStructureBreakMode", "InpForceIndexShortPeriod", "InpForceIndexTrendPeriod", "InpInternalReplayFrom"]);
   assert.match(indicator, /input string InpAlertTimeframes\s*=\s*"ALL"/);
   assert.match(indicator, /if\(InpInternalBufferOnly\)\s*return INIT_SUCCEEDED;[\s\S]*?if\(!InitMultiAlerts\(\)\)/);
   const onInit = indicator.slice(indicator.indexOf("int OnInit()"), indicator.indexOf("int OnCalculate("));
@@ -198,14 +229,13 @@ for (const path of [
     "invalid filter settings safely fall back to all alert timeframes");
   assert.doesNotMatch(onCalculate, /InpAlertTimeframes|IsMultiAlertTimeframeSelected/,
     "the multi-timeframe alert filter cannot gate chart signal calculation or display");
-  assert.match(onInit, /if\(!InpInternalBufferOnly\)\s*SwInitHandles\(\);/,
-    "internal readers do not create the visual panel's indicator handles");
+  assert.match(onInit, /SwInitHandles\(\);/,
+    "internal readers initialize the same signal indicators");
   assert.equal((onCalculate.match(/if\(!InpInternalBufferOnly\)\s*\{[^{}]*SwRefreshInfo\(\);[^{}]*\}/g) || []).length, 2,
     "internal readers do not compute visual-only RSI, EMA and divergence information");
   assert.match(onCalculate, /if\(!InpInternalBufferOnly\)\s*\{[^{}]*SwRead\(SwRsi7\[0\]/,
     "internal readers do not fetch RSI for a message they do not send");
-  assert.match(indicator, /if\(!zonesReady \|\| zonesChanged\)\s*ReleaseMultiAlerts\(\);/);
-  assert.match(indicator, /if\(zonesReady && !ZoneHistoryObservationFailed\)\s*UpdateMultiAlerts\(\);/);
+  assert.match(indicator, /void OnTimer\(\)\s*\{\s*UpdateMultiAlerts\(\);/);
   assert.match(source, /if\(!IsMultiAlertTimeframeSelected\(period\)\)\s*continue;/,
     "unselected timeframes do not run their alert readers");
 }
@@ -235,7 +265,7 @@ const declaredSlots = [...indicatorSource.matchAll(/^input\s+(?:group\s+"[^"]*"|
   .map(m => m[1] ? {type: m[1], name: m[2]} : {type: "string", name: '""'});
 const expectedCalls = declaredSlots.slice(0, declaredSlots.findIndex(slot => slot.name === "InpInternalReplayFrom") + 1)
   .map(slot => slot.name === "InpInternalBufferOnly" || slot.name === "InpInternalVisualAlerts" ? "true"
-    : slot.name === "InpInternalSourceChartId" ? "ChartID(" : slot.name);
+    : slot.name);
 assert.deepEqual(readerCalls.slice(1), expectedCalls,
   "reader inputs preserve the declared order and use the visual parameters");
 assert.equal(readerCalls.at(-1), "InpInternalReplayFrom");
@@ -256,16 +286,15 @@ prepare.InpForceIndexTrendPeriod = 13;
 vm.createContext(prepare);
 vm.runInContext(prepareCode, prepare);
 assert.equal(prepare.PrepareMultiAlertParameters(), true);
-assert.equal(prepare.MultiAlertParameters.length, 45);
-assert(parameterInputs.length > 64, "Forex visual inputs exceed MT5's reader creation limit");
+assert.equal(prepare.MultiAlertParameters.length, expectedCalls.length + 1);
 assert.equal(prepare.MultiAlertParameters[0].string_value, "SWT Indices\\silentwolfindices.ex5");
 assert.equal(prepare.MultiAlertParameters[1].integer_value, true);
-assert.equal(prepare.MultiAlertParameters[2].integer_value, 123);
-assert.equal(prepare.MultiAlertParameters[37].string_value, "M15,H1");
-assert.equal(prepare.MultiAlertParameters[38].integer_value, true);
-assert.equal(prepare.MultiAlertParameters[41].string_value, "",
+const slot = name => declaredSlots.findIndex(item => item.name === name) + 1;
+assert.equal(prepare.MultiAlertParameters[slot("InpAlertTimeframes")].string_value, "M15,H1");
+assert.equal(prepare.MultiAlertParameters[slot("InpInternalVisualAlerts")].integer_value, true);
+assert.equal(prepare.MultiAlertParameters[slot("InpForceIndexShortPeriod") - 1].string_value, "",
   "the Force Index input group consumes an IndicatorCreate slot");
-assert.deepEqual(Array.from(prepare.MultiAlertParameters.slice(42, 44), p => p.integer_value), [2, 13],
+assert.deepEqual(Array.from(prepare.MultiAlertParameters.slice(slot("InpForceIndexShortPeriod"), slot("InpForceIndexTrendPeriod") + 1), p => p.integer_value), [2, 13],
   "internal readers inherit the visual Force Index periods");
 const inputTypes = declaredSlots.slice(0, expectedCalls.length).map(({type}) =>
   type.startsWith("ENUM_") ? "TYPE_INT" : `TYPE_${type.toUpperCase()}`);
@@ -273,8 +302,9 @@ assert.deepEqual(Array.from(prepare.MultiAlertParameters.slice(1), p => p.type),
   "every reader argument uses the type declared by the indicator");
 const syntheticInputs = [...fs.readFileSync("MQL5/Indicators/SyntheticIndices/silentwolfindices.mq5", "utf8")
   .matchAll(/^input\s+(?!group)(\w+)\s+(\w+)/gm)];
-assert.deepEqual(syntheticInputs.slice(0, 43).map(m => m.slice(1)),
-  parameterInputs.slice(0, 43).map(m => m.slice(1)),
+const internalInputCount = parameterInputs.findIndex(m => m[2] === "InpInternalReplayFrom") + 1;
+assert.deepEqual(syntheticInputs.slice(0, internalInputCount).map(m => m.slice(1)),
+  parameterInputs.slice(0, internalInputCount).map(m => m.slice(1)),
   "both indicators expose the same internal reader inputs");
 prepare.MultiAlertParameters.length = 0;
 prepare.MQLInfoString = () => "C:\\other\\silentwolfindices.ex5";
@@ -361,8 +391,18 @@ function splitRuntime(store) {
 const store = {queue: [], times: [], locked: false};
 const a = splitRuntime(store), b = splitRuntime(store);
 assert.equal(a.MultiAlertOldQueuedMessage("ENTRÉE achat : TEST, clôture 2026.12.16 07:20", 2000), true);
+assert.equal(a.MultiAlertOldQueuedMessage("EMA : TEST, clôture 2026.12.16 07:20", 2000), true);
 assert.equal(a.MultiAlertOldQueuedMessage("ENTRÉE achat : TEST, clôture 2026.12.17 09:45", 2000), false);
 assert.equal(a.MultiAlertOldQueuedMessage("ENTRÉE achat : TEST, clôture 2026.12.16 07:20", 0), false);
+const distinctStore = {queue: [], times: [], locked: false};
+const distinct = splitRuntime(distinctStore);
+distinct.EnqueueMultiAlert("ENTRÉE achat : même figure, clôture 2026.12.16 07:20");
+distinct.EnqueueMultiAlert("ENTRÉE achat : même figure, clôture 2026.12.17 09:45");
+assert.equal(distinctStore.queue.length, 2, "distinct close times prevent signal deduplication");
+distinct.serverNow = 2000;
+distinct.DrainMultiAlerts();
+assert.equal(distinctStore.queue.length, 1, "an old enriched signal expires from its close time");
+assert.deepEqual(distinct.pushes, []);
 a.EnqueueMultiAlert("a");
 a.results = [false];
 a.DrainMultiAlerts();
