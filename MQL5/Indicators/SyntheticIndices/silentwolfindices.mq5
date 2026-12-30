@@ -2045,6 +2045,12 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
          CandidateRejection = REJECT_GEOMETRY;
          return false;
       }
+      // Tous les filtres d'entrée doivent déjà concorder SUR LA BOUGIE DU
+      // MARUBOZU, et pas seulement sur la confirmation : VWAP, Force Index,
+      // EMA, Elder Ray et divergence RSI dans le sens du signal. La bougie de
+      // confirmation les repasse ensuite, comme pour la première forme.
+      if(!SwEntryConvergence(direction, patternIndex, high, low))
+         return false;
       pinShape = "Marubozu";
    }
    if(!continuation && !marubozu

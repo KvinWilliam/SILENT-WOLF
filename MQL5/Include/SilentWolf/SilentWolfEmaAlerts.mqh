@@ -4,9 +4,10 @@ datetime SwEmaAlertPendingBar = 0;
 
 // Alerte EMA : les 3 EMA alignées (ordre ET pentes) sur la dernière bougie
 // close ET PAS sur la précédente — un alignement neuf —, cette même bougie
-// formant un marubozu de même sens. Ce n'est plus un changement de pente qui
-// déclenche l'alerte, mais la conjonction des trois conditions, avec les mêmes
-// seuils que la géométrie marubozu des signaux.
+// formant un marubozu de même sens, et tous les filtres d'entrée (VWAP, Force
+// Index, Elder Ray, divergence RSI) concordant sur cette bougie. Ce n'est plus
+// un changement de pente qui déclenche l'alerte, mais exactement la condition
+// de la deuxième forme de signal, avec les mêmes seuils.
 // direction vaut 1, -1, ou 0 lorsque la condition n'est pas réunie. La
 // fonction ne renvoie faux que si les données manquent : l'alerte est alors
 // retentée plutôt que perdue.
@@ -35,12 +36,27 @@ bool SwReadEmaAlertSignal(int &direction)
       return true;
    MqlRates bars[];
    ArraySetAsSeries(bars, true);
-   if(CopyRates(_Symbol, _Period, 1, 1, bars) != 1)
+   if(CopyRates(_Symbol, _Period, 1, 2, bars) != 2)
       return false;
    if(!MathIsValidNumber(bars[0].open) || !MathIsValidNumber(bars[0].high)
       || !MathIsValidNumber(bars[0].low) || !MathIsValidNumber(bars[0].close))
       return false;
-   if(SwIsMarubozuGeometry(bars[0].open, bars[0].high, bars[0].low, bars[0].close, side))
+   if(!SwIsMarubozuGeometry(bars[0].open, bars[0].high, bars[0].low, bars[0].close, side))
+      return true;
+   // Mêmes filtres que la deuxième forme de signal, sur la bougie du marubozu :
+   // VWAP, Force Index, EMA, Elder Ray et divergence RSI dans le sens de
+   // l'alignement. contextOnly évite de marquer une relance de signal, et une
+   // donnée manquante fait retenter l'alerte au lieu de la perdre.
+   double high[3], low[3];
+   high[1] = bars[0].high; high[2] = bars[1].high;
+   low[1] = bars[0].low; low[2] = bars[1].low;
+   ENUM_REJECTION_REASON savedRejection = CandidateRejection;
+   bool aligned = SwEntryConvergence(side, 1, high, low, true);
+   bool unavailable = !aligned && CandidateRejection == REJECT_DATA;
+   CandidateRejection = savedRejection;
+   if(unavailable)
+      return false;
+   if(aligned)
       direction = side;
    return true;
 }

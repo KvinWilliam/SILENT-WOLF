@@ -11,12 +11,13 @@ const code = source
   .replace("   direction = 0;\n   int side", "   resultDirection = 0;\n   int side")
   .replace("      direction = side;\n   return true;", "      resultDirection = side;\n   return true;")
   .replace("MqlRates bars[];", "let bars = [];")
-  .replace("if(CopyRates(_Symbol, _Period, 1, 1, bars) != 1)",
-    "if((bars = CopyRates()) === null || bars.length !== 1)")
+  .replace("double high[3], low[3];", "let high = [], low = [];")
+  .replace("if(CopyRates(_Symbol, _Period, 1, 2, bars) != 2)",
+    "if((bars = CopyRates()) === null || bars.length !== 2)")
   .replace("void SwUpdateEmaAlerts()", "function SwUpdateEmaAlerts()")
   .replace("   int direction = 0;\n   if(!SwReadEmaAlertSignal(direction)",
     "   let direction = 0;\n   if(!(SwReadEmaAlertSignal() && (direction = resultDirection, true))")
-  .replace(/\b(?:datetime|int|string)\s+/g, "var ");
+  .replace(/\b(?:datetime|int|string|bool|ENUM_REJECTION_REASON)\s+/g, "var ");
 
 function runtime() {
   const c = {
@@ -27,6 +28,13 @@ function runtime() {
     // 1 alignées à la hausse, -1 à la baisse, 0 non alignées. `alignment`
     // vaut pour la bougie close, `alignmentBefore` pour la précédente.
     alignment: 1, alignmentBefore: 0, alignmentFails: false, marubozu: true, rates: [],
+    // Convergence complète sur la bougie du marubozu : VWAP, Force Index,
+    // Elder Ray, divergence RSI. null = donnée indisponible.
+    converges: true, CandidateRejection: 0, REJECT_DATA: 7,
+    SwEntryConvergence: (direction, index, high, low, contextOnly) => {
+      if (c.converges === null) { c.CandidateRejection = c.REJECT_DATA; return false; }
+      return c.converges && direction === c.alignment;
+    },
     SwEmaAlignment: (direction, shift) => c.alignmentFails ? -1
       : (direction === (shift === 1 ? c.alignment : c.alignmentBefore) ? 1 : 0),
     SwIsMarubozuGeometry: (open, high, low, close, direction) =>
@@ -41,7 +49,8 @@ function runtime() {
     TimeToString: time => String(time),
     EnqueueMultiAlert: message => { c.messages.push(message); return c.accepted; },
   };
-  c.rates = [{ open: 100.8, high: 110.0, low: 100.0, close: 109.2 }];
+  c.rates = [{ open: 100.8, high: 110.0, low: 100.0, close: 109.2 },
+    { open: 100.0, high: 100.9, low: 99.8, close: 100.5 }];
   vm.createContext(c);
   vm.runInContext(code, c);
   return c;
@@ -83,6 +92,14 @@ test("EMA alert fires only on aligned EMAs plus a marubozu", () => {
   nextBar(c);
   assert.equal(c.messages.length, 1, "un marubozu de sens opposé ne déclenche pas");
 
+  // Filtres d'entrée discordants sur la bougie du marubozu.
+  c.SwIsMarubozuGeometry = () => true;
+  c.converges = false;
+  nextBar(c);
+  assert.equal(c.messages.length, 1,
+    "les filtres d'entrée doivent concorder sur la bougie du marubozu");
+  c.converges = true;
+
   // Alignement déjà en place sur la bougie précédente : ce n'est plus neuf.
   c.SwIsMarubozuGeometry = () => true;
   c.alignmentBefore = 1;
@@ -94,7 +111,7 @@ test("EMA alert fires only on aligned EMAs plus a marubozu", () => {
   c.alignment = -1;
   nextBar(c);
   assert.equal(c.messages.length, 2);
-  assert.match(c.messages[1], /EMA alignées \+ marubozu : EURUSD \(M5\), BAISSIER, clôture 800/);
+  assert.match(c.messages[1], /EMA alignées \+ marubozu : EURUSD \(M5\), BAISSIER, clôture 900/);
 });
 
 test("EMA alert retries missing data and a full notification queue", () => {
@@ -108,15 +125,23 @@ test("EMA alert retries missing data and a full notification queue", () => {
   assert.equal(c.SwEmaAlertBar, 100);
   assert.match(c.warnings.at(-1), /données EMA indisponibles/);
 
-  // Historique OHLC indisponible : même traitement.
+  // Convergence indisponible : relance, la bougie n'est pas consommée.
   c.alignmentFails = false;
+  c.converges = null;
+  c.SwUpdateEmaAlerts();
+  assert.equal(c.SwEmaAlertBar, 100);
+  assert.match(c.warnings.at(-1), /données EMA indisponibles/);
+  c.converges = true;
+
+  // Historique OHLC indisponible : même traitement.
   c.rates = [];
   c.SwUpdateEmaAlerts();
   assert.equal(c.SwEmaAlertBar, 100);
   assert.match(c.warnings.at(-1), /données EMA indisponibles/);
 
   // File saturée : le message exact est conservé puis rejoué à l'identique.
-  c.rates = [{ open: 100.8, high: 110.0, low: 100.0, close: 109.2 }];
+  c.rates = [{ open: 100.8, high: 110.0, low: 100.0, close: 109.2 },
+    { open: 100.0, high: 100.9, low: 99.8, close: 100.5 }];
   c.accepted = false;
   c.SwUpdateEmaAlerts();
   assert.equal(c.SwEmaAlertBar, 100);
@@ -145,6 +170,8 @@ test("the EMA alert no longer fires on a slope change alone", () => {
   assert.match(source, /SwEmaAlignment\(-1, 1\)/);
   assert.match(source, /int before = SwEmaAlignment\(side, 2\);/,
     "l'alignement doit être neuf");
+  assert.match(source, /bool aligned = SwEntryConvergence\(side, 1, high, low, true\);/,
+    "les filtres d'entrée sont exigés sur la bougie du marubozu");
   assert.match(source, /SwIsMarubozuGeometry\(bars\[0\]\.open, bars\[0\]\.high, bars\[0\]\.low, bars\[0\]\.close, side\)/);
 });
 

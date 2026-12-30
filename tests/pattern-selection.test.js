@@ -259,6 +259,12 @@ for (const path of [
     /int alignedBefore = SwEmaAlignment\(direction, patternIndex \+ 1\);/);
   assert.match(candidateCode, /if\(alignedNow == 0 \|\| alignedBefore == 1\)/,
     "un alignement déjà en place ne redonne pas de signal");
+  // Les filtres d'entrée sont exigés sur la bougie du marubozu elle-même, en
+  // plus de la bougie de confirmation que tout signal repasse.
+  assert.match(candidateCode,
+    /if\(!SwEntryConvergence\(direction, patternIndex, high, low\)\)/);
+  assert.match(candidateCode,
+    /if\(applyStopCheck && !SwEntryConvergence\(direction, confirmationIndex, high, low\)\)/);
   // La deuxième forme ne passe par aucun contrôle de swing structurel.
   const findCode = extract(source, "FindConfirmedSignal");
   const marubozuBranch = findCode.slice(findCode.indexOf("int marubozuDirection = 0;"));
