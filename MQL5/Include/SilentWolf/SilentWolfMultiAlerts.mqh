@@ -30,7 +30,10 @@ string MultiAlertChartEntryMessage = "";
 // Interface optionnelle : définir SW_ALERT_PUSH_SPLIT avant l'inclusion et fournir
 // void RaiseAlertWithoutPush(const string message) (popup/son/email, sans SendNotification).
 // Ce fichier envoie alors lui-même le push et le retente en cas d'échec, sans rediffuser
-// les autres canaux. Sans cette macro, RaiseAlert est appelé une fois (pas de reprise).
+// les autres canaux. Sans cette macro, RaiseAlert est appelé une fois (pas de reprise)
+// et doit alors émettre lui-même l'alerte : un RaiseAlert qui remet le message en file
+// (EnqueueMultiAlert + DrainMultiAlerts) boucle sans jamais le délivrer. Les deux
+// indicateurs SilentWolf définissent toujours SW_ALERT_PUSH_SPLIT.
 // Les autres canaux ne sont jamais rejoués par la file persistante.
 #ifdef SW_ALERT_PUSH_SPLIT
 struct MultiAlertPush
@@ -58,10 +61,7 @@ const string MULTI_ALERT_FILE1 = "SilentWolfMultiAlerts.1";
 struct MultiAlertItem
 {
    string message;
-   bool channelsDone;
-   int attempts;
    ulong nextTick;
-   ulong createdTick;
 };
 
 MultiAlertItem MultiAlertQueue[];
@@ -69,8 +69,6 @@ ulong MultiAlertSentTicks[];
 const int MULTI_ALERT_QUEUE_MAX = 64;
 const int MULTI_ALERT_MAX_PER_MINUTE = 8;
 const ulong MULTI_ALERT_MIN_GAP_MS = 1000;
-const int MULTI_ALERT_MAX_ATTEMPTS = 8;
-const ulong MULTI_ALERT_MAX_AGE_MS = 900000;
 #endif
 void MultiAlertWarning(const string message)
 {
@@ -540,12 +538,8 @@ bool EnqueueMultiAlert(const string message)
       Print("SilentWolf alertes multi-TF : mémoire insuffisante, alerte perdue : ", message);
       return false;
    }
-   ulong now = GetTickCount64();
    MultiAlertQueue[n].message = message;
-   MultiAlertQueue[n].channelsDone = false;
-   MultiAlertQueue[n].attempts = 0;
-   MultiAlertQueue[n].nextTick = now;
-   MultiAlertQueue[n].createdTick = now;
+   MultiAlertQueue[n].nextTick = GetTickCount64();
    return true;
 }
 
@@ -557,7 +551,8 @@ void RemoveMultiAlert(const int index)
    ArrayResize(MultiAlertQueue, n - 1);
 }
 
-// Une alerte à la fois, espacée ; le push échoué est reprogrammé avec un délai croissant.
+// Repli sans SW_ALERT_PUSH_SPLIT : une alerte à la fois, espacée, remise à
+// RaiseAlert une seule fois (pas de reprise ni de file persistante).
 void DrainMultiAlerts()
 {
    if(ArraySize(MultiAlertQueue) == 0)
@@ -581,53 +576,10 @@ void DrainMultiAlerts()
    if(index < 0)
       return;
    string message = MultiAlertQueue[index].message;
-#ifdef SW_ALERT_PUSH_SPLIT
-   if(!MultiAlertQueue[index].channelsDone)
-   {
-      MultiAlertQueue[index].channelsDone = true;
-      RaiseAlertWithoutPush(message);
-   }
-   if(!InpEnablePush)
-   {
-      RemoveMultiAlert(index);
-      return;
-   }
-   if(MQLInfoInteger(MQL_TESTER) || !TerminalInfoInteger(TERMINAL_NOTIFICATIONS_ENABLED))
-   {
-      Print("SilentWolf alertes multi-TF : push ignoré (notifications indisponibles) : ", message);
-      RemoveMultiAlert(index);
-      return;
-   }
-   ResetLastError();
-   bool sent = SendNotification(StringSubstr(message, 0, 255));
-   int error = sent ? 0 : GetLastError();
-   if(ArrayResize(MultiAlertSentTicks, kept + 1) == kept + 1)
-      MultiAlertSentTicks[kept] = now;
-   if(sent)
-   {
-      RemoveMultiAlert(index);
-      return;
-   }
-   int attempts = ++MultiAlertQueue[index].attempts;
-   bool permanent = error == 4516 || error == 4517;
-   if(permanent || attempts >= MULTI_ALERT_MAX_ATTEMPTS
-      || now - MultiAlertQueue[index].createdTick >= MULTI_ALERT_MAX_AGE_MS)
-   {
-      Print("SilentWolf alertes multi-TF : push abandonné après ", attempts,
-            " tentative(s), erreur ", error, " : ", message);
-      RemoveMultiAlert(index);
-      return;
-   }
-   ulong delay = error == 4518 ? 15000 : 5000 * ((ulong)1 << MathMin(attempts - 1, 4));
-   MultiAlertQueue[index].nextTick = now + delay;
-   Print("SilentWolf alertes multi-TF : push échoué (erreur ", error, "), nouvelle tentative ",
-         attempts, "/", MULTI_ALERT_MAX_ATTEMPTS, " dans ", delay / 1000, " s.");
-#else
    if(ArrayResize(MultiAlertSentTicks, kept + 1) == kept + 1)
       MultiAlertSentTicks[kept] = now;
    RemoveMultiAlert(index);
    RaiseAlert(message);
-#endif
 }
 #endif
 string MultiAlertResumeKey(const ENUM_TIMEFRAMES period, const string field)

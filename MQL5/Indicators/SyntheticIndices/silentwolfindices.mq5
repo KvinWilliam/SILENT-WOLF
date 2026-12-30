@@ -732,10 +732,11 @@ bool SwEntryConvergence(const int direction, const int confirmationIndex,
       CandidateRejection = REJECT_DATA;
       return false;
    }
+   // SwDivergenceFor ne renvoie que "n/d", "AUCUN", "HAUSSIER", "BAISSIER" ou
+   // "INDECIS" : seul "n/d" signale une donnée manquante.
    string div7 = SwDivergenceFor(SwRsi7[0], bars, confirmationIndex);
    string div14 = SwDivergenceFor(SwRsi14[0], bars, confirmationIndex);
-   if(div7 == "n/d" || div14 == "n/d"
-      || StringFind(div7, "(PARTIEL)") >= 0 || StringFind(div14, "(PARTIEL)") >= 0)
+   if(div7 == "n/d" || div14 == "n/d")
    {
       SwConvergenceDataFailure("divergence RSI de confirmation", confirmationIndex, contextOnly);
       CandidateRejection = REJECT_DATA;
@@ -1670,13 +1671,17 @@ bool IsHaramiConfirmationBreakout(const int confirmationIndex,
 // indicateur, « if requested timeseries are not yet built [...] the function
 // will immediately return -1 ». Toute lecture courte est donc un échec.
 //
-// P4 : trois états. BarsCalculated(handle) < 0 ou < ratesTotal -> PENDING.
-// Source : « BarsCalculated - Timeseries and Indicators Access - MQL5
-// Reference » (https://www.mql5.com/en/docs/series/barscalculated, consultée
-// le 2026-11-12) : « Returns the amount of calculated data in the indicator
-// buffer or -1 in the case of error (data not calculated yet) ». Série
-// intégralement calculée mais valeur vide (ou non strictement positive quand
-// requirePositive) -> UNAVAILABLE : rejet sans relance ni trace.
+// P4 : trois états. BarsCalculated(handle) <= 0 -> PENDING (série pas encore
+// calculée, ou erreur). Source : « BarsCalculated - Timeseries and Indicators
+// Access - MQL5 Reference » (https://www.mql5.com/en/docs/series/barscalculated,
+// consultée le 2026-11-12) : « Returns the amount of calculated data in the
+// indicator buffer or -1 in the case of error (data not calculated yet) ».
+// `ratesTotal` n'est volontairement PAS comparé à BarsCalculated : une valeur
+// récente exploitable est acceptée même si l'historique ancien n'est pas encore
+// calculé. Le paramètre reste dans la signature pour les appelants, mais il
+// n'est pas lu ici. Lecture courte -> PENDING. Valeur vide (ou non strictement
+// positive quand requirePositive) sur une série calculée -> UNAVAILABLE : rejet
+// sans relance ni trace.
 //
 // Limite assumée : la page « iATR - Technical Indicators - MQL5 Reference »
 // (https://www.mql5.com/en/docs/indicators/iatr, consultée le 2026-11-12) ne
@@ -1827,7 +1832,7 @@ bool ContextTargetsAtSignal(const double entry, const double stop, const int dir
 
 // P1 : applyStopCheck pilote le seul contrôle C3. Entrées : true. Sortie :
 // false, comme dans l'original. Le stop reste calculé dans les deux cas.
-// La forme fusionnée doit être une pin bar, y compris pour une inside bar.
+// Les continuations nommées ont leur propre géométrie, sans pin fusionnée.
 bool IsConfirmedSignalCandidate(const int confirmationIndex,
                              const int ratesTotal,
                              const datetime &time[], const double &open[],
@@ -3020,9 +3025,9 @@ int OnInit()
       AtrHandle = iATR(_Symbol, _Period, InpAtrPeriod);
    if(atrRequired && AtrHandle == INVALID_HANDLE)
    {
-      Print("Impossible de créer les handles RSI/ATR. Erreur: ", GetLastError());
-      if(AtrHandle != INVALID_HANDLE)
-         IndicatorRelease(AtrHandle);
+      // Ce bloc n'est atteint que lorsque iATR a échoué : il n'y a aucun
+      // handle à libérer ici.
+      Print("Impossible de créer le handle ATR. Erreur: ", GetLastError());
       return INIT_FAILED;
    }
 
@@ -3314,28 +3319,35 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       for(int i = oldestSignalIndex; i > scanOldestIndex; --i)
          SwPublishReplayBar(i, time[i], 0, true,
                             replayPreviousTime, replayPreviousDirection, replayPreviousKnown);
-   for(int i = scanOldestIndex; i >= 1; --i)
-   {
-      datetime confirmationCloseTime = time[i - 1];
-      if(!InpInternalBufferOnly && StructuralDirection[i] != 0)
+   // Marqueur structurel tardif : seul le dernier événement valide est affiché.
+   // Le balayage part donc de la bougie la plus récente et s'arrête au premier
+   // résultat, au lieu d'évaluer chaque événement de structure de tout
+   // l'historique pour n'en garder qu'un. Les instances internes d'alerte ne
+   // publient pas ce marqueur.
+   if(!InpInternalBufferOnly)
+      for(int release = 1; release <= scanOldestIndex; ++release)
       {
+         if(StructuralDirection[release] == 0)
+            continue;
          int delayedDirection, delayedPatternIndex, delayedLength;
          string delayedName;
-         if(FindDelayedStructuralSignal(i, rates_total, time, open, high, low,
-                                        close, delayedDirection, delayedPatternIndex,
-                                        delayedLength, delayedName))
-         {
-            LatestDelayedRelease = confirmationCloseTime;
-            LatestDelayedPattern = time[delayedPatternIndex];
-            int delayedExtreme = StructuralExtremeIndex[i];
-            LatestDelayedExtremeTime = time[delayedExtreme];
-            LatestDelayedPrice = delayedDirection > 0
-                                 ? low[delayedExtreme] - AdaptiveArrowOffset(high[delayedExtreme] - low[delayedExtreme])
-                                 : high[delayedExtreme] + AdaptiveArrowOffset(high[delayedExtreme] - low[delayedExtreme]);
-            LatestDelayedDirection = delayedDirection;
-            LatestDelayedName = delayedName;
-         }
+         if(!FindDelayedStructuralSignal(release, rates_total, time, open, high, low,
+                                         close, delayedDirection, delayedPatternIndex,
+                                         delayedLength, delayedName))
+            continue;
+         int delayedExtreme = StructuralExtremeIndex[release];
+         LatestDelayedRelease = time[release - 1];
+         LatestDelayedPattern = time[delayedPatternIndex];
+         LatestDelayedExtremeTime = time[delayedExtreme];
+         LatestDelayedPrice = delayedDirection > 0
+                              ? low[delayedExtreme] - AdaptiveArrowOffset(high[delayedExtreme] - low[delayedExtreme])
+                              : high[delayedExtreme] + AdaptiveArrowOffset(high[delayedExtreme] - low[delayedExtreme]);
+         LatestDelayedDirection = delayedDirection;
+         LatestDelayedName = delayedName;
+         break;
       }
+   for(int i = scanOldestIndex; i >= 1; --i)
+   {
       int direction, patternIndex, patternLength;
       string patternName;
       double signalStopPrice = EMPTY_VALUE;

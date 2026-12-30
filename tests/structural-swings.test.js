@@ -322,6 +322,8 @@ for (const path of [
   assert.match(extract(source, "OnCalculate"), /BuildStructuralSwings\(rates_total, time, high, low, close\)/);
   const delayedFunction = extract(source, "FindDelayedStructuralSignal");
   assert.doesNotMatch(delayedFunction, /(?:Bullish|Bearish|SignalEntry|SignalStop|SignalTp1|SignalTp2)Buffer/);
-  assert.match(source, /if\(!InpInternalBufferOnly && StructuralDirection\[i\] != 0\)/,
+  assert.match(source, /if\(!InpInternalBufferOnly\)\n\s*for\(int release = 1; release <= scanOldestIndex; \+\+release\)/,
     "delayed visual events are not published to internal reader instances");
+  assert.match(source, /LatestDelayedName = delayedName;\n\s*break;/,
+    "only the most recent delayed structure is kept, so the scan stops there");
 }

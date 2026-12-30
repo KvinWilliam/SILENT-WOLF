@@ -136,11 +136,11 @@ const updateCode = source.slice(start, updateEnd)
   .replace("void UpdateMultiAlerts()", "function UpdateMultiAlerts()")
   .replace("double warmup[1];", "let warmup = [];")
   .replace(/\b(?:ENUM_TIMEFRAMES|datetime|int|bool)\s+/g, "let ");
-function buildBody(split) {
-  let text = source.slice(queueStart, queueEnd).replace(/\r\n/g, "\n");
-  text = split
-    ? text.replace(/#ifdef SW_ALERT_PUSH_SPLIT\n/, "").replace(/#else[\s\S]*?#endif\n/, "")
-    : text.replace(/#ifdef SW_ALERT_PUSH_SPLIT[\s\S]*?#else\n/, "").replace("#endif\n", "");
+// The fallback queue (no SW_ALERT_PUSH_SPLIT) holds no preprocessor branch of
+// its own: its body is used as is.
+function buildBody() {
+  const text = source.slice(queueStart, queueEnd).replace(/\r\n/g, "\n");
+  assert(!text.includes("#ifdef"), "the fallback queue must stay free of nested branches");
   return text
     .replace("bool EnqueueMultiAlert", "function EnqueueMultiAlert")
     .replace("void RemoveMultiAlert", "function RemoveMultiAlert")
@@ -155,7 +155,7 @@ function buildBody(split) {
     .replace("double ready[1], buy[1], sell[1];", "let ready = [], buy = [], sell = [];")
     .replace(/\b(?:ENUM_TIMEFRAMES|datetime|int|bool)\s+/g, "let ");
 }
-const body = buildBody(false);
+const body = buildBody();
 const context = {
   MultiAlertStates: [
     { timeframe: 5, handle: -1, observedBar: 0, pendingBar: 0, pendingExitBar: 0 },
