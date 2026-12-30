@@ -75,6 +75,9 @@ input bool   InpEnableEmail          = false;    // C9 : SendMail (onglet Email 
 input double InpHaramiCrossMaxBodyRatio = 0.10; // Corps du doji / amplitude maximale
 input double InpMarubozuBodyRatio    = 0.80;     // Marubozu : corps mini / amplitude
 input double InpMarubozuWickRatio    = 0.10;     // Marubozu : mèche maxi / amplitude, chaque côté
+input int    InpZigZagDepth          = 12;       // ZigZag : fenêtre de recherche des extrêmes, en bougies
+input int    InpZigZagDeviation      = 5;        // ZigZag : écart minimal, en points
+input int    InpZigZagBackstep       = 3;        // ZigZag : dégroupement des extrêmes voisins
 input bool   InpRejectIfStopTouched  = true;     // C3 : invalider si la confirmation touche le stop
 input bool   InpRequireCloseBeyondPattern = true; // C4 : clôture au-delà du pattern, tous types
 input double InpMinRangeAtr          = 0.0;      // C6 : range mini de la pin bar en ATR (0 = off)
@@ -142,28 +145,9 @@ double StructuralLowLatest[], StructuralLowPrevious[];
 #include "../../Include/SilentWolf/SilentWolfSMVContext.mqh"
 #include "../../Include/SilentWolf/SilentWolfLegacyCleanup.mqh"
 int StructuralReleaseOverride = -1;
-datetime StructuralHistoryStart = 0;
-datetime StructuralNextOldestTime = 0;
-struct StructuralCheckpoint
-{
-   int side;
-   int count;
-   double meanRange;
-   double extreme;
-   double distance;
-   datetime candidateTime;
-   double highLatest, highPrevious, lowLatest, lowPrevious;
-   int highCount, lowCount;
-};
-StructuralCheckpoint StructuralBase;
-StructuralCheckpoint StructuralAfterOldest;
-StructuralCheckpoint StructuralCachedEnd;
-int StructuralCachedCandidate = -1;
 int StructuralCachedRates = 0;
-datetime StructuralCachedStart = 0;
+datetime StructuralCachedBarTime = 0;
 double StructuralCachedPoint = 0.0;
-datetime StructuralCachedTime[];
-double StructuralCachedHigh[], StructuralCachedLow[], StructuralCachedClose[];
 int AtrHandle = INVALID_HANDLE;
 datetime LastBarTime = 0;
 bool SignalsDirty = true;
@@ -1392,40 +1376,56 @@ bool BuildSessionVwap(const int rates_total, const datetime &time[], const doubl
    return true;
 }
 
-// One chronological pass; a candidate's reversal distance is frozen when
-// that candidate is set. Only closed candles participate.
+// Détection ZigZag des sommets et creux. Port de l'algorithme ZigZag de
+// MetaQuotes : extrême de la fenêtre fixe des InpZigZagDepth dernières bougies,
+// écart minimal InpZigZagDeviation en points, dégroupement InpZigZagBackstep,
+// puis alternance sommet / creux. Référence lue sur un miroir GitHub de
+// ZigZag.mq4 (en-tête « Copyright 2006-2014, MetaQuotes Software Corp. »,
+// Depth 12, Deviation 5, Backstep 3) : SOURCE SECONDAIRE, mql5.com et
+// metatrader5.com étant inaccessibles depuis l'environnement de développement.
+//
+// Contrat de sortie inchangé : StructuralDirection[r] porte le côté libéré à la
+// bougie de confirmation r (-1 sommet, +1 creux) et StructuralExtremeIndex[r]
+// l'indice de l'extrême, toujours plus ancien que r.
+//
+// ZigZag repeint. Deux mécanismes y contribuent et sont tous deux neutralisés
+// ici, au prix d'un retard mesuré :
+//   1. la jambe en cours glisse tant que l'extrême opposé n'est pas confirmé ;
+//      un extrême n'est donc publié qu'à cette confirmation ;
+//   2. le dégroupement Backstep efface un extrême candidat jusqu'à
+//      InpZigZagBackstep bougies APRÈS l'avoir posé ; aucune libération n'est
+//      donc publiée sur les InpZigZagBackstep dernières bougies closes, qui ne
+//      sont pas encore figées.
+// Conséquence assumée : avec le réglage par défaut (Backstep 3), une structure
+// est exploitable 3 bougies closes après sa confirmation ZigZag. En échange,
+// une libération publiée ne change plus jamais. Mettre InpZigZagBackstep à 0
+// supprime ce retard et, avec lui, le dégroupement.
+//
+// La valeur 0.0 sert de sentinelle « pas d'extrême » dans l'algorithme
+// d'origine : un prix nul ou négatif est refusé comme donnée invalide.
 bool BuildStructuralSwings(const int rates_total, const datetime &time[], const double &high[],
-                           const double &low[], const double &close[])
+                           const double &low[], const double &close[],
+                           const bool fullRecalculation)
 {
-   // Historical corrections have no reliable notification here: compare every
-   // closed candle exactly before reusing a checkpoint.
-   bool reusable = StructuralCachedRates >= 2
-                      && (rates_total == StructuralCachedRates || rates_total == StructuralCachedRates + 1)
-                      && StructuralHistoryStart == StructuralCachedStart
-                      && StructuralCachedPoint == _Point
-                      && ArraySize(StructuralDirection) == StructuralCachedRates
-                      && ArraySize(StructuralExtremeIndex) == StructuralCachedRates
-                      && ArraySize(StructuralHighLatest) == StructuralCachedRates
-                      && ArraySize(StructuralHighPrevious) == StructuralCachedRates
-                      && ArraySize(StructuralLowLatest) == StructuralCachedRates
-                      && ArraySize(StructuralLowPrevious) == StructuralCachedRates;
-   int offset = rates_total - StructuralCachedRates;
-   if(reusable)
-      for(int bar = 1; bar < StructuralCachedRates; ++bar)
-         if(time[bar + offset] != StructuralCachedTime[StructuralCachedRates - bar]
-            || high[bar + offset] != StructuralCachedHigh[StructuralCachedRates - bar]
-            || low[bar + offset] != StructuralCachedLow[StructuralCachedRates - bar]
-            || close[bar + offset] != StructuralCachedClose[StructuralCachedRates - bar]
-            // Equality does not distinguish positive and negative zero.
-            || high[bar + offset] == 0.0 || low[bar + offset] == 0.0 || close[bar + offset] == 0.0)
-         {
-            reusable = false;
-            break;
-         }
-   if(reusable && offset == 0)
+   // Le cache ne compare pas chaque bougie close : une correction d'historique
+   // n'est pas notifiée ici, donc tout recalcul complet reconstruit la série.
+   if(!fullRecalculation && rates_total >= 2 && StructuralCachedRates == rates_total
+      && StructuralCachedBarTime == time[1] && StructuralCachedPoint == _Point
+      && ArraySize(StructuralDirection) == rates_total
+      && ArraySize(StructuralExtremeIndex) == rates_total
+      && ArraySize(StructuralHighLatest) == rates_total
+      && ArraySize(StructuralHighPrevious) == rates_total
+      && ArraySize(StructuralLowLatest) == rates_total
+      && ArraySize(StructuralLowPrevious) == rates_total)
       return true;
-   bool incremental = reusable && offset == 1;
    StructuralCachedRates = 0;
+   StructuralCachedBarTime = 0;
+   if(InpZigZagDepth < 2 || InpZigZagDeviation < 0
+      || InpZigZagBackstep < 0 || InpZigZagBackstep >= InpZigZagDepth)
+   {
+      ReportDataIssue("paramètres ZigZag invalides");
+      return false;
+   }
    if(ArrayResize(StructuralDirection, rates_total) != rates_total
       || ArrayResize(StructuralExtremeIndex, rates_total) != rates_total
       || ArrayResize(StructuralHighLatest, rates_total) != rates_total
@@ -1433,177 +1433,168 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
       || ArrayResize(StructuralLowLatest, rates_total) != rates_total
       || ArrayResize(StructuralLowPrevious, rates_total) != rates_total)
       return false;
-   if(incremental)
-   {
-      for(int bar = rates_total - 2; bar >= 1; --bar)
-      {
-         StructuralDirection[bar + 1] = StructuralDirection[bar];
-         StructuralExtremeIndex[bar + 1] = StructuralExtremeIndex[bar] < 0
-                                           ? -1 : StructuralExtremeIndex[bar] + 1;
-         StructuralHighLatest[bar + 1] = StructuralHighLatest[bar];
-         StructuralHighPrevious[bar + 1] = StructuralHighPrevious[bar];
-         StructuralLowLatest[bar + 1] = StructuralLowLatest[bar];
-         StructuralLowPrevious[bar + 1] = StructuralLowPrevious[bar];
-      }
-      for(int bar = 0; bar <= 1; ++bar)
-      {
-         StructuralDirection[bar] = 0;
-         StructuralExtremeIndex[bar] = -1;
-         StructuralHighLatest[bar] = EMPTY_VALUE;
-         StructuralHighPrevious[bar] = EMPTY_VALUE;
-         StructuralLowLatest[bar] = EMPTY_VALUE;
-         StructuralLowPrevious[bar] = EMPTY_VALUE;
-      }
-   }
-   else
-   {
-      ArrayInitialize(StructuralDirection, 0);
-      ArrayInitialize(StructuralExtremeIndex, -1);
-      ArrayInitialize(StructuralHighLatest, EMPTY_VALUE);
-      ArrayInitialize(StructuralHighPrevious, EMPTY_VALUE);
-      ArrayInitialize(StructuralLowLatest, EMPTY_VALUE);
-      ArrayInitialize(StructuralLowPrevious, EMPTY_VALUE);
-   }
+   ArrayInitialize(StructuralDirection, 0);
+   ArrayInitialize(StructuralExtremeIndex, -1);
+   ArrayInitialize(StructuralHighLatest, EMPTY_VALUE);
+   ArrayInitialize(StructuralHighPrevious, EMPTY_VALUE);
+   ArrayInitialize(StructuralLowLatest, EMPTY_VALUE);
+   ArrayInitialize(StructuralLowPrevious, EMPTY_VALUE);
    if(rates_total < 2)
       return true;
-
-   int oldest = rates_total - 1;
-   StructuralCheckpoint base = StructuralBase;
-   bool rebased = false;
-   if(StructuralHistoryStart != 0)
-   {
-      while(oldest >= 1 && time[oldest] < StructuralHistoryStart)
-         --oldest;
-      if(oldest < 1 || time[oldest] != StructuralHistoryStart)
-      {
-         oldest = rates_total - 1;
-         if(time[oldest] == StructuralNextOldestTime && StructuralNextOldestTime != 0)
-            base = StructuralAfterOldest;
-         else
-         {
-            ZeroMemory(base);
-            rebased = true;
-         }
-      }
-   }
-   if(time[oldest] <= 0)
+   double pivotHigh[], pivotLow[];
+   if(ArrayResize(pivotHigh, rates_total) != rates_total
+      || ArrayResize(pivotLow, rates_total) != rates_total)
       return false;
-   StructuralCheckpoint resume = base;
-   if(incremental)
-      resume = StructuralCachedEnd;
-   int side = resume.count > 0 ? resume.side : -1;
-   int candidate = incremental && StructuralCachedCandidate >= 0 ? StructuralCachedCandidate + 1 : -1;
-   datetime candidateTime = resume.candidateTime;
-   double extreme = resume.extreme, distance = resume.distance, meanRange = resume.meanRange;
-   int count = resume.count;
-   int highCount = resume.highCount, lowCount = resume.lowCount;
-   double highLatest = resume.highLatest, highPrevious = resume.highPrevious;
-   double lowLatest = resume.lowLatest, lowPrevious = resume.lowPrevious;
-   StructuralCheckpoint afterOldest = base;
-   if(incremental)
-      afterOldest = StructuralAfterOldest;
-   for(int bar = incremental ? 1 : oldest; bar >= 1; --bar)
+   ArrayInitialize(pivotHigh, 0.0);
+   ArrayInitialize(pivotLow, 0.0);
+   double deviation = InpZigZagDeviation * _Point;
+   double lastLowFound = 0.0, lastHighFound = 0.0;
+
+   // Phase 1 : extrêmes candidats. Seules les bougies closes participent.
+   for(int bar = rates_total - 1; bar >= 1; --bar)
    {
-      if(!MathIsValidNumber(high[bar]) || !MathIsValidNumber(low[bar])
+      if(time[bar] <= 0 || !MathIsValidNumber(high[bar]) || !MathIsValidNumber(low[bar])
          || !MathIsValidNumber(close[bar]) || high[bar] == EMPTY_VALUE
          || low[bar] == EMPTY_VALUE || close[bar] == EMPTY_VALUE
-         || high[bar] < low[bar] || close[bar] < low[bar] || close[bar] > high[bar])
+         || low[bar] <= 0.0 || high[bar] < low[bar]
+         || close[bar] < low[bar] || close[bar] > high[bar])
       {
          ReportDataIssue("données de structure invalides");
          return false;
       }
-      ++count;
-      meanRange += ((high[bar] - low[bar]) - meanRange) / count;
-      double price = side < 0 ? high[bar] : low[bar];
-      if(candidateTime == 0 || (side < 0 ? price >= extreme : price <= extreme))
+      int windowEnd = MathMin(rates_total - 1, bar + InpZigZagDepth - 1);
+      double lowest = low[bar], highest = high[bar];
+      for(int w = bar + 1; w <= windowEnd; ++w)
       {
-         candidate = bar;
-         candidateTime = time[bar];
-         extreme = price;
-         distance = MathMax(_Point, meanRange);
+         lowest = MathMin(lowest, low[w]);
+         highest = MathMax(highest, high[w]);
       }
-      else if(side < 0 ? close[bar] <= extreme - distance
-                       : close[bar] >= extreme + distance)
+      double extremum = lowest;
+      if(extremum == lastLowFound)
+         extremum = 0.0;
+      else
       {
-         StructuralDirection[bar] = side;
-         StructuralExtremeIndex[bar] = candidate;
-         if(side < 0)
-         {
-            highPrevious = highLatest;
-            highLatest = extreme;
-            if(highCount < 2) ++highCount;
-         }
+         lastLowFound = extremum;
+         if(low[bar] - extremum > deviation)
+            extremum = 0.0;
          else
-         {
-            lowPrevious = lowLatest;
-            lowLatest = extreme;
-            if(lowCount < 2) ++lowCount;
-         }
-         side = -side;
-         candidate = bar;
-         candidateTime = time[bar];
-         extreme = side < 0 ? high[bar] : low[bar];
-         distance = MathMax(_Point, meanRange);
+            for(int back = 1; back <= InpZigZagBackstep; ++back)
+            {
+               int pos = bar + back;
+               if(pos >= rates_total)
+                  break;
+               if(pivotLow[pos] != 0.0 && pivotLow[pos] > extremum)
+                  pivotLow[pos] = 0.0;
+            }
+      }
+      pivotLow[bar] = low[bar] == extremum ? extremum : 0.0;
+      extremum = highest;
+      if(extremum == lastHighFound)
+         extremum = 0.0;
+      else
+      {
+         lastHighFound = extremum;
+         if(extremum - high[bar] > deviation)
+            extremum = 0.0;
+         else
+            for(int back = 1; back <= InpZigZagBackstep; ++back)
+            {
+               int pos = bar + back;
+               if(pos >= rates_total)
+                  break;
+               if(pivotHigh[pos] != 0.0 && pivotHigh[pos] < extremum)
+                  pivotHigh[pos] = 0.0;
+            }
+      }
+      pivotHigh[bar] = high[bar] == extremum ? extremum : 0.0;
+   }
+
+   // Phase 2 : alternance sommet / creux et publication des libérations.
+   int lookFor = 0;
+   int lastLowPos = -1, lastHighPos = -1;
+   double lowValue = 0.0, highValue = 0.0;
+   double highLatest = 0.0, highPrevious = 0.0, lowLatest = 0.0, lowPrevious = 0.0;
+   int highCount = 0, lowCount = 0;
+   int stopBar = 1 + InpZigZagBackstep;
+   for(int bar = rates_total - 1; bar >= stopBar; --bar)
+   {
+      switch(lookFor)
+      {
+         case 0:
+            if(pivotHigh[bar] != 0.0)
+            {
+               highValue = pivotHigh[bar];
+               lastHighPos = bar;
+               lookFor = -1;
+            }
+            if(pivotLow[bar] != 0.0)
+            {
+               lowValue = pivotLow[bar];
+               lastLowPos = bar;
+               lookFor = 1;
+            }
+            break;
+         case 1:
+            // Le creux glisse tant qu'aucun sommet ne le fige : rien n'est publié.
+            if(pivotLow[bar] != 0.0 && pivotLow[bar] < lowValue && pivotHigh[bar] == 0.0)
+            {
+               lastLowPos = bar;
+               lowValue = pivotLow[bar];
+            }
+            if(pivotHigh[bar] != 0.0 && pivotLow[bar] == 0.0)
+            {
+               if(lastLowPos > bar)
+               {
+                  StructuralDirection[bar] = 1;
+                  StructuralExtremeIndex[bar] = lastLowPos;
+                  lowPrevious = lowLatest;
+                  lowLatest = lowValue;
+                  if(lowCount < 2) ++lowCount;
+               }
+               highValue = pivotHigh[bar];
+               lastHighPos = bar;
+               lookFor = -1;
+            }
+            break;
+         case -1:
+            if(pivotHigh[bar] != 0.0 && pivotHigh[bar] > highValue && pivotLow[bar] == 0.0)
+            {
+               lastHighPos = bar;
+               highValue = pivotHigh[bar];
+            }
+            if(pivotLow[bar] != 0.0 && pivotHigh[bar] == 0.0)
+            {
+               if(lastHighPos > bar)
+               {
+                  StructuralDirection[bar] = -1;
+                  StructuralExtremeIndex[bar] = lastHighPos;
+                  highPrevious = highLatest;
+                  highLatest = highValue;
+                  if(highCount < 2) ++highCount;
+               }
+               lowValue = pivotLow[bar];
+               lastLowPos = bar;
+               lookFor = 1;
+            }
+            break;
       }
       if(highCount >= 1) StructuralHighLatest[bar] = highLatest;
       if(highCount >= 2) StructuralHighPrevious[bar] = highPrevious;
       if(lowCount >= 1) StructuralLowLatest[bar] = lowLatest;
       if(lowCount >= 2) StructuralLowPrevious[bar] = lowPrevious;
-      if(bar == oldest)
-      {
-         afterOldest.side = side;
-         afterOldest.count = count;
-         afterOldest.meanRange = meanRange;
-         afterOldest.extreme = extreme;
-         afterOldest.distance = distance;
-         afterOldest.candidateTime = candidateTime;
-         afterOldest.highCount = highCount;
-         afterOldest.lowCount = lowCount;
-         afterOldest.highLatest = highLatest;
-         afterOldest.highPrevious = highPrevious;
-         afterOldest.lowLatest = lowLatest;
-         afterOldest.lowPrevious = lowPrevious;
-      }
    }
-   StructuralBase = base;
-   StructuralAfterOldest = afterOldest;
-   StructuralHistoryStart = time[oldest];
-   StructuralNextOldestTime = oldest > 1 ? time[oldest - 1] : 0;
-   // Cache only an unambiguous full window. Sliding or extended history falls
-   // back to the original replay and its existing rollover/rebase semantics.
-   if(oldest == rates_total - 1
-      && ArrayResize(StructuralCachedTime, rates_total) == rates_total
-      && ArrayResize(StructuralCachedHigh, rates_total) == rates_total
-      && ArrayResize(StructuralCachedLow, rates_total) == rates_total
-      && ArrayResize(StructuralCachedClose, rates_total) == rates_total)
+   // Sur les bougies non encore figées, la structure connue reste celle de la
+   // dernière bougie traitée : rien de plus récent n'est définitif.
+   for(int bar = MathMin(stopBar - 1, rates_total - 1); bar >= 1; --bar)
    {
-      for(int bar = 1; bar <= (incremental ? 1 : rates_total - 1); ++bar)
-      {
-         int slot = rates_total - bar;
-         StructuralCachedTime[slot] = time[bar];
-         StructuralCachedHigh[slot] = high[bar];
-         StructuralCachedLow[slot] = low[bar];
-         StructuralCachedClose[slot] = close[bar];
-      }
-      StructuralCachedEnd.side = side;
-      StructuralCachedEnd.count = count;
-      StructuralCachedEnd.meanRange = meanRange;
-      StructuralCachedEnd.extreme = extreme;
-      StructuralCachedEnd.distance = distance;
-      StructuralCachedEnd.candidateTime = candidateTime;
-      StructuralCachedEnd.highCount = highCount;
-      StructuralCachedEnd.lowCount = lowCount;
-      StructuralCachedEnd.highLatest = highLatest;
-      StructuralCachedEnd.highPrevious = highPrevious;
-      StructuralCachedEnd.lowLatest = lowLatest;
-      StructuralCachedEnd.lowPrevious = lowPrevious;
-      StructuralCachedCandidate = candidate;
-      StructuralCachedStart = StructuralHistoryStart;
-      StructuralCachedPoint = _Point;
-      StructuralCachedRates = rates_total;
+      if(highCount >= 1) StructuralHighLatest[bar] = highLatest;
+      if(highCount >= 2) StructuralHighPrevious[bar] = highPrevious;
+      if(lowCount >= 1) StructuralLowLatest[bar] = lowLatest;
+      if(lowCount >= 2) StructuralLowPrevious[bar] = lowPrevious;
    }
-   if(rebased)
-      Print("SilentWolf : historique de structure tronqué ; reprise depuis la première bougie disponible.");
+   StructuralCachedRates = rates_total;
+   StructuralCachedBarTime = time[1];
+   StructuralCachedPoint = _Point;
    return true;
 }
 
@@ -3434,7 +3425,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       return rates_total;
    }
 
-   if(!BuildStructuralSwings(rates_total, time, high, low, close))
+   if(!BuildStructuralSwings(rates_total, time, high, low, close, fullRecalculation))
    {
       SignalsDirty = true;
       SignalReadyBuffer[1] = 0.0;
