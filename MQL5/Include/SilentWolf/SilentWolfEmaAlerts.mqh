@@ -3,9 +3,10 @@ string SwEmaAlertPendingMessage = "";
 datetime SwEmaAlertPendingBar = 0;
 
 // Alerte EMA : les 3 EMA alignées (ordre ET pentes) sur la dernière bougie
-// close, ET cette même bougie formant un marubozu de même sens. Ce n'est plus
-// un changement de pente qui déclenche l'alerte, mais la conjonction des deux,
-// avec les mêmes seuils que la géométrie marubozu des signaux.
+// close ET PAS sur la précédente — un alignement neuf —, cette même bougie
+// formant un marubozu de même sens. Ce n'est plus un changement de pente qui
+// déclenche l'alerte, mais la conjonction des trois conditions, avec les mêmes
+// seuils que la géométrie marubozu des signaux.
 // direction vaut 1, -1, ou 0 lorsque la condition n'est pas réunie. La
 // fonction ne renvoie faux que si les données manquent : l'alerte est alors
 // retentée plutôt que perdue.
@@ -24,6 +25,14 @@ bool SwReadEmaAlertSignal(int &direction)
          return true;
       side = -1;
    }
+   // Alignement neuf : non aligné dans ce sens sur la bougie précédente. Même
+   // règle que la deuxième forme de signal, pour que l'alerte et le signal
+   // décrivent le même événement.
+   int before = SwEmaAlignment(side, 2);
+   if(before < 0)
+      return false;
+   if(before == 1)
+      return true;
    MqlRates bars[];
    ArraySetAsSeries(bars, true);
    if(CopyRates(_Symbol, _Period, 1, 1, bars) != 1)

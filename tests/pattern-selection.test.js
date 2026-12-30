@@ -35,8 +35,6 @@ for (const path of [
       "((continuationSwing = 1), cfg.swingOk)"],
     [/FindSingleMarubozu\(patternIndex, open, high, low, close, marubozuDirection\)/,
       "((marubozuDirection = 1), cfg.marubozu)"],
-    [/FindPatternSwingDirection\(patternIndex, patternLength,\s*rates_total, high, low,\s*marubozuSwing\)/,
-      "((marubozuSwing = 1), cfg.swingOk)"],
     [/IsConfirmedSignalCandidate\(confirmationIndex, rates_total, time,\s*open, high, low, close,\s*applyStopCheck, patternIndex,\s*patternLength,\s*direction, patternName,\s*(?:fusedShape|pinShape|unclassifiedShape|unusedShape|marubozuShape), stopPrice\)/g, "candidate(patternName, patternLength)"],
   ];
   for (const [pattern, replacement] of substitutions) {
@@ -117,8 +115,8 @@ for (const path of [
     "an existing pattern keeps precedence over the marubozu");
   assert.equal(run({ marubozu: true, accepted: ["Marubozu"] }, false), false,
     "a marubozu is not an exit candidate");
-  assert.equal(run({ marubozu: true, swingOk: false, accepted: ["Marubozu"] }), false,
-    "the marubozu must agree with the structural swing");
+  assert.equal(run({ marubozu: true, swingOk: false, accepted: ["Marubozu"] }), true,
+    "la deuxième forme de signal n'exige aucun sommet ni creux structurel");
   assert.equal(run({ other: true, accepted: ["Continuation : gap"] }, false), false);
 
   let patternCode = extract(source, "FindPattern")
@@ -252,11 +250,21 @@ for (const path of [
   // Trois géométries exclusives : continuation nommée, marubozu, pin bar.
   assert.match(candidateCode, /if\s*\(\s*!continuation\s*&&\s*!marubozu\s*\n\s*&&\s*!IsConfirmedPinBar\(/);
   assert.match(candidateCode, /bool marubozu = patternName == "Marubozu";/);
-  // Le marubozu n'est accepté que lorsque les 3 EMA sont alignées, et jamais
+  // Le marubozu n'est accepté que sur un alignement NEUF des 3 EMA, et jamais
   // en détection de sortie.
   assert.match(candidateCode,
     /if\(!applyStopCheck\s*\n\s*\|\| !IsMarubozuCandle\(patternIndex, patternLength, direction,/);
-  assert.match(candidateCode, /int marubozuEma = SwEmaAlignment\(direction, confirmationIndex\);/);
+  assert.match(candidateCode, /int alignedNow = SwEmaAlignment\(direction, patternIndex\);/);
+  assert.match(candidateCode,
+    /int alignedBefore = SwEmaAlignment\(direction, patternIndex \+ 1\);/);
+  assert.match(candidateCode, /if\(alignedNow == 0 \|\| alignedBefore == 1\)/,
+    "un alignement déjà en place ne redonne pas de signal");
+  // La deuxième forme ne passe par aucun contrôle de swing structurel.
+  const findCode = extract(source, "FindConfirmedSignal");
+  const marubozuBranch = findCode.slice(findCode.indexOf("int marubozuDirection = 0;"));
+  assert.doesNotMatch(marubozuBranch, /FindPatternSwingDirection/,
+    "la deuxième forme de signal ignore la structure ZigZag");
+  assert.match(marubozuBranch, /CandidatePatternFound = true;/);
   assert(!candidateCode.includes("IsInsideBarName("));
   console.log(path + ": pattern selection cases passed");
 }

@@ -2015,8 +2015,9 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
       CandidateRejection = REJECT_SWING;
       return false;
    }
-   // Le marubozu a sa propre géométrie, sans mèche dominante, et n'est accepté
-   // que lorsque les 3 EMA sont alignées (pente et ordre). Comme pour les
+   // DEUXIÈME FORME DE SIGNAL : un marubozu qui confirme un alignement NEUF
+   // des 3 EMA. Géométrie sans mèche dominante, et aucune exigence de sommet
+   // ni de creux structurel, contrairement à la première forme. Comme les
    // continuations, il est refusé en détection de sortie (applyStopCheck faux).
    bool marubozu = patternName == "Marubozu";
    if(marubozu)
@@ -2028,14 +2029,18 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
          CandidateRejection = REJECT_GEOMETRY;
          return false;
       }
-      int marubozuEma = SwEmaAlignment(direction, confirmationIndex);
-      if(marubozuEma < 0)
+      // Les 3 EMA alignées sur la bougie du marubozu et NON alignées sur la
+      // précédente : c'est l'alignement neuf que le marubozu confirme. Un
+      // alignement déjà en place ne redonne pas de signal à chaque marubozu.
+      int alignedNow = SwEmaAlignment(direction, patternIndex);
+      int alignedBefore = SwEmaAlignment(direction, patternIndex + 1);
+      if(alignedNow < 0 || alignedBefore < 0)
       {
-         SwConvergenceDataFailure("EMA du marubozu", confirmationIndex, false);
+         SwConvergenceDataFailure("EMA du marubozu", patternIndex, false);
          CandidateRejection = REJECT_DATA;
          return false;
       }
-      if(marubozuEma == 0)
+      if(alignedNow == 0 || alignedBefore == 1)
       {
          CandidateRejection = REJECT_GEOMETRY;
          return false;
@@ -2263,9 +2268,11 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
          return true;
       }
    }
-   // Dernier recours : marubozu d'une seule bougie, dans le sens du swing.
-   // Placé après les autres recherches pour ne pré-empter aucun pattern
-   // fusionné existant : il n'ajoute des signaux que là où il n'y en avait pas.
+   // DEUXIÈME FORME DE SIGNAL : marubozu confirmant un alignement neuf des 3
+   // EMA. Elle n'exige AUCUN sommet ni creux structurel, à la différence de
+   // toutes les recherches ci-dessus. Placée en dernier pour ne pré-empter
+   // aucun pattern existant : elle n'ajoute des signaux que là où la première
+   // forme n'en produit aucun.
    int marubozuDirection = 0;
    if(applyStopCheck
       && FindSingleMarubozu(patternIndex, open, high, low, close, marubozuDirection))
@@ -2274,18 +2281,10 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
       direction = marubozuDirection;
       patternLength = 1;
       patternName = "Marubozu";
-      int marubozuSwing;
       string marubozuShape;
-      bool marubozuSwingMatches = FindPatternSwingDirection(patternIndex, patternLength,
-                                                            rates_total, high, low,
-                                                            marubozuSwing)
-                                  && marubozuSwing == direction;
-      if(!marubozuSwingMatches)
-         CandidateRejection = REJECT_SWING;
-      if(marubozuSwingMatches
-         && IsConfirmedSignalCandidate(confirmationIndex, rates_total, time, open, high, low, close,
-                                       applyStopCheck, patternIndex, patternLength,
-                                       direction, patternName, marubozuShape, stopPrice))
+      if(IsConfirmedSignalCandidate(confirmationIndex, rates_total, time, open, high, low, close,
+                                    applyStopCheck, patternIndex, patternLength,
+                                    direction, patternName, marubozuShape, stopPrice))
       {
          signalPatternIndex = patternIndex;
          return true;

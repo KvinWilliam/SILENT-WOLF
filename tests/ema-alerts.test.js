@@ -24,10 +24,11 @@ function runtime() {
     _Symbol: "EURUSD", _Period: 1, TIME_DATE: 1, TIME_MINUTES: 2,
     current: 200, closed: 100, accepted: true, messages: [], warnings: [],
     resultDirection: 0,
-    // 1 alignées à la hausse, -1 à la baisse, 0 non alignées.
-    alignment: 1, alignmentFails: false, marubozu: true, rates: [],
-    SwEmaAlignment: direction =>
-      c.alignmentFails ? -1 : (direction === c.alignment ? 1 : 0),
+    // 1 alignées à la hausse, -1 à la baisse, 0 non alignées. `alignment`
+    // vaut pour la bougie close, `alignmentBefore` pour la précédente.
+    alignment: 1, alignmentBefore: 0, alignmentFails: false, marubozu: true, rates: [],
+    SwEmaAlignment: (direction, shift) => c.alignmentFails ? -1
+      : (direction === (shift === 1 ? c.alignment : c.alignmentBefore) ? 1 : 0),
     SwIsMarubozuGeometry: (open, high, low, close, direction) =>
       c.marubozu && direction === c.alignment,
     MathIsValidNumber: Number.isFinite,
@@ -82,12 +83,18 @@ test("EMA alert fires only on aligned EMAs plus a marubozu", () => {
   nextBar(c);
   assert.equal(c.messages.length, 1, "un marubozu de sens opposé ne déclenche pas");
 
+  // Alignement déjà en place sur la bougie précédente : ce n'est plus neuf.
+  c.SwIsMarubozuGeometry = () => true;
+  c.alignmentBefore = 1;
+  nextBar(c);
+  assert.equal(c.messages.length, 1, "un alignement déjà en place ne déclenche pas");
+  c.alignmentBefore = 0;
+
   // Vente : symétrique.
   c.alignment = -1;
-  c.SwIsMarubozuGeometry = () => true;
   nextBar(c);
   assert.equal(c.messages.length, 2);
-  assert.match(c.messages[1], /EMA alignées \+ marubozu : EURUSD \(M5\), BAISSIER, clôture 700/);
+  assert.match(c.messages[1], /EMA alignées \+ marubozu : EURUSD \(M5\), BAISSIER, clôture 800/);
 });
 
 test("EMA alert retries missing data and a full notification queue", () => {
@@ -136,6 +143,8 @@ test("the EMA alert no longer fires on a slope change alone", () => {
     "l'ancien état par pente n'est plus construit");
   assert.match(source, /SwEmaAlignment\(1, 1\)/);
   assert.match(source, /SwEmaAlignment\(-1, 1\)/);
+  assert.match(source, /int before = SwEmaAlignment\(side, 2\);/,
+    "l'alignement doit être neuf");
   assert.match(source, /SwIsMarubozuGeometry\(bars\[0\]\.open, bars\[0\]\.high, bars\[0\]\.low, bars\[0\]\.close, side\)/);
 });
 
