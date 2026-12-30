@@ -26,6 +26,14 @@ enum ENUM_STOP_BUFFER_MODE
    STOP_BUFFER_ATR = 1
 };
 
+enum ENUM_SW_VWAP_ANCHOR
+{
+   SW_VWAP_ANCHOR_AUTO    = 0, // Auto : selon l'unité de temps du graphique
+   SW_VWAP_ANCHOR_DAILY   = 1, // Jour : scalping et intraday
+   SW_VWAP_ANCHOR_WEEKLY  = 2, // Semaine : swing court
+   SW_VWAP_ANCHOR_MONTHLY = 3  // Mois : swing
+};
+
 enum ENUM_REJECTION_REASON
 {
    REJECT_NONE = 0,
@@ -72,6 +80,7 @@ input double InpMarubozuWickRatio    = 0.10;     // Marubozu : mèche maxi / amp
 input int    InpZigZagDepth          = 12;       // ZigZag : fenêtre de recherche des extrêmes, en bougies
 input int    InpZigZagDeviation      = 5;        // ZigZag : écart minimal, en points
 input int    InpZigZagBackstep       = 0;        // ZigZag : dégroupement des extrêmes voisins (0 = publication immédiate)
+input ENUM_SW_VWAP_ANCHOR InpVwapAnchor = SW_VWAP_ANCHOR_AUTO; // VWAP : ancrage de la séance
 input bool   InpRejectIfStopTouched  = true;     // C3 : invalider si la confirmation touche le stop
 input bool   InpRequireCloseBeyondPattern = true; // C4 : clôture au-delà du pattern, tous types
 input double InpMinRangeAtr          = 0.0;      // C6 : range mini de la pin bar en ATR (0 = off)
@@ -397,6 +406,52 @@ datetime SwElderPowerSignalTime = 0;
 int SwElderPowerSignalDirection = 0, SwElderPowerPatternLength = 0;
 string SwElderPowerSignalName = "", SwElderPowerCached = "";
 
+// Ancrage du VWAP de séance. L'indicateur ne connaît pas le style du trader ;
+// il le déduit de l'unité de temps du graphique, seul indice observable.
+// AUTO applique :
+//   M1 à H1        scalping et intraday -> jour    (24 à 1440 bougies cumulées)
+//   H2 et H3       swing court          -> semaine (40 à 60 bougies)
+//   H6 et au-delà  swing                -> mois    (44 à 88 bougies)
+// Le seuil n'est pas arbitraire. Avec un ancrage journalier, H6 ne cumulerait
+// que 4 bougies, H8 trois et H12 deux : le VWAP y vaudrait presque le prix
+// typique de la bougie courante et ne filtrerait plus rien. Les trois valeurs
+// manuelles forcent l'ancrage quelle que soit l'unité de temps.
+int SwVwapAnchorMode()
+{
+   if(InpVwapAnchor != SW_VWAP_ANCHOR_AUTO)
+      return (int)InpVwapAnchor;
+   int seconds = PeriodSeconds(_Period);
+   // PeriodSeconds renvoie 0 sur une période inconnue ; l'ancrage journalier
+   // sert alors de repli, c'est le comportement historique de l'indicateur.
+   if(seconds <= 3600) return SW_VWAP_ANCHOR_DAILY;
+   if(seconds <= 10800) return SW_VWAP_ANCHOR_WEEKLY;
+   return SW_VWAP_ANCHOR_MONTHLY;
+}
+
+// Identifiant de la séance qui ancre le VWAP : il change exactement au début
+// de chaque séance. Renvoie -1 lorsque l'horodatage ne peut pas être converti ;
+// un identifiant réel est toujours positif, les horodatages nuls ou négatifs
+// étant refusés en amont.
+long SwVwapAnchorKey(const datetime barTime, const int mode)
+{
+   long day = (long)barTime / 86400;
+   if(mode == SW_VWAP_ANCHOR_DAILY) return day;
+   // Le 1er janvier 1970 était un jeudi : décaler de 4 jours place le début de
+   // semaine sur le dimanche plutôt que sur le jeudi de l'époque Unix.
+   if(mode == SW_VWAP_ANCHOR_WEEKLY) return (day + 4) / 7;
+   MqlDateTime parts;
+   if(!TimeToStruct(barTime, parts)) return -1;
+   return (long)parts.year * 12 + parts.mon;
+}
+
+string SwVwapAnchorText()
+{
+   int mode = SwVwapAnchorMode();
+   string name = mode == SW_VWAP_ANCHOR_WEEKLY ? "semaine"
+                 : (mode == SW_VWAP_ANCHOR_MONTHLY ? "mois" : "jour");
+   return InpVwapAnchor == SW_VWAP_ANCHOR_AUTO ? name + " (auto)" : name;
+}
+
 string SwElderPowerText()
 {
    if(LatestSignalTime <= 0)
@@ -481,6 +536,7 @@ string SwForceIndexTradePlanTooltip()
           + " | SL initial : " + PriceText(LatestStopPrice)
           + " | TP indicatif à 2R : " + TakeProfitText()
           + " | MONTANT TP MIN : estimation au volume minimum, hors commission et swap."
+          + " | VWAP ancré sur : " + SwVwapAnchorText()
           + " | Les FI utilisent le volume de ticks.";
 }
 
@@ -616,6 +672,7 @@ double SwVwapValue[];
 double SwVwapClose[];
 int SwVwapCachedRates = 0;
 datetime SwVwapCachedBarTime = 0;
+int SwVwapCachedAnchor = -1;
 
 double SwSessionVwapAt(const int shift)
 {
@@ -1274,30 +1331,34 @@ bool FindPattern(const int i, const int rates_total,
    return false;
 }
 
-// Un seul passage chronologique ; le cumul repart à chaque nouveau jour
-// serveur. Seules les bougies closes sont renseignées.
+// Un seul passage chronologique ; le cumul repart au début de chaque séance
+// d'ancrage, jour, semaine ou mois selon SwVwapAnchorMode. Seules les bougies
+// closes sont renseignées.
 bool BuildSessionVwap(const int rates_total, const datetime &time[], const double &high[],
                       const double &low[], const double &close[], const long &tick_volume[],
                       const bool fullRecalculation)
 {
    if(rates_total < 2)
       return false;
+   int anchorMode = SwVwapAnchorMode();
    // Le cache ne compare pas chaque bougie close, contrairement aux swings
    // structurels : une correction d'historique n'est pas notifiée ici, donc
    // tout recalcul complet reconstruit la série plutôt que de la réutiliser.
+   // Un changement d'ancrage invalide le cache : la série entière change.
    if(!fullRecalculation && SwVwapCachedRates == rates_total
-      && SwVwapCachedBarTime == time[1]
+      && SwVwapCachedBarTime == time[1] && SwVwapCachedAnchor == anchorMode
       && ArraySize(SwVwapValue) == rates_total && ArraySize(SwVwapClose) == rates_total)
       return true;
    SwVwapCachedRates = 0;
    SwVwapCachedBarTime = 0;
+   SwVwapCachedAnchor = -1;
    if(ArrayResize(SwVwapValue, rates_total) != rates_total
       || ArrayResize(SwVwapClose, rates_total) != rates_total)
       return false;
    ArrayInitialize(SwVwapValue, EMPTY_VALUE);
    ArrayInitialize(SwVwapClose, EMPTY_VALUE);
-   long day = 0;
-   bool dayKnown = false;
+   long anchor = 0;
+   bool anchorKnown = false;
    double priceVolume = 0.0, volume = 0.0;
    for(int bar = rates_total - 1; bar >= 1; --bar)
    {
@@ -1309,11 +1370,16 @@ bool BuildSessionVwap(const int rates_total, const datetime &time[], const doubl
          ReportDataIssue("données VWAP invalides");
          return false;
       }
-      long barDay = (long)time[bar] / 86400;
-      if(!dayKnown || barDay != day)
+      long barAnchor = SwVwapAnchorKey(time[bar], anchorMode);
+      if(barAnchor < 0)
       {
-         day = barDay;
-         dayKnown = true;
+         ReportDataIssue("horodatage VWAP invalide");
+         return false;
+      }
+      if(!anchorKnown || barAnchor != anchor)
+      {
+         anchor = barAnchor;
+         anchorKnown = true;
          priceVolume = 0.0;
          volume = 0.0;
       }
@@ -1331,6 +1397,7 @@ bool BuildSessionVwap(const int rates_total, const datetime &time[], const doubl
    }
    SwVwapCachedRates = rates_total;
    SwVwapCachedBarTime = time[1];
+   SwVwapCachedAnchor = anchorMode;
    return true;
 }
 
