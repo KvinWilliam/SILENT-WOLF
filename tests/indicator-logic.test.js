@@ -210,6 +210,7 @@ for (const path of paths) {
     SwLatestDiv14: "n/d",
     DoubleToString: (value, digits) => value.toFixed(digits),
     TableLabelCellText: () => "LABEL",
+    SwVwapText: () => "HAUSSIER (jour)",
     PriceText: value => value === Infinity ? "n/d" : String(value),
     SwEma: [0, 1, 2], SwRsi7: [0], SwRsi14: [1],
     INVALID_HANDLE: -1, SwNextHandleRetry: 60, TimeLocal: () => 0,
@@ -367,15 +368,20 @@ for (const path of paths) {
     { index: -1, time: 0, direction: 0, status: "--" });
   assert.deepEqual(runSelection(source, { 1: recent }, { 1: "ACTIF" }, -1, {}, false),
     { index: 1, time: 99, direction: -1, status: "ACTIF" });
-  assert.deepEqual(Array.from({ length: 14 }, (_, i) => context.TableFieldForRow(i + 1)),
-    [0, 1, 2, 15, 10, 13, 3, 4, 5, 6, 7, 8, 9, 14]);
+  // La rubrique VWAP (champ 11) suit TENDANCE EMA : les lignes suivantes sont
+  // decalees d'un rang.
+  assert.deepEqual(Array.from({ length: 15 }, (_, i) => context.TableFieldForRow(i + 1)),
+    [0, 1, 2, 15, 10, 11, 13, 3, 4, 5, 6, 7, 8, 9, 14]);
+  assert.equal(context.TableFieldForRow(0), -1, "l'en-tete ne porte aucun champ");
+  assert.equal(context.TableFieldForRow(16), -1, "au-dela de la derniere ligne, aucun champ");
   context._Digits = 2;
   context.SwRefreshInfo();
   assert.equal(context.TableLabelCellText(context.TableFieldForRow(4)), "STATUT");
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(6)), "LECTURE ELDER RAY");
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(14)), "LECTURE FI (MT5)");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(6)), "VWAP");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(7)), "LECTURE ELDER RAY");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(15)), "LECTURE FI (MT5)");
   assert.equal(context.TableLabelCellText(6), "TP");
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(11)), "MONTANT TP MIN");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(12)), "MONTANT TP MIN");
   context.LatestSignalTime = 100;
   context.TIME_DATE = 1;
   context.TIME_MINUTES = 2;
@@ -386,22 +392,28 @@ for (const path of paths) {
   assert.equal(context.TableCellText(4, 1), "TENDANCE INVERSE");
   context.LatestTakeProfitAmount = 3;
   context.RiskText = value => value === Infinity ? "n/d" : value.toFixed(2);
-  assert.equal(context.TableCellText(11, 1), "3.00", "the panel displays the estimated TP amount");
+  assert.equal(context.TableCellText(12, 1), "3.00", "the panel displays the estimated TP amount");
   context.LatestSignalTime = 0;
   context.SwElderPowerText = () => "AUCUN";
   context.SwForceIndexText = () => "AUCUN";
   assert.equal(context.SwLatestDivergence, "AUCUN");
-  assert.equal(context.TableCellText(6, 1), "AUCUN");
-  assert.equal(context.TableCellText(13, 1), "AUCUN");
+  assert.equal(context.TableCellText(7, 1), "AUCUN");
   assert.equal(context.TableCellText(14, 1), "AUCUN");
+  assert.equal(context.TableCellText(15, 1), "AUCUN");
   context.SwForceIndexText = () => "2: HAUSSIER | 13: BAISSIER";
-  assert.equal(context.TableCellText(14, 1), "2: HAUSSIER | 13: BAISSIER");
+  assert.equal(context.TableCellText(15, 1), "2: HAUSSIER | 13: BAISSIER");
+  // La rubrique VWAP reste lisible sans signal, comme TENDANCE EMA.
+  assert.equal(context.TableCellText(6, 1), "HAUSSIER (jour)",
+    "la rubrique VWAP affiche le cote de la cloture et l'ancrage");
+  context.SwVwapText = () => "n/d";
+  assert.equal(context.TableCellText(6, 1), "n/d", "un VWAP indisponible s'affiche n/d");
+  context.SwVwapText = () => "HAUSSIER (jour)";
   assert.equal(context.TableUppercaseText("Étoile filante"), "ÉTOILE FILANTE");
   assert.equal(context.TakeProfitText(), "110.00", "the panel displays the single 2R target");
   context.LatestTakeProfit1 = Infinity;
   assert.equal(context.TakeProfitText(), "n/d", "an unavailable target is displayed as n/d");
   context.LatestTakeProfit1 = 110;
-  assert.match(source, /const int FieldCount\s*=\s*14;/);
+  assert.match(source, /const int FieldCount\s*=\s*15;/);
   assert.doesNotMatch(source, /SwForceDivergence|SwForceIndexPlanLabel|TableSignalStatus(?:Text|Detail)|DIVERGENCE FI|ETAT THEORIQUE/);
   const calculate = extract(source, "OnCalculate");
   assert.doesNotMatch(calculate, /UpdateAutoLiquidity|UpdateSweepLines|UpdateSignalLiquidity|UpdateEqualLiquidityLinesCached|UpdateSwingSweepMarkers/);
@@ -424,18 +436,18 @@ for (const path of paths) {
   assert.match(calculate, /SwRead\(SwRsi14\[0\], confirmationIndex, rsi14\)/);
   assert.equal(context.TableCellText(5, 1), "50: HAUSSIER - 100: HAUSSIER - 200: HAUSSIER");
   assert.equal(context.TableCellText(1, 1), "--");
-  assert.equal(context.TableCellText(8, 1), "--");
-  assert.equal(context.TableCellText(10, 1), "--");
+  assert.equal(context.TableCellText(9, 1), "--");
+  assert.equal(context.TableCellText(11, 1), "--");
   Object.assign(context, {
     LatestSignalTime: 123, LatestStopPrice: 117400.00, LatestSignalDirection: -1,
     LatestEntry1Price: 117300.00, LatestTakeProfit1: 115500.00,
     LatestLiquidityStop: "Intact SELLER 117695.31", LatestLiquidityTarget: "Jour L 116898.25",
   });
-  assert.equal(context.TableCellText(8, 1), "117400");
-  assert.equal(context.TableCellText(10, 1), "115500.00");
+  assert.equal(context.TableCellText(9, 1), "117400");
+  assert.equal(context.TableCellText(11, 1), "115500.00");
   context.LatestSignalDirection = 1;
   context.LatestLiquidityStop = "Intact BUYER 100.00";
-  assert.equal(context.TableCellText(8, 1), "117400");
+  assert.equal(context.TableCellText(9, 1), "117400");
   // Le VWAP de séance est un filtre interne : aucun buffer tracé, mais la
   // clôture de confirmation doit se trouver du côté du signal.
   assert.match(source, /double vwap = SwSessionVwapAt\(confirmationIndex\);/);

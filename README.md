@@ -84,6 +84,10 @@ Sur un graphique Bid, le stop acheteur reste sous le creux du pattern. Le stop v
 
 **TENDANCE EMA** affiche la pente des EMA 50, 100 et 200 sur les deux dernières bougies clôturées ; elle ne décrit pas leur ordre relatif. Le filtre du signal vérifie à la fois cet ordre et les pentes à sa propre bougie de confirmation, et non à la bougie actuelle.
 
+**VWAP** affiche le côté de la dernière clôture par rapport au VWAP et l'ancrage utilisé, par exemple `HAUSSIER (jour)` ou `BAISSIER (semaine (auto))`. `NEUTRE` signale une clôture exactement sur le VWAP, qui ne valide aucun sens. `n/d` signale un VWAP indisponible, par exemple une séance encore sans aucun tick. Comme **TENDANCE EMA** et **LECTURE ELDER RAY**, c'est une rubrique de contexte : elle décrit la dernière bougie clôturée, alors que le filtre du signal s'applique à la bougie de confirmation de ce signal. Les deux peuvent donc différer.
+
+Aucun filtre n'est facultatif et aucun paramètre ne permet d'en désactiver un : **VWAP, Force Index, EMA, Elder Ray et divergence RSI doivent tous concorder avec le sens du signal, sinon aucun signal n'est émis.** Le premier filtre en désaccord arrête la chaîne.
+
 Les rectangles de sessions Forex utilisent l'historique M5, y compris sur les graphiques d'unités supérieures ; ils nécessitent que cet historique soit disponible.
 Les sessions récentes sont actualisées toutes les cinq secondes ; les sessions plus anciennes sont actualisées à chaque nouvelle bougie M5. Les handles RSI et EMA indisponibles sont retentés au plus une fois toutes les cinq secondes.
 

@@ -180,7 +180,7 @@ bool ReplayPreviousSignalKnown = true;
 datetime EntryAlertArmedBarTime = 0;       // C-R1
 
 // C12: field indexes determine panel rows and colorization.
-const int FieldCount     = 14;
+const int FieldCount     = 15;
 double LatestTakeProfit1 = EMPTY_VALUE;
 ENUM_REJECTION_REASON CandidateRejection = REJECT_NONE;
 bool CandidatePatternFound = false;
@@ -717,6 +717,21 @@ double SwSessionVwapCloseAt(const int shift)
    if(shift < 1 || shift >= ArraySize(SwVwapClose))
       return EMPTY_VALUE;
    return SwVwapClose[shift];
+}
+
+// Lecture VWAP de la derniere bougie close : cote de la cloture par rapport au
+// VWAP, et ancrage utilise. Rubrique de contexte, affichee meme sans signal.
+// NEUTRE signale une cloture exactement sur le VWAP, qui ne valide aucun sens.
+string SwVwapText()
+{
+   double vwap = SwSessionVwapAt(1);
+   double vwapClose = SwSessionVwapCloseAt(1);
+   if(vwap == EMPTY_VALUE || vwapClose == EMPTY_VALUE
+      || !MathIsValidNumber(vwap) || !MathIsValidNumber(vwapClose))
+      return "n/d";
+   string side = vwapClose > vwap ? "HAUSSIER"
+                 : (vwapClose < vwap ? "BAISSIER" : "NEUTRE");
+   return side + " (" + SwVwapAnchorText() + ")";
 }
 
 // Alignement des 3 EMA : pente ET ordre dans le sens du signal. Trois états
@@ -2598,15 +2613,30 @@ int TableSectionRowCount()
    return visibleFields + 1;
 }
 
+// Ordre d'affichage des rubriques, une par ligne. La ligne 0 est l'en-tete et
+// ne porte aucun champ. Table explicite plutot qu'arithmetique : inserer une
+// rubrique revient a inserer une ligne ici.
 int TableFieldForRow(const int row)
 {
-   if(row == 4) return 15;
-   int index = row > 4 ? row - 1 : row;
-   if(index == 4) return 10;
-   if(index == 5) return 13;
-   if(index == 13) return 14;
-   if(index >= 10 && index <= 12) return index - 3;
-   return index >= 6 && index <= 9 ? index - 3 : index - 1;
+   switch(row)
+   {
+      case 1: return 0;   // CONFIRMATION
+      case 2: return 1;   // SETUP
+      case 3: return 2;   // SENS
+      case 4: return 15;  // STATUT
+      case 5: return 10;  // TENDANCE EMA
+      case 6: return 11;  // VWAP
+      case 7: return 13;  // LECTURE ELDER RAY
+      case 8: return 3;   // ENTREE
+      case 9: return 4;   // STOP
+      case 10: return 5;  // RISQUE MIN
+      case 11: return 6;  // TP
+      case 12: return 7;  // MONTANT TP MIN
+      case 13: return 8;  // RSI
+      case 14: return 9;  // DIVERGENCE RSI
+      case 15: return 14; // LECTURE FI (MT5)
+   }
+   return -1;
 }
 
 int TableColumnWidth(const int section, const int column)
@@ -2688,6 +2718,7 @@ string TableLabelCellText(const int field)
    if(field == 8) return "RSI " + SwTimeframeName();
    if(field == 9) return "DIVERGENCE RSI";
    if(field == 10) return "TENDANCE EMA";
+   if(field == 11) return "VWAP";
    if(field == 13) return "LECTURE ELDER RAY";
    if(field == 14) return "LECTURE FI (MT5)";
    if(field == 15) return "STATUT";
@@ -2890,6 +2921,7 @@ string TableCellText(const int row, const int column)
    int field = TableFieldForRow(row);
    if(column == 0) return TableLabelCellText(field);
    if(field == 10) return SwCurrentTrend;
+   if(field == 11) return SwVwapText();
    if(field == 13) return SwElderPowerText();
    if(field == 14) return SwForceIndexText();
    if(field == 15) return SwSignalTrendStatus;
