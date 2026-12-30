@@ -219,8 +219,11 @@ for (const path of [
   assert(inputs.includes("InpInternalVisualAlerts"));
   assert(inputs.includes("InpElderEmaPeriod"));
   assert(!inputs.includes("InpPiercingBeforeHarami"));
-  const structure = inputs.indexOf("InpStructureBreakMode");
-  assert.deepEqual(inputs.slice(structure, structure + 4), ["InpStructureBreakMode", "InpForceIndexShortPeriod", "InpForceIndexTrendPeriod", "InpInternalReplayFrom"]);
+  assert(!inputs.includes("InpStructureBreakMode"));
+  assert(!inputs.some(name => name.indexOf("InpSMV") === 0),
+    "les paramètres Smart Money Vision sont retirés");
+  const elder = inputs.indexOf("InpElderEmaPeriod");
+  assert.deepEqual(inputs.slice(elder, elder + 4), ["InpElderEmaPeriod", "InpForceIndexShortPeriod", "InpForceIndexTrendPeriod", "InpInternalReplayFrom"]);
   assert.match(indicator, /input string InpAlertTimeframes\s*=\s*"ALL"/);
   assert.match(indicator, /if\(InpInternalBufferOnly\)\s*return INIT_SUCCEEDED;[\s\S]*?if\(!InitMultiAlerts\(\)\)/);
   const onInit = indicator.slice(indicator.indexOf("int OnInit()"), indicator.indexOf("int OnCalculate("));

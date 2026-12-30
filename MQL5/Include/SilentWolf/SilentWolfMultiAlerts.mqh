@@ -900,7 +900,7 @@ bool PrepareMultiAlertParameters()
       return false;
    }
    path = StringSubstr(path, position + StringLen(root));
-   if(path == "" || ArrayResize(MultiAlertParameters, 43) != 43)
+   if(path == "" || ArrayResize(MultiAlertParameters, 42) != 42)
    {
       ArrayResize(MultiAlertParameters, 0);
       MultiAlertWarning("copie des paramètres impossible.");
@@ -948,7 +948,6 @@ bool PrepareMultiAlertParameters()
    SW_READER_STRING(InpAlertTimeframes)
    SW_READER_INT(true, TYPE_BOOL)
    SW_READER_INT(InpElderEmaPeriod, TYPE_INT)
-   SW_READER_INT(InpStructureBreakMode, TYPE_INT)
    SW_READER_STRING("")
    SW_READER_INT(InpForceIndexShortPeriod, TYPE_INT)
    SW_READER_INT(InpForceIndexTrendPeriod, TYPE_INT)

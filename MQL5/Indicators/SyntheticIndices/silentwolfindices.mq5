@@ -26,12 +26,6 @@ enum ENUM_STOP_BUFFER_MODE
    STOP_BUFFER_ATR = 1
 };
 
-enum ENUM_SW_STRUCTURE_BREAK_MODE
-{
-   SW_STRUCTURE_BREAK_CLOSE = 0,
-   SW_STRUCTURE_BREAK_WICK = 1
-};
-
 enum ENUM_REJECTION_REASON
 {
    REJECT_NONE = 0,
@@ -97,18 +91,10 @@ input bool   InpAutoCompactTable        = true;  // Adapter le nombre de lignes 
 input string InpAlertTimeframes         = "ALL"; // ALL ou liste séparée par des virgules (M5,H1)
 input bool   InpInternalVisualAlerts    = false; // Réservé aux instances internes d'alerte
 input int    InpElderEmaPeriod          = 13;
-input ENUM_SW_STRUCTURE_BREAK_MODE InpStructureBreakMode = SW_STRUCTURE_BREAK_CLOSE;
 input group "Force Index (Elder)"
 input int InpForceIndexShortPeriod = 2;  // EMA court terme, Force Index sur volume tick
 input int InpForceIndexTrendPeriod = 13; // EMA intermédiaire, Force Index sur volume tick
 input datetime InpInternalReplayFrom = 0; // Réservé aux lecteurs internes
-input group "Contexte Smart Money Vision"
-input ENUM_TIMEFRAMES InpSMVHigherTimeframe = PERIOD_CURRENT; // PERIOD_CURRENT = auto
-input int InpSMVAutoHigherTimeframeMultiple = 4;
-input int InpSMVPivotBars = 2;
-input int InpSMVRetracementMaxPercent = 20;
-input int InpSMVLookbackBars = 300;
-
 double BullishBuffer[];
 double BearishBuffer[];
 double SignalReadyBuffer[];
@@ -118,8 +104,6 @@ int StructuralDirection[];
 int StructuralExtremeIndex[];
 double StructuralHighLatest[], StructuralHighPrevious[];
 double StructuralLowLatest[], StructuralLowPrevious[];
-#include "../../Include/SilentWolf/SilentWolfMarketStructure.mqh"
-#include "../../Include/SilentWolf/SilentWolfSMVContext.mqh"
 #include "../../Include/SilentWolf/SilentWolfLegacyCleanup.mqh"
 int StructuralReleaseOverride = -1;
 int StructuralCachedRates = 0;
@@ -497,9 +481,7 @@ string SwForceIndexTradePlanTooltip()
           + " | SL initial : " + PriceText(LatestStopPrice)
           + " | TP indicatif à 2R : " + TakeProfitText()
           + " | MONTANT TP MIN : estimation au volume minimum, hors commission et swap."
-          + " | Contexte structure LTF/HTF et range 80/20 : "
-          + LatestMarketStructure + " / " + LatestMarketStructureRange
-          + ". Les FI utilisent le volume de ticks.";
+          + " | Les FI utilisent le volume de ticks.";
 }
 
 int SwLastClosedShift(const ENUM_TIMEFRAMES tf, const datetime at)
@@ -3171,8 +3153,6 @@ void RaiseAlert(const string message)
 int OnInit()
 {
    if(InpWickBodyRatio <= 0.0 || InpArrowOffsetRangeRatio < 0.0
-      || (InpStructureBreakMode != SW_STRUCTURE_BREAK_CLOSE
-          && InpStructureBreakMode != SW_STRUCTURE_BREAK_WICK)
       || InpStopBufferPoints < 0.0
       || InpAtrPeriod < 1 || InpAtrMultiplier < 0.0
       || InpMinRangeAtr < 0.0 || InpMaxSignalAgeBars < 0
@@ -3183,7 +3163,6 @@ int OnInit()
       || InpMinWickRangeRatio < 0.0 || InpMinWickRangeRatio > 1.0
       || InpMaxOppositeWickRatio < 0.0 || InpMaxOppositeWickRatio > 1.0
       || InpHaramiCrossMaxBodyRatio < 0.0 || InpHaramiCrossMaxBodyRatio > 1.0
-      || !SwSMVInputsValid()
       // A1 : validation des nouveaux inputs, même mécanisme que les autres.
        || InpInsideBarMaxRatio <= 0.0)
       return INIT_PARAMETERS_INCORRECT;
@@ -3402,18 +3381,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       }
    }
    if(!recalculateSignals)
-   {
-      if(!InpInternalBufferOnly && SwSMVRetryDue())
-      {
-         string oldStructure = LatestMarketStructure;
-         string oldRange = LatestMarketStructureRange;
-         SwSMVUpdateContext(rates_total, time, close);
-         if(InpShowTable && (oldStructure != LatestMarketStructure
-                             || oldRange != LatestMarketStructureRange))
-            UpdateSignalTable();
-      }
       return rates_total;
-   }
 
    if(!BuildStructuralSwings(rates_total, time, high, low, close, fullRecalculation))
    {
@@ -3427,12 +3395,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       SignalReadyBuffer[1] = 0.0;
       return 0;
    }
-   if(!InpInternalBufferOnly)
-   {
-      SwUpdateMarketStructureContext(rates_total, time, high, low, close, fullRecalculation);
-      SwSMVUpdateContext(rates_total, time, close);
-   }
-
    // C-R1 : l'alerte d'ENTRÉE est armée UNIQUEMENT à l'ouverture d'une
    // nouvelle barre (newBar, ou premier calcul pour un chargement à chaud).
    // Les recalculs en cours de barre ne réarment pas ; ils peuvent seulement rattraper
