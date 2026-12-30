@@ -131,12 +131,17 @@ for (const path of [
   });
 
   test(`${path}: a marubozu has a dominant body and negligible wicks`, () => {
-    const code = extract(source, "IsMarubozuCandle")
-      .replace(/bool IsMarubozuCandle\([\s\S]*?\)\n\{/,
-        "function IsMarubozuCandle(i, patternLength, direction, open, high, low, close)\n{")
-      .replace("PatternExtremes(i, first, high, low, fusedHigh, fusedLow);",
-        "fusedHigh = Math.max(...high.slice(i, first + 1));"
-        + " fusedLow = Math.min(...low.slice(i, first + 1));")
+    const code = [
+      extract(source, "SwIsMarubozuGeometry")
+        .replace(/bool SwIsMarubozuGeometry\([\s\S]*?\)\n\{/,
+          "function SwIsMarubozuGeometry(openPrice, highPrice, lowPrice, closePrice, direction)\n{"),
+      extract(source, "IsMarubozuCandle")
+        .replace(/bool IsMarubozuCandle\([\s\S]*?\)\n\{/,
+          "function IsMarubozuCandle(i, patternLength, direction, open, high, low, close)\n{")
+        .replace("PatternExtremes(i, first, high, low, fusedHigh, fusedLow);",
+          "fusedHigh = Math.max(...high.slice(i, first + 1));"
+          + " fusedLow = Math.min(...low.slice(i, first + 1));"),
+    ].join("\n")
       .replace(/\b(?:bool|int|double)\s+/g, "let ");
     const c = {
       InpMarubozuBodyRatio: 0.80, InpMarubozuWickRatio: 0.10,

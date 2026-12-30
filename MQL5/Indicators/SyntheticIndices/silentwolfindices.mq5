@@ -77,7 +77,7 @@ input double InpMarubozuBodyRatio    = 0.80;     // Marubozu : corps mini / ampl
 input double InpMarubozuWickRatio    = 0.10;     // Marubozu : mèche maxi / amplitude, chaque côté
 input int    InpZigZagDepth          = 12;       // ZigZag : fenêtre de recherche des extrêmes, en bougies
 input int    InpZigZagDeviation      = 5;        // ZigZag : écart minimal, en points
-input int    InpZigZagBackstep       = 3;        // ZigZag : dégroupement des extrêmes voisins
+input int    InpZigZagBackstep       = 0;        // ZigZag : dégroupement des extrêmes voisins (0 = publication immédiate)
 input bool   InpRejectIfStopTouched  = true;     // C3 : invalider si la confirmation touche le stop
 input bool   InpRequireCloseBeyondPattern = true; // C4 : clôture au-delà du pattern, tous types
 input double InpMinRangeAtr          = 0.0;      // C6 : range mini de la pin bar en ATR (0 = off)
@@ -1372,10 +1372,10 @@ bool BuildSessionVwap(const int rates_total, const datetime &time[], const doubl
 //      InpZigZagBackstep bougies APRÈS l'avoir posé ; aucune libération n'est
 //      donc publiée sur les InpZigZagBackstep dernières bougies closes, qui ne
 //      sont pas encore figées.
-// Conséquence assumée : avec le réglage par défaut (Backstep 3), une structure
-// est exploitable 3 bougies closes après sa confirmation ZigZag. En échange,
-// une libération publiée ne change plus jamais. Mettre InpZigZagBackstep à 0
-// supprime ce retard et, avec lui, le dégroupement.
+// Par défaut InpZigZagBackstep vaut 0 : publication immédiate, sans retard et
+// sans dégroupement, une libération publiée ne changeant alors plus jamais. Le
+// porter à N active le dégroupement et retarde toute libération de N bougies
+// closes, le temps que les extrêmes candidats soient figés.
 //
 // La valeur 0.0 sert de sentinelle « pas d'extrême » dans l'algorithme
 // d'origine : un prix nul ou négatif est refusé comme donnée invalide.
@@ -1678,6 +1678,29 @@ bool FindSinglePinBar(const int i, const int rates_total,
 // fusionnée. Les deux seuils sont complémentaires (corps >= InpMarubozuBodyRatio
 // et chaque mèche <= InpMarubozuWickRatio de l'amplitude, 0.80 + 0.10 + 0.10 = 1).
 // Ce sont des conventions de lecture paramétrables, pas une définition normative.
+// Géométrie marubozu sur des valeurs scalaires. Isolée pour que la détection
+// de pattern et l'alerte EMA appliquent exactement les mêmes seuils.
+bool SwIsMarubozuGeometry(const double openPrice, const double highPrice,
+                          const double lowPrice, const double closePrice,
+                          const int direction)
+{
+   if(direction != 1 && direction != -1)
+      return false;
+   double range = highPrice - lowPrice;
+   if(range <= 0.0)
+      return false;
+   // Le corps doit aller dans le sens du signal : un marubozu baissier ne
+   // valide pas un achat.
+   if(direction * (closePrice - openPrice) <= 0.0)
+      return false;
+   if(MathAbs(closePrice - openPrice) < range * InpMarubozuBodyRatio)
+      return false;
+   double upper = highPrice - MathMax(openPrice, closePrice);
+   double lower = MathMin(openPrice, closePrice) - lowPrice;
+   double maxWick = range * InpMarubozuWickRatio;
+   return upper <= maxWick && lower <= maxWick;
+}
+
 bool IsMarubozuCandle(const int i, const int patternLength, const int direction,
                       const double &open[], const double &high[],
                       const double &low[], const double &close[])
@@ -1685,23 +1708,9 @@ bool IsMarubozuCandle(const int i, const int patternLength, const int direction,
    if((direction != 1 && direction != -1) || patternLength < 1)
       return false;
    int first = i + patternLength - 1;
-   double fusedOpen = open[first];
-   double fusedClose = close[i];
    double fusedHigh, fusedLow;
    PatternExtremes(i, first, high, low, fusedHigh, fusedLow);
-   double range = fusedHigh - fusedLow;
-   if(range <= 0.0)
-      return false;
-   // Le corps doit aller dans le sens du signal : un marubozu baissier ne
-   // valide pas un achat.
-   if(direction * (fusedClose - fusedOpen) <= 0.0)
-      return false;
-   if(MathAbs(fusedClose - fusedOpen) < range * InpMarubozuBodyRatio)
-      return false;
-   double upper = fusedHigh - MathMax(fusedOpen, fusedClose);
-   double lower = MathMin(fusedOpen, fusedClose) - fusedLow;
-   double maxWick = range * InpMarubozuWickRatio;
-   return upper <= maxWick && lower <= maxWick;
+   return SwIsMarubozuGeometry(open[first], fusedHigh, fusedLow, close[i], direction);
 }
 
 // Marubozu d'une seule bougie : le sens vient du corps.

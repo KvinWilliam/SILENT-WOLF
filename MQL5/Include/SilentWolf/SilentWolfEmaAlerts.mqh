@@ -1,29 +1,38 @@
 datetime SwEmaAlertBar = 0;
-string SwEmaAlertState = "";
 string SwEmaAlertPendingMessage = "";
-string SwEmaAlertPendingState = "";
 datetime SwEmaAlertPendingBar = 0;
 
-bool SwReadEmaAlertState(string &state)
+// Alerte EMA : les 3 EMA alignées (ordre ET pentes) sur la dernière bougie
+// close, ET cette même bougie formant un marubozu de même sens. Ce n'est plus
+// un changement de pente qui déclenche l'alerte, mais la conjonction des deux,
+// avec les mêmes seuils que la géométrie marubozu des signaux.
+// direction vaut 1, -1, ou 0 lorsque la condition n'est pas réunie. La
+// fonction ne renvoie faux que si les données manquent : l'alerte est alors
+// retentée plutôt que perdue.
+bool SwReadEmaAlertSignal(int &direction)
 {
-   double values[3], previous;
-   string slopes[3];
-   for(int i = 0; i < 3; ++i)
+   direction = 0;
+   int side = SwEmaAlignment(1, 1);
+   if(side < 0)
+      return false;
+   if(side == 0)
    {
-      if(!SwRead(SwEma[i], 1, values[i]) || !SwRead(SwEma[i], 2, previous))
+      int bearish = SwEmaAlignment(-1, 1);
+      if(bearish < 0)
          return false;
-      slopes[i] = values[i] > previous ? "HAUSSIER"
-                  : values[i] < previous ? "BAISSIER" : "PLAT";
+      if(bearish == 0)
+         return true;
+      side = -1;
    }
-   string alignment = "NON ALIGNE";
-   if(values[0] > values[1] && values[1] > values[2]
-      && slopes[0] == "HAUSSIER" && slopes[1] == "HAUSSIER" && slopes[2] == "HAUSSIER")
-      alignment = "HAUSSIER";
-   else if(values[0] < values[1] && values[1] < values[2]
-           && slopes[0] == "BAISSIER" && slopes[1] == "BAISSIER" && slopes[2] == "BAISSIER")
-      alignment = "BAISSIER";
-   state = StringFormat("50 %s, 100 %s, 200 %s, filtre %s",
-                        slopes[0], slopes[1], slopes[2], alignment);
+   MqlRates bars[];
+   ArraySetAsSeries(bars, true);
+   if(CopyRates(_Symbol, _Period, 1, 1, bars) != 1)
+      return false;
+   if(!MathIsValidNumber(bars[0].open) || !MathIsValidNumber(bars[0].high)
+      || !MathIsValidNumber(bars[0].low) || !MathIsValidNumber(bars[0].close))
+      return false;
+   if(SwIsMarubozuGeometry(bars[0].open, bars[0].high, bars[0].low, bars[0].close, side))
+      direction = side;
    return true;
 }
 
@@ -33,7 +42,6 @@ void SwUpdateEmaAlerts()
    {
       if(!EnqueueMultiAlert(SwEmaAlertPendingMessage))
          return;
-      SwEmaAlertState = SwEmaAlertPendingState;
       SwEmaAlertBar = SwEmaAlertPendingBar;
       SwEmaAlertPendingMessage = "";
    }
@@ -51,27 +59,27 @@ void SwUpdateEmaAlerts()
       && (SwEma[0] == INVALID_HANDLE || SwEma[1] == INVALID_HANDLE
           || SwEma[2] == INVALID_HANDLE))
       SwInitHandles();
-   string state;
-   if(!SwReadEmaAlertState(state) || iTime(_Symbol, _Period, 1) != bar
+   int direction = 0;
+   if(!SwReadEmaAlertSignal(direction) || iTime(_Symbol, _Period, 1) != bar
       || iTime(_Symbol, _Period, 0) != closeTime)
    {
       MultiAlertWarning("données EMA indisponibles ou bougie modifiée ; alerte en attente.");
       return;
    }
-   if(SwEmaAlertBar == 0 || state == SwEmaAlertState)
+   // La première bougie observée sert de référence : pas d'alerte historique
+   // au démarrage, comme pour le suivi de sortie FI.
+   if(SwEmaAlertBar == 0 || direction == 0)
    {
-      SwEmaAlertState = state;
       SwEmaAlertBar = bar;
       return;
    }
-   SwEmaAlertPendingMessage = StringFormat("EMA : %s (%s), %s, clôture %s",
-                                          _Symbol, SwTimeframeName(), state,
+   SwEmaAlertPendingMessage = StringFormat("EMA alignées + marubozu : %s (%s), %s, clôture %s",
+                                          _Symbol, SwTimeframeName(),
+                                          direction > 0 ? "HAUSSIER" : "BAISSIER",
                                           TimeToString(closeTime, TIME_DATE | TIME_MINUTES));
-   SwEmaAlertPendingState = state;
    SwEmaAlertPendingBar = bar;
    if(EnqueueMultiAlert(SwEmaAlertPendingMessage))
    {
-      SwEmaAlertState = SwEmaAlertPendingState;
       SwEmaAlertBar = SwEmaAlertPendingBar;
       SwEmaAlertPendingMessage = "";
    }
