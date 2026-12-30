@@ -237,14 +237,18 @@ for (const path of paths) {
   assert.equal(entryPrice(1, [110, 100]), 100, "entry uses the requested confirmation bar");
   assert.match(source, /double entry1 = SignalEntryPrice\(i, close\);/);
 
+  // Les 21 unités de temps standard MT5 produisent des signaux, H4, D1, W1 et
+  // MN1 comprises : ce sont les règles d'entrée qui décident, pas la période.
   for (const period of [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30,
-    101, 102, 103, 106, 108, 112]) {
+    101, 102, 103, 104, 106, 108, 112, 201, 202, 203]) {
     context._Period = period;
-    assert.equal(context.SwSupportsSignals(), true);
+    assert.equal(context.SwSupportsSignals(), true, `période ${period} acceptée`);
   }
-  for (const period of [0, 7, 11, 13, 104, 201, 202, 203, 1440, 10080, 43200]) {
+  // Seule une valeur hors de la liste standard est refusée, PERIOD_CURRENT (0)
+  // comprise.
+  for (const period of [0, 7, 11, 13, 1440, 10080, 43200]) {
     context._Period = period;
-    assert.equal(context.SwSupportsSignals(), false);
+    assert.equal(context.SwSupportsSignals(), false, `période ${period} refusée`);
   }
   // Each EMA has its own direction, independently of signal and timeframe.
   context._Period = context.PERIOD_MN1;

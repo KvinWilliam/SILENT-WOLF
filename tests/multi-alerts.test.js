@@ -56,7 +56,10 @@ const init = {
   InpAlertTimeframes: "ALL", SelectedMultiAlertTimeframes: [], MultiAlertProgressDirty: false,
   MultiAlertStates: [], _Symbol: "EURUSD", INVALID_HANDLE: -1,
   ArraySize: a => a.length, Print: () => {},
-  SwSupportsSignalTimeframe: period => ![15, 19, 20, 21].includes(period),
+  // Liste pilotée par le test : par défaut toutes les unités de temps
+  // standard sont acceptées, comme la vraie fonction.
+  unsupported: [],
+  SwSupportsSignalTimeframe: period => !init.unsupported.includes(period),
   RestoreMultiAlertsCheckpoint: () => true,
   StringSplit: (s, sep, out) => { out.push(...s.split(String.fromCharCode(sep))); return out.length; },
   StringGetCharacter: s => s.charCodeAt(0),
@@ -76,9 +79,11 @@ assert.deepEqual(init.MultiAlertStates.map(x => x.timeframe),
   "state slots preserve checkpoint compatibility across every standard timeframe");
 assert.equal(init.SelectedMultiAlertTimeframes.length, symbols.length,
   "ALL retains every standard timeframe in the configured selection");
+// Toutes les unités de temps standard sont éligibles aux alertes, H4, D1, W1 et
+// MN1 comprises : l'éligibilité suit celle des signaux.
 for (const name of symbols) {
   const period = init[`PERIOD_${name}`];
-  assert.equal(init.IsMultiAlertTimeframeSelected(period), !["H4", "D1", "W1", "MN1"].includes(name),
+  assert.equal(init.IsMultiAlertTimeframeSelected(period), true,
     `${name} alert eligibility follows signal eligibility`);
 }
 init.InpAlertTimeframes = "m5, PERIOD_H1, M5";
@@ -87,10 +92,14 @@ assert.deepEqual(Array.from(init.SelectedMultiAlertTimeframes), [5, 12],
   "comma-separated selections are case-insensitive, accept PERIOD_ names, and remove duplicates");
 init.InpAlertTimeframes = "H4,H6,D1,W1,MN1";
 assert.equal(init.ConfigureMultiAlertTimeframes(), true);
-assert.equal(init.IsMultiAlertTimeframeSelected(init.PERIOD_H6), true);
-for (const name of ["H4", "D1", "W1", "MN1"])
-  assert.equal(init.IsMultiAlertTimeframeSelected(init[`PERIOD_${name}`]), false,
-    `${name} remains disabled even when explicitly configured`);
+for (const name of ["H4", "H6", "D1", "W1", "MN1"])
+  assert.equal(init.IsMultiAlertTimeframeSelected(init[`PERIOD_${name}`]), true,
+    `${name} is selectable like any other timeframe`);
+// L'éligibilité reste déléguée à SwSupportsSignalTimeframe : une unité qu'il
+// refuse ne crée pas de lecteur et ses alertes en attente sont abandonnées.
+init.unsupported = [init.PERIOD_H4, init.PERIOD_MN1];
+assert.equal(init.IsMultiAlertTimeframeSelected(init.PERIOD_H4), false,
+  "a timeframe refused for signals is refused for alerts");
 init.MultiAlertStates = [];
 init.RestoreMultiAlertsCheckpoint = () => {
   for (const state of init.MultiAlertStates) {
@@ -100,7 +109,7 @@ init.RestoreMultiAlertsCheckpoint = () => {
   return true;
 };
 assert.equal(init.InitMultiAlerts(), true);
-for (const name of ["H4", "D1", "W1", "MN1"]) {
+for (const name of ["H4", "MN1"]) {
   const state = init.MultiAlertStates.find(x => x.timeframe === init[`PERIOD_${name}`]);
   assert.equal(state.pendingBar, 0, `${name} pending entry is discarded`);
   assert.equal(state.pendingExitBar, 0, `${name} pending exit is discarded`);
@@ -108,6 +117,7 @@ for (const name of ["H4", "D1", "W1", "MN1"]) {
 }
 assert.equal(init.MultiAlertStates.find(x => x.timeframe === init.PERIOD_H6).pendingBar, 50,
   "an allowed explicitly selected timeframe retains its pending entries");
+init.unsupported = [];
 init.RestoreMultiAlertsCheckpoint = () => true;
 init.InpAlertTimeframes = "M5,BOGUS";
 assert.equal(init.ConfigureMultiAlertTimeframes(), false, "unknown timeframes are rejected");

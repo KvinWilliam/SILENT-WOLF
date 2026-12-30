@@ -851,14 +851,19 @@ string SwTrendAt(const int shift)
           + " - 200: " + SwEmaDirection(SwEma[2], shift);
 }
 
+// Toutes les unites de temps standard MT5 peuvent produire un signal : ce sont
+// les regles d'entree qui decident, pas la periode. Seule une valeur hors de
+// cette liste est refusee, PERIOD_CURRENT comprise. La liste reprend
+// exactement SupportedMultiAlertTimeframes.
 bool SwSupportsSignalTimeframe(const ENUM_TIMEFRAMES period)
 {
    return period == PERIOD_M1 || period == PERIOD_M2 || period == PERIOD_M3
           || period == PERIOD_M4 || period == PERIOD_M5 || period == PERIOD_M6
           || period == PERIOD_M10 || period == PERIOD_M12 || period == PERIOD_M15
           || period == PERIOD_M20 || period == PERIOD_M30 || period == PERIOD_H1
-          || period == PERIOD_H2 || period == PERIOD_H3
-          || period == PERIOD_H6 || period == PERIOD_H8 || period == PERIOD_H12;
+          || period == PERIOD_H2 || period == PERIOD_H3 || period == PERIOD_H4
+          || period == PERIOD_H6 || period == PERIOD_H8 || period == PERIOD_H12
+          || period == PERIOD_D1 || period == PERIOD_W1 || period == PERIOD_MN1;
 }
 
 bool SwSupportsSignals()
