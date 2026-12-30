@@ -38,7 +38,7 @@ function translate(code) {
 }
 
 function runSelection(source, candidates, statuses, previousShift = -1, exits = {}, hasZones = true,
-  oldestSignalIndex = 4, pivot = true, options = {}) {
+  oldestSignalIndex = 4, options = {}) {
   const start = source.indexOf("   for(int i = scanOldestIndex; i >= 1; --i)");
   const end = source.indexOf('   if(fullRecalculation)\n      PrintFormat("SilentWolf : patterns=', start);
   assert(start >= 0 && end > start);
@@ -73,7 +73,7 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     PositionStateInitialized: options.initialized ?? true, IndicatorDataPending: false,
     REJECT_NONE: 0, INDICATOR_READ_PENDING: 1,
     HistoricalSignalGapIndex: 0, SignalReadFailureSerial: 0, StringFind: (text, part) => text.indexOf(part),
-    IsConfirmedSwingPivot: () => pivot, EstimateLoss: () => 1,
+    EstimateLoss: () => 1,
     EffectiveMaxSignalAgeBars: () => options.maxAge ?? 1,
     ReportDataIssue: () => {},
     SignalStatus: index => statuses[index],
@@ -327,22 +327,22 @@ for (const path of paths) {
   const old = [1, 4, 1, "ancien", 90];
   const recent = [-1, 2, 1, "recent", 110];
   const sellState = runSelection(source, { 1: recent }, { 1: "n/d (ASK)" },
-    -1, {}, true, 4, true, { maxAge: 0, initialized: false, inspectState: true });
+    -1, {}, true, 4, { maxAge: 0, initialized: false, inspectState: true });
   assert.equal(sellState.latestActiveDirection, -1,
     `sell signals remain tracked when their Ask outcome is unknown: ${JSON.stringify(sellState)}`);
   assert.equal(sellState.unknownInitialStatus, false,
     "unavailable Ask history alone does not block lifecycle initialization");
   const gap = (missing, maxAge) => runSelection(source, { 4: old, 1: recent },
-    { 4: "ACTIF", 1: "STOP TOUCHÉ" }, -1, {}, true, 4, true,
+    { 4: "ACTIF", 1: "STOP TOUCHÉ" }, -1, {}, true, 4,
     { missing, maxAge, initialized: false, inspectState: true });
   assert.equal(gap([3], 1).index, 1, "an older missing read does not hide a valid current signal");
   assert.equal(gap([3], 1).unknownInitialStatus, false, "expired history cannot affect initial state");
   assert.equal(gap([2], 1).unknownInitialStatus, true, "missing unexpired history leaves initial state unknown");
   assert.equal(gap([3], 0).unknownInitialStatus, true, "without expiry all missing history remains relevant");
-  assert.equal(runSelection(source, { 1: recent }, { 1: "n/d (ASK)" }, -1, {}, true, 4, true,
+  assert.equal(runSelection(source, { 1: recent }, { 1: "n/d (ASK)" }, -1, {}, true, 4,
     { initialized: false, inspectState: true }).unknownInitialStatus, false,
   "missing intrabar Ask does not block signal lifecycle initialization");
-  assert.equal(runSelection(source, { 4: old }, { 4: "ACTIF" }, -1, {}, true, 4, true,
+  assert.equal(runSelection(source, { 4: old }, { 4: "ACTIF" }, -1, {}, true, 4,
     { missing: [3] }).index, -1, "a missing newer candidate cannot revive an older signal");
   assert.match(extract(source, "OnCalculate"), /int oldestSignalIndex = rates_total - 2;/);
   const sameSwing = [1, 2, 1, "meme swing", 90];
