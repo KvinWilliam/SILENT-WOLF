@@ -202,7 +202,6 @@ datetime EntryAlertArmedBarTime = 0;       // C-R1
 // C12: field indexes determine panel rows and colorization.
 const int FieldCount     = 14;
 double LatestTakeProfit1 = EMPTY_VALUE;
-double LatestTakeProfit2 = EMPTY_VALUE;
 ENUM_REJECTION_REASON CandidateRejection = REJECT_NONE;
 bool CandidatePatternFound = false;
 int RejectedByReason[8];
@@ -534,7 +533,7 @@ string SwForceIndexTradePlanTooltip()
           + " | Entrée de référence (clôture de la bougie de confirmation) : "
           + PriceText(LatestEntry1Price)
           + " | SL initial : " + PriceText(LatestStopPrice)
-          + " | TP indicatif à 2R : " + FinalTakeProfitText()
+          + " | TP indicatif à 2R : " + TakeProfitText()
           + " | MONTANT TP MIN : estimation au volume minimum, hors commission et swap."
           + " | Contexte structure LTF/HTF et range 80/20 : "
           + LatestMarketStructure + " / " + LatestMarketStructureRange
@@ -1843,11 +1842,12 @@ double ContextTargetPrice(const double entry, const double stop, const int direc
    return target;
 }
 
+// Cible unique à 2R, conformément au README : « Le statut du signal suit cette
+// cible unique. »
 bool ContextTargetsAtSignal(const double entry, const double stop, const int direction,
-                            double &tp1, double &tp2)
+                            double &tp1)
 {
    tp1 = ContextTargetPrice(entry, stop, direction);
-   tp2 = EMPTY_VALUE;
    return tp1 != EMPTY_VALUE && MathIsValidNumber(tp1);
 }
 
@@ -2512,10 +2512,10 @@ string RiskText(const double risk)
    return currency == "" ? text : text + " " + currency;
 }
 
-string TakeProfitText(const int number)
+string TakeProfitText()
 {
-   double target = number == 1 ? LatestTakeProfit1 : LatestTakeProfit2;
-   if((number != 1 && number != 2) || target == EMPTY_VALUE
+   double target = LatestTakeProfit1;
+   if(target == EMPTY_VALUE
       || !MathIsValidNumber(target) || LatestStopPrice == EMPTY_VALUE
       || !MathIsValidNumber(LatestStopPrice)
       || LatestSignalDirection * (LatestEntry1Price - LatestStopPrice) <= 0
@@ -2524,15 +2524,11 @@ string TakeProfitText(const int number)
    return DoubleToString(target, _Digits);
 }
 
-string FinalTakeProfitText()
-{
-   string target = TakeProfitText(2);
-   return target == "n/d" ? TakeProfitText(1) : target;
-}
-
 // Suivi théorique : les OHLC ne permettent pas de déterminer l'ordre intrabar.
+// Cible unique : la première touche du TP clôt le suivi. Il n'existe donc pas
+// d'état intermédiaire où le TP serait atteint et le signal encore actif.
 string SignalStatus(const int signalIndex, const int direction, const double entry,
-                    const double stop, const double tp1, const double tp2,
+                    const double stop, const double tp1,
                     const double &high[], const double &low[])
 {
    if(signalIndex < 1) return "--";
@@ -2543,34 +2539,27 @@ string SignalStatus(const int signalIndex, const int direction, const double ent
    if(direction < 0) return "n/d (ASK)";
    bool hasTp1 = tp1 != EMPTY_VALUE && MathIsValidNumber(tp1)
                  && direction * (tp1 - entry) > 0.0;
-   bool hasTp2 = tp2 != EMPTY_VALUE && MathIsValidNumber(tp2)
-                 && direction * (tp2 - entry) > 0.0;
    int maxSignalAgeBars = EffectiveMaxSignalAgeBars();
-   bool tp1Reached = false;
    for(int bar = signalIndex - 1; bar >= 0; --bar)
    {
       int age = signalIndex - bar - (bar == 0 ? 1 : 0);
       if(maxSignalAgeBars > 0 && age > maxSignalAgeBars)
-         return tp1Reached ? "TP1 ATTEINT / PÉRIMÉ" : "PÉRIMÉ";
+         return "PÉRIMÉ";
       bool stopTouched = direction > 0 ? low[bar] <= stop : high[bar] >= stop;
       bool tp1Touched = hasTp1 && (direction > 0 ? high[bar] >= tp1 : low[bar] <= tp1);
-      bool tp2Touched = hasTp2 && (direction > 0 ? high[bar] >= tp2 : low[bar] <= tp2);
-      if(stopTouched && ((!tp1Reached && tp1Touched) || tp2Touched))
+      if(stopTouched && tp1Touched)
          return "ORDRE INTRABAR INCONNU";
       if(stopTouched)
-         return tp1Reached ? "TP1 ATTEINT / STOP TOUCHÉ" : "STOP TOUCHÉ";
-      if(tp2Touched) return "TP2 ATTEINT";
-      if(tp1Touched && !hasTp2) return "TP1 ATTEINT (FINAL)";
-      if(tp1Touched) tp1Reached = true;
+         return "STOP TOUCHÉ";
+      if(tp1Touched) return "TP1 ATTEINT (FINAL)";
    }
-   if(tp1Reached) return "TP1 ATTEINT";
    if(!hasTp1) return "ACTIF (TP n/d)";
    return "ACTIF";
 }
 
 bool SignalIsActive(const string status)
 {
-   return status == "ACTIF" || status == "ACTIF (TP n/d)" || status == "TP1 ATTEINT";
+   return status == "ACTIF" || status == "ACTIF (TP n/d)";
 }
 
 bool SignalCanBeTracked(const string status)
@@ -2633,7 +2622,7 @@ string TableCellText(const int row, const int column)
    if(field == 3) return PriceText(LatestEntry1Price);
    if(field == 4) return PriceText(LatestStopPrice);
    if(field == 5) return RiskText(LatestEntry1Risk);
-   if(field == 6) return FinalTakeProfitText();
+   if(field == 6) return TakeProfitText();
    if(field == 7) return RiskText(LatestTakeProfitAmount);
    if(field == 8) return SwLatestRsi;
    return "";
@@ -3199,8 +3188,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
               && LatestSignalStatus != "n/d (HISTORIQUE)")
       {
          string status = SignalStatus(shift, LatestSignalDirection, LatestEntry1Price,
-                                      LatestStopPrice, LatestTakeProfit1,
-                                      LatestTakeProfit2, high, low);
+                                      LatestStopPrice, LatestTakeProfit1, high, low);
          if(status != LatestSignalStatus)
          {
             LatestSignalStatus = status;
@@ -3256,7 +3244,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    double previousRisk = LatestEntry1Risk;
    double previousStop = LatestStopPrice;
    double previousTakeProfit1 = LatestTakeProfit1;
-   double previousTakeProfit2 = LatestTakeProfit2;
 
    if(fullRecalculation)
    {
@@ -3309,7 +3296,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    LatestPatternLength = 0;
    LatestStopPrice = EMPTY_VALUE;
    LatestTakeProfit1 = EMPTY_VALUE;
-   LatestTakeProfit2 = EMPTY_VALUE;
    LatestTakeProfitAmount = EMPTY_VALUE;
    int latestSignalIndex = -1;
    if(fullRecalculation)
@@ -3422,12 +3408,11 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       if(trackCandidate || initializeCandidate)
       {
          double candidateTp1 = EMPTY_VALUE;
-         double candidateTp2 = EMPTY_VALUE;
          bool targetsReady = ContextTargetsAtSignal(entry1, stopPrice, direction,
-                                                    candidateTp1, candidateTp2);
+                                                    candidateTp1);
          string candidateStatus = targetsReady
                                   ? SignalStatus(i, direction, entry1, stopPrice,
-                                                 candidateTp1, candidateTp2, high, low)
+                                                 candidateTp1, high, low)
                                   : "n/d (HISTORIQUE)";
          if(trackCandidate)
          {
@@ -3493,13 +3478,11 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       LatestEntry1Risk = previousRisk;
       LatestStopPrice = previousStop;
       LatestTakeProfit1 = previousTakeProfit1;
-      LatestTakeProfit2 = previousTakeProfit2;
    }
    if(latestSignalIndex >= 1)
    {
       bool targetsReady = ContextTargetsAtSignal(LatestEntry1Price, LatestStopPrice,
-                                                LatestSignalDirection,
-                                                LatestTakeProfit1, LatestTakeProfit2);
+                                                LatestSignalDirection, LatestTakeProfit1);
       LatestTakeProfitAmount = targetsReady && !InpInternalBufferOnly
                                ? EstimateProfit(LatestEntry1Price, LatestTakeProfit1,
                                                 LatestSignalDirection)
@@ -3507,7 +3490,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       LatestSignalStatus = targetsReady
                            ? SignalStatus(latestSignalIndex, LatestSignalDirection,
                                           LatestEntry1Price, LatestStopPrice,
-                                          LatestTakeProfit1, LatestTakeProfit2, high, low)
+                                          LatestTakeProfit1, high, low)
                            : "n/d (HISTORIQUE)";
       if(SignalCanBeTracked(LatestSignalStatus))
       {

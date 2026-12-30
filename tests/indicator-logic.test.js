@@ -50,14 +50,14 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
         candidates[i] || [0, 0, 0, "", 0]), !!candidates[i]);
         if (missing.includes(i)) { HistoricalSignalGapIndex = i; accepted = false; }`)
     .replace(/\(int\)/g, "")
-    .replace(/ContextTargetsAtSignal\(entry1, stopPrice, direction,\s*candidateTp1, candidateTp2\)/,
-      "(candidateTp1 = target1, candidateTp2 = target2, true)")
-    .replace(/ContextTargetsAtSignal\(LatestEntry1Price,[\s\S]*?LatestTakeProfit2\);/,
-      "(LatestTakeProfit1 = target1, LatestTakeProfit2 = target2, true);")
+    .replace(/ContextTargetsAtSignal\(entry1, stopPrice, direction,\s*candidateTp1\)/,
+      "(candidateTp1 = target1, true)")
+    .replace(/ContextTargetsAtSignal\(LatestEntry1Price,[\s\S]*?LatestTakeProfit1\);/,
+      "(LatestTakeProfit1 = target1, true);")
     .replace(/\(double\)/g, "")
     .replace(/\b(?:ENUM_INDICATOR_READ|datetime|bool|string|int|double|ulong)\s+/g, "let ");
   const context = {
-    candidates, statuses, exits, missing: options.missing || [], EMPTY_VALUE: Infinity, target1: 110, target2: 130,
+    candidates, statuses, exits, missing: options.missing || [], EMPTY_VALUE: Infinity, target1: 110,
     InpInternalBufferOnly: true, InpInternalVisualAlerts: false,
     SwPublishReplayBar: () => {},
     replayPreviousTime: 0, replayPreviousDirection: 0, replayPreviousKnown: true,
@@ -77,10 +77,9 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     EffectiveMaxSignalAgeBars: () => options.maxAge ?? 1,
     ReportDataIssue: () => {},
     SignalStatus: index => statuses[index],
-    SignalIsActive: status => status === "ACTIF" || status === "ACTIF (TP n/d)"
-      || status === "TP1 ATTEINT",
+    SignalIsActive: status => status === "ACTIF" || status === "ACTIF (TP n/d)",
     SignalCanBeTracked: status => status === "ACTIF" || status === "ACTIF (TP n/d)"
-      || status === "TP1 ATTEINT" || status === "n/d (ASK)",
+      || status === "n/d (ASK)",
     HasOppositeExit: index => !!exits[index],
   };
   vm.createContext(context);
@@ -96,8 +95,8 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     let latestSignalIndex = -1, LatestSignalTime = 0, LatestSignalDirection = 0;
     let searchOldestIndex = oldestSignalIndex;
     let LatestEntry1Price = 0, LatestEntry1Risk = EMPTY_VALUE, LatestStopPrice = EMPTY_VALUE;
-    let LatestTakeProfit1 = target1, LatestTakeProfit2 = target2;
-    let previousTakeProfit1 = target1, previousTakeProfit2 = target2;
+    let LatestTakeProfit1 = target1;
+    let previousTakeProfit1 = target1;
     let LatestSignalName = "", LatestPatternLength = 0;
     let LatestSignalStatus = "--";
     let CandidateRejection = 0, CandidatePatternFound = false, fullRecalculation = false;
@@ -160,7 +159,7 @@ for (const path of paths) {
   assert.match(extract(source, "DeleteTableObjects"), /TableObjectsPresent = false;/);
   const bodies = ["SwSupportsSignalTimeframe", "SwSupportsSignals", "SwEmaDirection", "SwTrendAt", "ContextTargetPrice", "SignalEntryPrice", "SignalStatus", "SignalIsActive",
     "HasOppositeExit", "DisplayedSignalIndex", "TableFieldForRow", "TakeProfitText", "EstimateProfit",
-    "FinalTakeProfitText", "TableUppercaseText",
+    "TableUppercaseText",
     "TableLabelCellText", "TableCellText", "SwForceIndexText", "SignalCanBeTracked",
     "SwRefreshInfo"].map(name => extract(source, name));
   if (baseline) assert.deepEqual(bodies, baseline);
@@ -201,7 +200,6 @@ for (const path of paths) {
     LatestStopPrice: 90,
     LatestEntry1Risk: 1,
     LatestTakeProfit1: 110,
-    LatestTakeProfit2: 120,
     _Digits: 2,
     LatestMarketStructure: "n/d",
     LatestMarketStructureEvent: "Aucun événement",
@@ -232,7 +230,6 @@ for (const path of paths) {
     PERIOD_H12: 112, PERIOD_D1: 201, PERIOD_W1: 202, PERIOD_MN1: 203,
     maxAge: 6,
     target1: 110,
-    target2: 130,
     exits: {},
   };
   vm.createContext(context);
@@ -293,33 +290,31 @@ for (const path of paths) {
     "unavailable minimum volume is shown as n/d");
 
   const status = (high, low, index = 1) =>
-    context.SignalStatus(index, 1, 100, 90, context.target1, context.target2, high, low);
+    context.SignalStatus(index, 1, 100, 90, context.target1, high, low);
   assert.equal(status([105], [95]), "ACTIF");
-  assert.equal(status([110], [95]), "TP1 ATTEINT");
-  assert.equal(status([130], [95]), "TP2 ATTEINT");
+  assert.equal(status([110], [95]), "TP1 ATTEINT (FINAL)",
+    "the single 2R target closes the theoretical follow-up as soon as it is touched");
   assert.equal(status([105], [90]), "STOP TOUCHÉ");
-  assert.equal(status([130], [90]), "ORDRE INTRABAR INCONNU");
-  assert.equal(context.SignalIsActive("TP1 ATTEINT"), true);
+  assert.equal(status([110], [90]), "ORDRE INTRABAR INCONNU");
+  assert.equal(context.SignalIsActive("ACTIF"), true);
+  assert.equal(context.SignalIsActive("TP1 ATTEINT (FINAL)"), false,
+    "a reached target ends the signal, it does not keep it active");
   assert.equal(context.SignalIsActive("ORDRE INTRABAR INCONNU"), false);
   assert.equal(context.SignalIsActive("n/d (ASK)"), false);
   assert.equal(context.SignalCanBeTracked("n/d (ASK)"), true,
     "unknown Ask outcome preserves signal lifecycle tracking");
-  context.target1 = context.target2 = null;
+  context.target1 = null;
   assert.equal(status([105], [95]), "ACTIF (TP n/d)");
   assert.equal(context.SignalIsActive(status([105], [95])), true);
   context.target1 = 110;
   assert.equal(status([105], [95]), "ACTIF");
-  assert.equal(status([110], [95]), "TP1 ATTEINT (FINAL)");
-  context.target1 = 110;
-  context.target2 = 130;
   context.maxAge = 1;
   assert.equal(status([105, 105], [95, 95], 2), "ACTIF");
   assert.equal(status([105, 105, 105], [95, 95, 95], 3), "PÉRIMÉ");
   context.target1 = 90;
-  context.target2 = 70;
-  assert.equal(context.SignalStatus(1, -1, 100, 110, 90, 70, [105], [90]), "n/d (ASK)");
-  assert.equal(context.SignalStatus(1, -1, 100, 110, 90, 70, [110], [70]), "n/d (ASK)");
-  assert.equal(context.SignalStatus(1, -1, 100, 110, 90, 70, [105], [95]), "n/d (ASK)");
+  assert.equal(context.SignalStatus(1, -1, 100, 110, 90, [105], [90]), "n/d (ASK)");
+  assert.equal(context.SignalStatus(1, -1, 100, 110, 90, [110], [70]), "n/d (ASK)");
+  assert.equal(context.SignalStatus(1, -1, 100, 110, 90, [105], [95]), "n/d (ASK)");
 
   context.exits = { 2: 1 };
   assert.equal(context.HasOppositeExit(4, 1), false);
@@ -401,11 +396,10 @@ for (const path of paths) {
   context.SwForceIndexText = () => "2: HAUSSIER | 13: BAISSIER";
   assert.equal(context.TableCellText(14, 1), "2: HAUSSIER | 13: BAISSIER");
   assert.equal(context.TableUppercaseText("Étoile filante"), "ÉTOILE FILANTE");
-  assert.equal(context.FinalTakeProfitText(), "120.00");
-  context.LatestTakeProfit2 = Infinity;
-  assert.equal(context.FinalTakeProfitText(), "110.00",
-    "the first target is displayed only when no final target is available");
-  context.LatestTakeProfit2 = 120;
+  assert.equal(context.TakeProfitText(), "110.00", "the panel displays the single 2R target");
+  context.LatestTakeProfit1 = Infinity;
+  assert.equal(context.TakeProfitText(), "n/d", "an unavailable target is displayed as n/d");
+  context.LatestTakeProfit1 = 110;
   assert.match(source, /const int FieldCount\s*=\s*14;/);
   assert.doesNotMatch(source, /SwForceDivergence|SwForceIndexPlanLabel|TableSignalStatus(?:Text|Detail)|DIVERGENCE FI|ETAT THEORIQUE/);
   const calculate = extract(source, "OnCalculate");
@@ -433,11 +427,11 @@ for (const path of paths) {
   assert.equal(context.TableCellText(10, 1), "--");
   Object.assign(context, {
     LatestSignalTime: 123, LatestStopPrice: 117400.00, LatestSignalDirection: -1,
-    LatestEntry1Price: 117300.00, LatestTakeProfit1: 115500.00, LatestTakeProfit2: 115399.17,
+    LatestEntry1Price: 117300.00, LatestTakeProfit1: 115500.00,
     LatestLiquidityStop: "Intact SELLER 117695.31", LatestLiquidityTarget: "Jour L 116898.25",
   });
   assert.equal(context.TableCellText(8, 1), "117400");
-  assert.equal(context.TableCellText(10, 1), "115399.17");
+  assert.equal(context.TableCellText(10, 1), "115500.00");
   context.LatestSignalDirection = 1;
   context.LatestLiquidityStop = "Intact BUYER 100.00";
   assert.equal(context.TableCellText(8, 1), "117400");

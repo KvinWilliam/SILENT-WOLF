@@ -68,7 +68,8 @@ for (const path of [
   assert.equal(c.pending, true, "a globally invalid handle still blocks signals");
   const targets = extract(source, "ContextTargetsAtSignal");
   assert.match(targets, /tp1 = ContextTargetPrice\(entry, stop, direction\);/);
-  assert.match(targets, /tp2 = EMPTY_VALUE;/);
+  assert.doesNotMatch(targets, /tp2/,
+    "a single 2R target is published; there is no second take profit");
   assert.doesNotMatch(targets, /iBarShift|CopyRates|PERIOD_D1|PERIOD_W1|PERIOD_MN1/,
     "fixed 2R targets do not depend on higher-timeframe history");
   const contextFailure = extract(source, "ReportContextIssue")
