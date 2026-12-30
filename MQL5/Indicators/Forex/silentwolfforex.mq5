@@ -31,7 +31,8 @@ enum ENUM_SW_VWAP_ANCHOR
    SW_VWAP_ANCHOR_AUTO    = 0, // Auto : selon l'unité de temps du graphique
    SW_VWAP_ANCHOR_DAILY   = 1, // Jour : scalping et intraday
    SW_VWAP_ANCHOR_WEEKLY  = 2, // Semaine : swing court
-   SW_VWAP_ANCHOR_MONTHLY = 3  // Mois : swing
+   SW_VWAP_ANCHOR_MONTHLY = 3, // Mois : swing
+   SW_VWAP_ANCHOR_YEARLY  = 4  // Année : position, unités de temps longues
 };
 
 enum ENUM_REJECTION_REASON
@@ -435,11 +436,14 @@ string SwElderPowerSignalName = "", SwElderPowerCached = "";
 // AUTO applique :
 //   M1 à H1        scalping et intraday -> jour    (24 à 1440 bougies cumulées)
 //   H2 et H3       swing court          -> semaine (40 à 60 bougies)
-//   H6 et au-delà  swing                -> mois    (44 à 88 bougies)
-// Le seuil n'est pas arbitraire. Avec un ancrage journalier, H6 ne cumulerait
-// que 4 bougies, H8 trois et H12 deux : le VWAP y vaudrait presque le prix
-// typique de la bougie courante et ne filtrerait plus rien. Les trois valeurs
-// manuelles forcent l'ancrage quelle que soit l'unité de temps.
+//   H6 à D1        swing                -> mois    (22 à 88 bougies)
+//   W1 et au-delà  position             -> année   (12 à 52 bougies)
+// Les seuils ne sont pas arbitraires : ils maintiennent partout un cumul
+// exploitable. Avec un ancrage journalier, H6 ne cumulerait que 4 bougies, H8
+// trois et H12 deux ; avec un ancrage mensuel, W1 n'en cumulerait que 4 et MN1
+// une seule. Le VWAP y vaudrait presque le prix typique de la bougie courante
+// et ne filtrerait plus rien. Les quatre valeurs manuelles forcent l'ancrage
+// quelle que soit l'unité de temps.
 int SwVwapAnchorMode()
 {
    if(InpVwapAnchor != SW_VWAP_ANCHOR_AUTO)
@@ -449,7 +453,8 @@ int SwVwapAnchorMode()
    // sert alors de repli, c'est le comportement historique de l'indicateur.
    if(seconds <= 3600) return SW_VWAP_ANCHOR_DAILY;
    if(seconds <= 10800) return SW_VWAP_ANCHOR_WEEKLY;
-   return SW_VWAP_ANCHOR_MONTHLY;
+   if(seconds <= 86400) return SW_VWAP_ANCHOR_MONTHLY;
+   return SW_VWAP_ANCHOR_YEARLY;
 }
 
 // Identifiant de la séance qui ancre le VWAP : il change exactement au début
@@ -465,6 +470,7 @@ long SwVwapAnchorKey(const datetime barTime, const int mode)
    if(mode == SW_VWAP_ANCHOR_WEEKLY) return (day + 4) / 7;
    MqlDateTime parts;
    if(!TimeToStruct(barTime, parts)) return -1;
+   if(mode == SW_VWAP_ANCHOR_YEARLY) return (long)parts.year;
    return (long)parts.year * 12 + parts.mon;
 }
 
@@ -472,7 +478,8 @@ string SwVwapAnchorText()
 {
    int mode = SwVwapAnchorMode();
    string name = mode == SW_VWAP_ANCHOR_WEEKLY ? "semaine"
-                 : (mode == SW_VWAP_ANCHOR_MONTHLY ? "mois" : "jour");
+                 : (mode == SW_VWAP_ANCHOR_MONTHLY ? "mois"
+                    : (mode == SW_VWAP_ANCHOR_YEARLY ? "année" : "jour"));
    return InpVwapAnchor == SW_VWAP_ANCHOR_AUTO ? name + " (auto)" : name;
 }
 

@@ -59,7 +59,8 @@ function vwapContext(source) {
     // En MQL5 la division de deux entiers est entière ; en JS elle ne l'est pas.
     .replace("(long)barTime / 86400", "Math.trunc(barTime / 86400)")
     .replace("return (day + 4) / 7;", "return Math.trunc((day + 4) / 7);")
-    .replace("(long)parts.year * 12 + parts.mon", "parts.year * 12 + parts.mon")
+    // Les transtypages (long) restants n'ont pas d'équivalent en JS.
+    .replace(/\(long\)/g, "")
     .replace("MqlDateTime parts;", "let parts = {};")
     .replace("(double)tick_volume[bar]", "tick_volume[bar]")
     .replace(/\b(?:bool|int|double|long|datetime)\s+/g, "let ");
@@ -68,7 +69,7 @@ function vwapContext(source) {
     SwVwapValue: [], SwVwapClose: [],
     SwVwapCachedRates: 0, SwVwapCachedBarTime: 0, SwVwapCachedAnchor: -1,
     SW_VWAP_ANCHOR_AUTO: 0, SW_VWAP_ANCHOR_DAILY: 1,
-    SW_VWAP_ANCHOR_WEEKLY: 2, SW_VWAP_ANCHOR_MONTHLY: 3,
+    SW_VWAP_ANCHOR_WEEKLY: 2, SW_VWAP_ANCHOR_MONTHLY: 3, SW_VWAP_ANCHOR_YEARLY: 4,
     // Ancrage journalier explicite : les tests de serie restent comparables au
     // comportement historique, independamment de l'unite de temps.
     InpVwapAnchor: 1, _Period: 5, periodSeconds: 300,
@@ -174,6 +175,9 @@ for (const path of [
       [10800, 2, "H3, swing court : ancrage hebdomadaire"],
       [21600, 3, "H6, swing : ancrage mensuel"],
       [43200, 3, "H12, swing : ancrage mensuel"],
+      [86400, 3, "D1, swing : ancrage mensuel"],
+      [604800, 4, "W1, position : ancrage annuel"],
+      [2592000, 4, "MN1, position : ancrage annuel"],
       [0, 1, "période inconnue : repli sur l'ancrage journalier"],
     ]) {
       c.periodSeconds = seconds;
@@ -182,7 +186,7 @@ for (const path of [
 
     // Une valeur manuelle l'emporte toujours sur l'unité de temps.
     c.periodSeconds = 60;
-    for (const forced of [1, 2, 3]) {
+    for (const forced of [1, 2, 3, 4]) {
       c.InpVwapAnchor = forced;
       assert.equal(c.SwVwapAnchorMode(), forced, "le réglage manuel prime sur AUTO");
     }
@@ -202,6 +206,13 @@ for (const path of [
       "tout le mois partage l'ancrage mensuel");
     assert.notEqual(c.SwVwapAnchorKey(at(2026, 3, 31), 3), c.SwVwapAnchorKey(at(2026, 4, 1), 3),
       "le mois suivant remet le cumul à zéro");
+    assert.equal(c.SwVwapAnchorKey(at(2026, 1, 1), 4), c.SwVwapAnchorKey(at(2026, 12, 31), 4),
+      "toute l'année partage l'ancrage annuel");
+    assert.notEqual(c.SwVwapAnchorKey(at(2026, 12, 31), 4), c.SwVwapAnchorKey(at(2027, 1, 1), 4),
+      "l'année suivante remet le cumul à zéro");
+    assert.notEqual(c.SwVwapAnchorKey(at(2026, 3, 15), 3), c.SwVwapAnchorKey(at(2026, 4, 15), 3));
+    assert.equal(c.SwVwapAnchorKey(at(2026, 3, 15), 4), c.SwVwapAnchorKey(at(2026, 4, 15), 4),
+      "deux mois différents de la même année partagent l'ancrage annuel");
 
     // Même série, trois ancrages. Les bougies 4 et 3 sont la veille : seul
     // l'ancrage journalier les sépare des trois autres.
@@ -219,13 +230,15 @@ for (const path of [
       assert.equal(c.BuildSessionVwap(5, time, high, low, close, volume, true), true);
       return [...c.SwVwapValue];
     };
-    const daily = run(1), weekly = run(2), monthly = run(3);
+    const daily = run(1), weekly = run(2), monthly = run(3), yearly = run(4);
     assert.equal(daily[2], (10 + 8 + 9) / 3,
       "en journalier, la première bougie du jour est son propre VWAP");
     assert.notEqual(weekly[2], daily[2],
       "en hebdomadaire, le cumul de la veille se poursuit");
     assert.deepEqual(monthly, weekly,
       "ces bougies tiennent dans la même semaine et le même mois, les séries coïncident");
+    assert.deepEqual(yearly, monthly,
+      "et dans la même année, donc l'ancrage annuel ne change rien ici non plus");
 
     // Changer d'ancrage invalide le cache : sans cela la série resterait celle
     // de l'ancrage précédent.
