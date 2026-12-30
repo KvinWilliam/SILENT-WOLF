@@ -1,28 +1,9 @@
 #ifndef SILENT_WOLF_LEGACY_CLEANUP_MQH
 #define SILENT_WOLF_LEGACY_CLEANUP_MQH
 
-bool SwIsLegacySMVName(const string name, const string prefix)
-{
-   if(StringFind(name, prefix) != 0)
-      return false;
-   string suffix = StringSubstr(name, StringLen(prefix));
-   if(StringLen(suffix) < 10 || StringSubstr(suffix, 8, 1) != "_")
-      return false;
-   for(int i = 0; i < 8; ++i)
-   {
-      ushort ch = StringGetCharacter(suffix, i);
-      if((ch < '0' || ch > '9') && (ch < 'A' || ch > 'F'))
-         return false;
-   }
-   string kind = StringSubstr(suffix, 9);
-   return kind == "Zone" || kind == "IDM" || kind == "MarketShift";
-}
-
 bool SwDeleteLegacyOverlays(const string autoPrefix, const string equalPrefix,
                             const string swingPrefix, const string periodPrefix)
 {
-   string smvPrefix = "SWV_" + StringFormat("%I64d", ChartID()) + "_"
-                      + MQLInfoString(MQL_PROGRAM_NAME) + "_";
    int total = ObjectsTotal(0, 0, -1);
    if(total < 0)
    {
@@ -43,10 +24,7 @@ bool SwDeleteLegacyOverlays(const string autoPrefix, const string equalPrefix,
       bool equalLine = StringFind(name, equalPrefix) == 0;
       bool swingMarker = StringFind(name, swingPrefix) == 0;
       bool periodLine = StringFind(name, periodPrefix) == 0;
-      bool smvObject = SwIsLegacySMVName(name, smvPrefix);
-      bool oldRange = name == "SilentWolfCurrentStructureRangeForex"
-                      || name == "SilentWolfCurrentStructureRangeIndices";
-      if(!autoLine && !equalLine && !swingMarker && !periodLine && !smvObject && !oldRange)
+      if(!autoLine && !equalLine && !swingMarker && !periodLine)
          continue;
       long type, hidden, selectable;
       if(!ObjectGetInteger(0, name, OBJPROP_TYPE, 0, type)
@@ -61,9 +39,7 @@ bool SwDeleteLegacyOverlays(const string autoPrefix, const string equalPrefix,
          continue;
       bool expectedType = ((autoLine || equalLine) && type == OBJ_TREND)
                           || (swingMarker && type == OBJ_ARROW)
-                          || (periodLine && type == OBJ_HLINE)
-                          || (oldRange && type == OBJ_RECTANGLE)
-                          || (smvObject && (type == OBJ_TREND || type == OBJ_RECTANGLE));
+                          || (periodLine && type == OBJ_HLINE);
       if(expectedType && !ObjectDelete(0, name))
       {
          Print("SilentWolf : impossible de supprimer l'ancien objet ", name, ". Erreur: ", GetLastError());
