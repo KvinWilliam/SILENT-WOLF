@@ -33,7 +33,11 @@ for (const path of [
       '((direction = 1, patternLength = cfg.otherLength || 2, patternName = "Continuation : gap"), cfg.other)'],
     [/FindPatternSwingDirection\(patternIndex, patternLength, rates_total,\s*high, low, continuationSwing\)/,
       "((continuationSwing = 1), cfg.swingOk)"],
-    [/IsConfirmedSignalCandidate\(confirmationIndex, rates_total, time,\s*open, high, low, close,\s*applyStopCheck, patternIndex,\s*patternLength,\s*direction, patternName,\s*(?:fusedShape|pinShape|unclassifiedShape|unusedShape), stopPrice\)/g, "candidate(patternName, patternLength)"],
+    [/FindSingleMarubozu\(patternIndex, open, high, low, close, marubozuDirection\)/,
+      "((marubozuDirection = 1), cfg.marubozu)"],
+    [/FindPatternSwingDirection\(patternIndex, patternLength,\s*rates_total, high, low,\s*marubozuSwing\)/,
+      "((marubozuSwing = 1), cfg.swingOk)"],
+    [/IsConfirmedSignalCandidate\(confirmationIndex, rates_total, time,\s*open, high, low, close,\s*applyStopCheck, patternIndex,\s*patternLength,\s*direction, patternName,\s*(?:fusedShape|pinShape|unclassifiedShape|unusedShape|marubozuShape), stopPrice\)/g, "candidate(patternName, patternLength)"],
   ];
   for (const [pattern, replacement] of substitutions) {
     assert(pattern.test(code), `substitution missing: ${pattern}`);
@@ -54,7 +58,7 @@ for (const path of [
   vm.createContext(context);
   vm.runInContext(code, context);
   const run = (cfg, entry = true, count = 10) => {
-    context.cfg = { merged: false, single: false, inside: false,
+    context.cfg = { merged: false, single: false, inside: false, marubozu: false,
       swingOk: true, accepted: [], ...cfg };
     context.calls = [];
     context.CandidatePatternFound = false;
@@ -103,6 +107,18 @@ for (const path of [
   assert.deepEqual(context.calls, [["Fusion sans pattern", 2], ["Continuation : gap", 2]]);
   assert.equal(run({ other: true, otherLength: 5, accepted: ["Continuation : gap"] }), false);
   assert.equal(run({ other: true, swingOk: false, accepted: ["Continuation : gap"] }), false);
+  // Le marubozu est la dernière géométrie essayée : il n'ajoute des signaux
+  // que là où aucun pattern existant n'en produisait.
+  assert.equal(run({ marubozu: true, accepted: ["Marubozu"] }), true);
+  assert.deepEqual(context.calls, [["Fusion sans pattern", 2], ["Marubozu", 1]],
+    "the marubozu is tried after every existing pattern");
+  assert.equal(run({ merged: true, marubozu: true, accepted: ["merged", "Marubozu"] }), true);
+  assert.deepEqual(context.calls, [["merged", 2]],
+    "an existing pattern keeps precedence over the marubozu");
+  assert.equal(run({ marubozu: true, accepted: ["Marubozu"] }, false), false,
+    "a marubozu is not an exit candidate");
+  assert.equal(run({ marubozu: true, swingOk: false, accepted: ["Marubozu"] }), false,
+    "the marubozu must agree with the structural swing");
   assert.equal(run({ other: true, accepted: ["Continuation : gap"] }, false), false);
 
   let patternCode = extract(source, "FindPattern")
@@ -233,7 +249,14 @@ for (const path of [
   assert.equal(context.historicalGap, 3);
   assert.equal(context.issue, false, "old missing spread does not mark the current bar pending");
   const candidateCode = extract(source, "IsConfirmedSignalCandidate");
-  assert.match(candidateCode, /if\s*\(\s*!continuation\s*&&\s*!IsConfirmedPinBar\(/);
+  // Trois géométries exclusives : continuation nommée, marubozu, pin bar.
+  assert.match(candidateCode, /if\s*\(\s*!continuation\s*&&\s*!marubozu\s*\n\s*&&\s*!IsConfirmedPinBar\(/);
+  assert.match(candidateCode, /bool marubozu = patternName == "Marubozu";/);
+  // Le marubozu n'est accepté que lorsque les 3 EMA sont alignées, et jamais
+  // en détection de sortie.
+  assert.match(candidateCode,
+    /if\(!applyStopCheck\s*\n\s*\|\| !IsMarubozuCandle\(patternIndex, patternLength, direction,/);
+  assert.match(candidateCode, /int marubozuEma = SwEmaAlignment\(direction, confirmationIndex\);/);
   assert(!candidateCode.includes("IsInsideBarName("));
   console.log(path + ": pattern selection cases passed");
 }

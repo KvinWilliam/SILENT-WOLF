@@ -900,7 +900,7 @@ bool PrepareMultiAlertParameters()
       return false;
    }
    path = StringSubstr(path, position + StringLen(root));
-   if(path == "" || ArrayResize(MultiAlertParameters, 38) != 38)
+   if(path == "" || ArrayResize(MultiAlertParameters, 40) != 40)
    {
       ArrayResize(MultiAlertParameters, 0);
       MultiAlertWarning("copie des paramètres impossible.");
@@ -928,6 +928,8 @@ bool PrepareMultiAlertParameters()
    SW_READER_INT(InpEnableAlertPopup, TYPE_BOOL)
    SW_READER_INT(InpEnableEmail, TYPE_BOOL)
    SW_READER_DOUBLE(InpHaramiCrossMaxBodyRatio)
+   SW_READER_DOUBLE(InpMarubozuBodyRatio)
+   SW_READER_DOUBLE(InpMarubozuWickRatio)
    SW_READER_INT(InpRejectIfStopTouched, TYPE_BOOL)
    SW_READER_INT(InpRequireCloseBeyondPattern, TYPE_BOOL)
    SW_READER_DOUBLE(InpMinRangeAtr)

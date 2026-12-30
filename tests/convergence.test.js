@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 function extract(source, name) {
-  const start = source.search(new RegExp(`\\b(?:bool|string) ${name}\\(`));
+  const start = source.search(new RegExp(`\\b(?:bool|string|int|double) ${name}\\(`));
   assert(start >= 0, name);
   const open = source.indexOf("{", start);
   let end = open + 1, depth = 1;
@@ -27,14 +27,22 @@ for (const path of [
 ]) {
   test(`${path}: signal convergence uses the confirmation bar`, () => {
     const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
-    let code = extract(source, "SwEntryConvergence")
-      .replace(/bool SwEntryConvergence\([\s\S]*?\)\n\{/,
-        "function SwEntryConvergence(direction, confirmationIndex, high, low, contextOnly = false)\n{ let temp;")
-      .replace("MqlRates bars[];", "let bars = [];")
+    let code = [
+      extract(source, "SwEmaAlignment")
+        .replace(/int SwEmaAlignment\([\s\S]*?\)\n\{/,
+          "function SwEmaAlignment(direction, shift)\n{ let temp;"),
+      extract(source, "SwEntryConvergence")
+        .replace(/bool SwEntryConvergence\([\s\S]*?\)\n\{/,
+          "function SwEntryConvergence(direction, confirmationIndex, high, low, contextOnly = false)\n{ let temp;")
+        .replace("MqlRates bars[];", "let bars = [];"),
+    ].join("\n")
       .replace(/\bconst int\b/g, "let")
       .replace(/\b(?:int|double|string)\s+/g, "let ");
     code = translateReads(code);
     const c = {
+      EMPTY_VALUE: Infinity, MathIsValidNumber: Number.isFinite,
+      vwap: 100, vwapClose: 101,
+      SwSessionVwapAt: () => c.vwap, SwSessionVwapCloseAt: () => c.vwapClose,
       INVALID_HANDLE: -1, SwForceIndex: [1, 2], SwEma: [3, 4, 5],
       SwElderEma: 6, SwRsi7: [7], SwRsi14: [8], SwNextHandleRetry: 0,
       _Symbol: "X", _Period: 1, REJECT_DATA: 6, REJECT_FORCE: 8,
@@ -68,6 +76,16 @@ for (const path of [
     assert.deepEqual(c.reads.slice(0, 2), [[1, 4], [2, 4]]);
     assert(c.reads.some(([handle, shift]) => handle === 5 && shift === 5),
       "EMA slope uses this confirmation and its previous bar");
+    c.vwapClose = 99;
+    assert.equal(run(1), false, "a close below the session VWAP blocks a buy");
+    c.vwapClose = 100;
+    assert.equal(run(1), false, "a close exactly on the VWAP is not an alignment");
+    c.vwap = Infinity;
+    c.vwapClose = 101;
+    assert.equal(run(1), false, "an unavailable VWAP is a data failure, not a plain rejection");
+    assert.deepEqual(c.failures.at(-1), ["VWAP de séance", 4]);
+    c.vwap = 100;
+    assert.equal(run(1), true, "a close above the session VWAP allows a buy again");
     c.divergences = ["HAUSSIER", "AUCUN"];
     assert.equal(run(1), true, "an aligned divergence strengthens rather than blocks");
     c.divergences = ["HAUSSIER", "BAISSIER"];
@@ -97,6 +115,7 @@ for (const path of [
     c.forces = [-1, -1];
     c.direction = -1;
     c.divergences = ["BAISSIER", "AUCUN"];
+    c.vwapClose = 99;
     assert.equal(run(-1), true, "sell is symmetric");
     for (const emaValues of [[102, 101, 103], [101, 103, 102], [101, 101, 103], [101, 103, 103]]) {
       c.emaValues = emaValues;

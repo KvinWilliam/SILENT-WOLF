@@ -73,6 +73,8 @@ input bool   InpEnablePush           = true;     // Requires MT5 notifications c
 input bool   InpEnableAlertPopup     = true;     // C9 : fenêtre Alert() du terminal
 input bool   InpEnableEmail          = false;    // C9 : SendMail (onglet Email du terminal)
 input double InpHaramiCrossMaxBodyRatio = 0.10; // Corps du doji / amplitude maximale
+input double InpMarubozuBodyRatio    = 0.80;     // Marubozu : corps mini / amplitude
+input double InpMarubozuWickRatio    = 0.10;     // Marubozu : mèche maxi / amplitude, chaque côté
 input bool   InpRejectIfStopTouched  = true;     // C3 : invalider si la confirmation touche le stop
 input bool   InpRequireCloseBeyondPattern = true; // C4 : clôture au-delà du pattern, tous types
 input double InpMinRangeAtr          = 0.0;      // C6 : range mini de la pin bar en ATR (0 = off)
@@ -660,6 +662,54 @@ string SwDivergenceAt(const datetime at, string &rsi7, string &rsi14)
 
 
 
+// VWAP de séance : prix typique (H+L+C)/3 pondéré par le volume, cumulé depuis
+// la première bougie du jour serveur et remis à zéro à chaque changement de
+// jour. Le volume est VOLUME_TICK, comme le Force Index : c'est un nombre de
+// ticks, pas de contrats échangés. L'indice 0 (bougie en cours) reste
+// EMPTY_VALUE : seules les bougies closes sont filtrées. La clôture est
+// mémorisée à côté du VWAP parce que SwEntryConvergence ne reçoit que high[]
+// et low[], et que SwRefreshSignalTrendStatus l'appelle avec des tableaux de
+// trois éléments.
+double SwVwapValue[];
+double SwVwapClose[];
+int SwVwapCachedRates = 0;
+datetime SwVwapCachedBarTime = 0;
+
+double SwSessionVwapAt(const int shift)
+{
+   if(shift < 1 || shift >= ArraySize(SwVwapValue))
+      return EMPTY_VALUE;
+   return SwVwapValue[shift];
+}
+
+double SwSessionVwapCloseAt(const int shift)
+{
+   if(shift < 1 || shift >= ArraySize(SwVwapClose))
+      return EMPTY_VALUE;
+   return SwVwapClose[shift];
+}
+
+// Alignement des 3 EMA : pente ET ordre dans le sens du signal. Trois états
+// plutôt qu'un booléen et un paramètre de sortie : 1 alignées, 0 désalignées,
+// -1 lecture impossible (relance, pas rejet).
+int SwEmaAlignment(const int direction, const int shift)
+{
+   if(direction != 1 && direction != -1)
+      return 0;
+   double fasterEma = 0.0;
+   for(int i = 0; i < 3; ++i)
+   {
+      double current, previous;
+      if(!SwRead(SwEma[i], shift, current) || !SwRead(SwEma[i], shift + 1, previous))
+         return -1;
+      if(direction * (current - previous) <= 0.0
+         || (i > 0 && direction * (fasterEma - current) <= 0.0))
+         return 0;
+      fasterEma = current;
+   }
+   return 1;
+}
+
 void SwConvergenceDataFailure(const string context, const int index,
                               const bool contextOnly, const bool initialization = false)
 {
@@ -697,6 +747,24 @@ bool SwEntryConvergence(const int direction, const int confirmationIndex,
       return false;
    }
 
+   // Filtre VWAP : la clôture de confirmation doit se trouver du côté du
+   // signal. Avec l'alignement des 3 EMA ci-dessous, c'est la tendance
+   // courante retenue : les deux doivent concorder pour qu'un signal passe.
+   double vwap = SwSessionVwapAt(confirmationIndex);
+   double vwapClose = SwSessionVwapCloseAt(confirmationIndex);
+   if(vwap == EMPTY_VALUE || vwapClose == EMPTY_VALUE
+      || !MathIsValidNumber(vwap) || !MathIsValidNumber(vwapClose))
+   {
+      SwConvergenceDataFailure("VWAP de séance", confirmationIndex, contextOnly);
+      CandidateRejection = REJECT_DATA;
+      return false;
+   }
+   if(direction * (vwapClose - vwap) <= 0.0)
+   {
+      CandidateRejection = REJECT_FORCE;
+      return false;
+   }
+
    for(int i = 0; i < 2; ++i)
    {
       double force;
@@ -712,24 +780,17 @@ bool SwEntryConvergence(const int direction, const int confirmationIndex,
          return false;
       }
    }
-   double fasterEma = 0.0;
-   for(int i = 0; i < 3; ++i)
+   int emaAlignment = SwEmaAlignment(direction, confirmationIndex);
+   if(emaAlignment < 0)
    {
-      double current, previous;
-      if(!SwRead(SwEma[i], confirmationIndex, current)
-         || !SwRead(SwEma[i], confirmationIndex + 1, previous))
-      {
-         SwConvergenceDataFailure("EMA de confirmation", confirmationIndex, contextOnly);
-         CandidateRejection = REJECT_DATA;
-         return false;
-      }
-      if(direction * (current - previous) <= 0.0
-         || (i > 0 && direction * (fasterEma - current) <= 0.0))
-      {
-         CandidateRejection = REJECT_FORCE;
-         return false;
-      }
-      fasterEma = current;
+      SwConvergenceDataFailure("EMA de confirmation", confirmationIndex, contextOnly);
+      CandidateRejection = REJECT_DATA;
+      return false;
+   }
+   if(emaAlignment == 0)
+   {
+      CandidateRejection = REJECT_FORCE;
+      return false;
    }
    double ema, previousEma;
    if(!SwRead(SwElderEma, confirmationIndex, ema)
@@ -1271,6 +1332,66 @@ bool FindPattern(const int i, const int rates_total,
    return false;
 }
 
+// Un seul passage chronologique ; le cumul repart à chaque nouveau jour
+// serveur. Seules les bougies closes sont renseignées.
+bool BuildSessionVwap(const int rates_total, const datetime &time[], const double &high[],
+                      const double &low[], const double &close[], const long &tick_volume[],
+                      const bool fullRecalculation)
+{
+   if(rates_total < 2)
+      return false;
+   // Le cache ne compare pas chaque bougie close, contrairement aux swings
+   // structurels : une correction d'historique n'est pas notifiée ici, donc
+   // tout recalcul complet reconstruit la série plutôt que de la réutiliser.
+   if(!fullRecalculation && SwVwapCachedRates == rates_total
+      && SwVwapCachedBarTime == time[1]
+      && ArraySize(SwVwapValue) == rates_total && ArraySize(SwVwapClose) == rates_total)
+      return true;
+   SwVwapCachedRates = 0;
+   SwVwapCachedBarTime = 0;
+   if(ArrayResize(SwVwapValue, rates_total) != rates_total
+      || ArrayResize(SwVwapClose, rates_total) != rates_total)
+      return false;
+   ArrayInitialize(SwVwapValue, EMPTY_VALUE);
+   ArrayInitialize(SwVwapClose, EMPTY_VALUE);
+   long day = 0;
+   bool dayKnown = false;
+   double priceVolume = 0.0, volume = 0.0;
+   for(int bar = rates_total - 1; bar >= 1; --bar)
+   {
+      if(time[bar] <= 0 || !MathIsValidNumber(high[bar]) || !MathIsValidNumber(low[bar])
+         || !MathIsValidNumber(close[bar]) || high[bar] == EMPTY_VALUE
+         || low[bar] == EMPTY_VALUE || close[bar] == EMPTY_VALUE
+         || high[bar] < low[bar] || close[bar] < low[bar] || close[bar] > high[bar])
+      {
+         ReportDataIssue("données VWAP invalides");
+         return false;
+      }
+      long barDay = (long)time[bar] / 86400;
+      if(!dayKnown || barDay != day)
+      {
+         day = barDay;
+         dayKnown = true;
+         priceVolume = 0.0;
+         volume = 0.0;
+      }
+      double barVolume = (double)tick_volume[bar];
+      if(barVolume > 0.0)
+      {
+         priceVolume += (high[bar] + low[bar] + close[bar]) / 3.0 * barVolume;
+         volume += barVolume;
+      }
+      SwVwapClose[bar] = close[bar];
+      // Une séance encore sans aucun tick ne donne pas de VWAP : la bougie
+      // reste EMPTY_VALUE et le signal sera relancé, pas filtré à tort.
+      if(volume > 0.0)
+         SwVwapValue[bar] = priceVolume / volume;
+   }
+   SwVwapCachedRates = rates_total;
+   SwVwapCachedBarTime = time[1];
+   return true;
+}
+
 // One chronological pass; a candidate's reversal distance is frozen when
 // that candidate is set. Only closed candles participate.
 bool BuildStructuralSwings(const int rates_total, const datetime &time[], const double &high[],
@@ -1585,6 +1706,48 @@ bool FindSinglePinBar(const int i, const int rates_total,
    return true;
 }
 
+// Marubozu « équivalent » : corps dominant et mèches négligeables sur la figure
+// fusionnée. Les deux seuils sont complémentaires (corps >= InpMarubozuBodyRatio
+// et chaque mèche <= InpMarubozuWickRatio de l'amplitude, 0.80 + 0.10 + 0.10 = 1).
+// Ce sont des conventions de lecture paramétrables, pas une définition normative.
+bool IsMarubozuCandle(const int i, const int patternLength, const int direction,
+                      const double &open[], const double &high[],
+                      const double &low[], const double &close[])
+{
+   if((direction != 1 && direction != -1) || patternLength < 1)
+      return false;
+   int first = i + patternLength - 1;
+   double fusedOpen = open[first];
+   double fusedClose = close[i];
+   double fusedHigh, fusedLow;
+   PatternExtremes(i, first, high, low, fusedHigh, fusedLow);
+   double range = fusedHigh - fusedLow;
+   if(range <= 0.0)
+      return false;
+   // Le corps doit aller dans le sens du signal : un marubozu baissier ne
+   // valide pas un achat.
+   if(direction * (fusedClose - fusedOpen) <= 0.0)
+      return false;
+   if(MathAbs(fusedClose - fusedOpen) < range * InpMarubozuBodyRatio)
+      return false;
+   double upper = fusedHigh - MathMax(fusedOpen, fusedClose);
+   double lower = MathMin(fusedOpen, fusedClose) - fusedLow;
+   double maxWick = range * InpMarubozuWickRatio;
+   return upper <= maxWick && lower <= maxWick;
+}
+
+// Marubozu d'une seule bougie : le sens vient du corps.
+bool FindSingleMarubozu(const int i, const double &open[], const double &high[],
+                        const double &low[], const double &close[], int &direction)
+{
+   direction = 0;
+   int side = close[i] > open[i] ? 1 : (close[i] < open[i] ? -1 : 0);
+   if(side == 0 || !IsMarubozuCandle(i, 1, side, open, high, low, close))
+      return false;
+   direction = side;
+   return true;
+}
+
 bool IsConfirmedPinBar(const int i, const int patternLength,
                        const int direction, string &pinShape,
                        const double &open[], const double &high[],
@@ -1875,7 +2038,35 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
       CandidateRejection = REJECT_SWING;
       return false;
    }
-   if(!continuation && !IsConfirmedPinBar(patternIndex, patternLength, direction,
+   // Le marubozu a sa propre géométrie, sans mèche dominante, et n'est accepté
+   // que lorsque les 3 EMA sont alignées (pente et ordre). Comme pour les
+   // continuations, il est refusé en détection de sortie (applyStopCheck faux).
+   bool marubozu = patternName == "Marubozu";
+   if(marubozu)
+   {
+      if(!applyStopCheck
+         || !IsMarubozuCandle(patternIndex, patternLength, direction,
+                              open, high, low, close))
+      {
+         CandidateRejection = REJECT_GEOMETRY;
+         return false;
+      }
+      int marubozuEma = SwEmaAlignment(direction, confirmationIndex);
+      if(marubozuEma < 0)
+      {
+         SwConvergenceDataFailure("EMA du marubozu", confirmationIndex, false);
+         CandidateRejection = REJECT_DATA;
+         return false;
+      }
+      if(marubozuEma == 0)
+      {
+         CandidateRejection = REJECT_GEOMETRY;
+         return false;
+      }
+      pinShape = "Marubozu";
+   }
+   if(!continuation && !marubozu
+      && !IsConfirmedPinBar(patternIndex, patternLength, direction,
                          pinShape, open, high, low, close))
    {
       CandidateRejection = REJECT_GEOMETRY;
@@ -2090,6 +2281,34 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
          && IsConfirmedSignalCandidate(confirmationIndex, rates_total, time, open, high, low, close,
                                        applyStopCheck, patternIndex, patternLength,
                                        direction, patternName, unusedShape, stopPrice))
+      {
+         signalPatternIndex = patternIndex;
+         return true;
+      }
+   }
+   // Dernier recours : marubozu d'une seule bougie, dans le sens du swing.
+   // Placé après les autres recherches pour ne pré-empter aucun pattern
+   // fusionné existant : il n'ajoute des signaux que là où il n'y en avait pas.
+   int marubozuDirection = 0;
+   if(applyStopCheck
+      && FindSingleMarubozu(patternIndex, open, high, low, close, marubozuDirection))
+   {
+      CandidatePatternFound = true;
+      direction = marubozuDirection;
+      patternLength = 1;
+      patternName = "Marubozu";
+      int marubozuSwing;
+      string marubozuShape;
+      bool marubozuSwingMatches = FindPatternSwingDirection(patternIndex, patternLength,
+                                                            rates_total, high, low,
+                                                            marubozuSwing)
+                                  && marubozuSwing == direction;
+      if(!marubozuSwingMatches)
+         CandidateRejection = REJECT_SWING;
+      if(marubozuSwingMatches
+         && IsConfirmedSignalCandidate(confirmationIndex, rates_total, time, open, high, low, close,
+                                       applyStopCheck, patternIndex, patternLength,
+                                       direction, patternName, marubozuShape, stopPrice))
       {
          signalPatternIndex = patternIndex;
          return true;
@@ -3216,6 +3435,12 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    }
 
    if(!BuildStructuralSwings(rates_total, time, high, low, close))
+   {
+      SignalsDirty = true;
+      SignalReadyBuffer[1] = 0.0;
+      return 0;
+   }
+   if(!BuildSessionVwap(rates_total, time, high, low, close, tick_volume, fullRecalculation))
    {
       SignalsDirty = true;
       SignalReadyBuffer[1] = 0.0;

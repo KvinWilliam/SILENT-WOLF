@@ -435,7 +435,12 @@ for (const path of paths) {
   context.LatestSignalDirection = 1;
   context.LatestLiquidityStop = "Intact BUYER 100.00";
   assert.equal(context.TableCellText(8, 1), "117400");
-  assert(!/VWAP|Vwap|vwap/.test(source));
+  // Le VWAP de séance est un filtre interne : aucun buffer tracé, mais la
+  // clôture de confirmation doit se trouver du côté du signal.
+  assert.match(source, /double vwap = SwSessionVwapAt\(confirmationIndex\);/);
+  assert.match(source, /if\(direction \* \(vwapClose - vwap\) <= 0\.0\)/);
+  assert.doesNotMatch(source, /SetIndexBuffer\([0-9], SwVwap/,
+    "the session VWAP stays an internal filter, it is not plotted");
   assert.equal((source.match(/BullishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
   assert.equal((source.match(/BearishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
   assert(source.includes("#property indicator_buffers 5"));
