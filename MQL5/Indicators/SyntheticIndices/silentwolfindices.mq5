@@ -343,6 +343,39 @@ bool SwRead(const int handle, const int shift, double &value)
    return true;
 }
 
+// Lit deux valeurs consecutives d'un buffer en UN seul appel, la plus recente
+// a l'index shift. Remplace deux SwRead, soit deux CopyBuffer et deux
+// BarsCalculated. SwEmaAlignment en faisait six, l'Elder Ray deux, a chaque
+// candidat ; la convergence est evaluee une fois par candidat, deux fois pour
+// un marubozu.
+//
+// Indexation : ArraySetAsSeries(dest, true) avant CopyBuffer rend dest[i] egal
+// a la valeur du decalage shift + i, le meme idiome que CopyRates ailleurs
+// dans ce fichier. Source : bibliotheque standard MetaQuotes, ou
+// CDoubleBuffer appelle ArraySetAsSeries(m_data, true) dans son constructeur
+// (MQL5/Include/Indicators/Series.mqh) tandis que CIndicatorBuffer::Refresh y
+// recopie m_size valeurs d'un coup et que RefreshCurrent place la valeur la
+// plus recente en m_data[0] (MQL5/Include/Indicators/Indicator.mqh). Lu sur
+// deux miroirs GitHub independants de cette bibliotheque, versions 2012 et
+// 2000-2023, mql5.com etant inaccessible depuis cet environnement : source
+// secondaire, mais c'est le code du fournisseur lui-meme.
+bool SwRead2(const int handle, const int shift, double &current, double &previous)
+{
+   current = EMPTY_VALUE;
+   previous = EMPTY_VALUE;
+   if(handle == INVALID_HANDLE || shift < 0)
+      return false;
+   double data[];
+   ArraySetAsSeries(data, true);
+   if(CopyBuffer(handle, 0, shift, 2, data) != 2
+      || data[0] == EMPTY_VALUE || data[1] == EMPTY_VALUE
+      || !MathIsValidNumber(data[0]) || !MathIsValidNumber(data[1]))
+      return false;
+   current = data[0];
+   previous = data[1];
+   return true;
+}
+
 bool SwForceExitSignal(const int oldDirection, const double oldShort,
                        const double oldTrend, const int newDirection,
                        const double newShort)
@@ -606,6 +639,18 @@ bool SwDivergencePivot(const MqlRates &bars[], const int index, const bool high)
    return true;
 }
 
+// Lit une valeur du bloc RSI deja copie, avec les memes refus que SwRead :
+// hors bornes, EMPTY_VALUE ou non numerique.
+bool SwRsiAt(const double &rsi[], const int index, double &value)
+{
+   value = EMPTY_VALUE;
+   if(index < 0 || index >= ArraySize(rsi)
+      || rsi[index] == EMPTY_VALUE || !MathIsValidNumber(rsi[index]))
+      return false;
+   value = rsi[index];
+   return true;
+}
+
 string SwDivergenceFor(const int handle, const MqlRates &bars[], const int firstShift)
 {
    int highRecent = -1, highOlder = -1, lowRecent = -1, lowOlder = -1;
@@ -623,16 +668,33 @@ string SwDivergenceFor(const int handle, const MqlRates &bars[], const int first
       }
       if(highOlder >= 0 && lowOlder >= 0) break;
    }
-   double currentRsi;
-   if(!SwRead(handle, firstShift, currentRsi))
+   // UNE seule lecture de buffer au lieu de cinq. La bougie de reference et
+   // les quatre pivots tombent tous dans [firstShift, firstShift + span) :
+   // highRecent precede toujours highOlder, idem cote bas, donc le plus grand
+   // indice utile est le plus ancien des deux pivots. Cette fonction est
+   // appelee deux fois par evaluation de convergence, elle-meme evaluee une
+   // fois par candidat et deux fois pour un marubozu. Meme idiome
+   // d'indexation que SwRead2, dont le commentaire porte la source.
+   if(handle == INVALID_HANDLE || firstShift < 0)
+      return "n/d";
+   int span = 1;
+   if(highOlder + 1 > span) span = highOlder + 1;
+   if(lowOlder + 1 > span) span = lowOlder + 1;
+   double rsi[];
+   ArraySetAsSeries(rsi, true);
+   if(CopyBuffer(handle, 0, firstShift, span, rsi) != span)
+      return "n/d";
+   // Seules les valeurs reellement utilisees sont validees, comme avec les
+   // lectures unitaires : un RSI aberrant ailleurs dans le bloc ne doit pas
+   // invalider une divergence correcte.
+   double currentRsi = EMPTY_VALUE;
+   if(!SwRsiAt(rsi, 0, currentRsi))
       return "n/d";
    double rh1 = EMPTY_VALUE, rh2 = EMPTY_VALUE, rl1 = EMPTY_VALUE, rl2 = EMPTY_VALUE;
    if((highOlder >= 0
-       && (!SwRead(handle, firstShift + highRecent, rh1)
-           || !SwRead(handle, firstShift + highOlder, rh2)))
+       && (!SwRsiAt(rsi, highRecent, rh1) || !SwRsiAt(rsi, highOlder, rh2)))
       || (lowOlder >= 0
-          && (!SwRead(handle, firstShift + lowRecent, rl1)
-              || !SwRead(handle, firstShift + lowOlder, rl2))))
+          && (!SwRsiAt(rsi, lowRecent, rl1) || !SwRsiAt(rsi, lowOlder, rl2))))
       return "n/d";
    bool bullish = lowOlder >= 0 && bars[lowRecent].low < bars[lowOlder].low && rl1 > rl2;
    bool bearish = highOlder >= 0 && bars[highRecent].high > bars[highOlder].high && rh1 < rh2;
@@ -718,7 +780,7 @@ int SwEmaAlignment(const int direction, const int shift)
    for(int i = 0; i < 3; ++i)
    {
       double current, previous;
-      if(!SwRead(SwEma[i], shift, current) || !SwRead(SwEma[i], shift + 1, previous))
+      if(!SwRead2(SwEma[i], shift, current, previous))
          return -1;
       if(direction * (current - previous) <= 0.0
          || (i > 0 && direction * (fasterEma - current) <= 0.0))
@@ -811,8 +873,7 @@ bool SwEntryConvergence(const int direction, const int confirmationIndex,
       return false;
    }
    double ema, previousEma;
-   if(!SwRead(SwElderEma, confirmationIndex, ema)
-      || !SwRead(SwElderEma, confirmationIndex + 1, previousEma))
+   if(!SwRead2(SwElderEma, confirmationIndex, ema, previousEma))
    {
       SwConvergenceDataFailure("Elder Ray de confirmation", confirmationIndex, contextOnly);
       CandidateRejection = REJECT_DATA;

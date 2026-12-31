@@ -17,8 +17,15 @@ function extract(source, name) {
 }
 
 function translateReads(code) {
-  return code.replace(/SwRead\(([^,]+),\s*([^,]+),\s*(\w+)\)/g,
-    "((temp = read($1, $2)), temp === null ? false : ($3 = temp, true))");
+  // SwRead2 lit deux valeurs consécutives en un appel : la plus récente au
+  // décalage donné, la précédente juste avant. Traduit avant SwRead, dont le
+  // motif est un préfixe du sien.
+  return code
+    .replace(/SwRead2\(([^,]+),\s*([^,]+),\s*(\w+),\s*(\w+)\)/g,
+      "((temp = read($1, $2)), (temp2 = read($1, ($2) + 1)),"
+      + " temp === null || temp2 === null ? false : ($3 = temp, $4 = temp2, true))")
+    .replace(/SwRead\(([^,]+),\s*([^,]+),\s*(\w+)\)/g,
+      "((temp = read($1, $2)), temp === null ? false : ($3 = temp, true))");
 }
 
 for (const path of [
@@ -30,10 +37,10 @@ for (const path of [
     let code = [
       extract(source, "SwEmaAlignment")
         .replace(/int SwEmaAlignment\([\s\S]*?\)\n\{/,
-          "function SwEmaAlignment(direction, shift)\n{ let temp;"),
+          "function SwEmaAlignment(direction, shift)\n{ let temp, temp2;"),
       extract(source, "SwEntryConvergence")
         .replace(/bool SwEntryConvergence\([\s\S]*?\)\n\{/,
-          "function SwEntryConvergence(direction, confirmationIndex, high, low, contextOnly = false)\n{ let temp;")
+          "function SwEntryConvergence(direction, confirmationIndex, high, low, contextOnly = false)\n{ let temp, temp2;")
         .replace("MqlRates bars[];", "let bars = [];"),
     ].join("\n")
       .replace(/\bconst int\b/g, "let")
@@ -252,12 +259,31 @@ for (const path of [
           "function SwDivergencePivot(bars, index, high)\n{"),
       extract(source, "SwDivergenceFor")
         .replace(/string SwDivergenceFor\([\s\S]*?\)\n\{/,
-          "function SwDivergenceFor(handle, bars, firstShift)\n{ let temp;"),
-    ].join("\n").replace(/\b(?:int|double|bool)\s+/g, "let ");
+          "function SwDivergenceFor(handle, bars, firstShift)\n{ let temp, temp2;"),
+    ].join("\n").replace(/\b(?:int|double|bool)\s+/g, "let ")
+      // double rsi[];  ->  let rsi = [];
+      .replace(/let (\w+)\[\];/g, "let $1 = [];")
+      // SwRsiAt a un paramètre de sortie, comme SwRead.
+      .replace(/SwRsiAt\((\w+),\s*([^,]+),\s*(\w+)\)/g,
+        "((temp = rsiAt($1, $2)), temp === null ? false : ($3 = temp, true))");
     code = translateReads(code);
     const c = {
       EMPTY_VALUE: Infinity, ArraySize: value => value.length,
-      read: (_, shift) => c.values[shift] ?? null, values: {},
+      INVALID_HANDLE: -1,
+      values: {}, unavailable: false,
+      ArraySetAsSeries: () => true,
+      // Le bloc est indexé en série : out[i] vaut le décalage start + i.
+      // C'est précisément ce que ce test éprouve, les valeurs attendues
+      // ci-dessous étant posées à des décalages absolus.
+      CopyBuffer: (_handle, _buffer, start, count, out) => {
+        if (c.unavailable) return 0;
+        for (let i = 0; i < count; i++) out[i] = c.values[start + i] ?? Infinity;
+        return count;
+      },
+      rsiAt: (rsi, index) => {
+        const value = rsi[index];
+        return value === undefined || !Number.isFinite(value) ? null : value;
+      },
     };
     vm.createContext(c);
     vm.runInContext(code, c);
@@ -279,5 +305,18 @@ for (const path of [
     assert.equal(c.SwDivergenceFor(7, bars, 1), "INDECIS");
     delete c.values[36];
     assert.equal(c.SwDivergenceFor(7, bars, 1), "n/d");
+    c.values[36] = 30;
+    assert.equal(c.SwDivergenceFor(7, bars, 1), "INDECIS", "bloc complet, lecture rétablie");
+    // Un bloc plus court que demandé est une donnée manquante, pas une
+    // absence de divergence.
+    c.unavailable = true;
+    assert.equal(c.SwDivergenceFor(7, bars, 1), "n/d", "un bloc incomplet n'est pas neutre");
+    c.unavailable = false;
+    // Une valeur aberrante HORS des pivots utilisés ne doit rien invalider.
+    c.values[50] = Number.NaN;
+    assert.equal(c.SwDivergenceFor(7, bars, 1), "INDECIS",
+      "un RSI aberrant ailleurs dans le bloc n'invalide pas la divergence");
+    assert.equal(c.SwDivergenceFor(-1, bars, 1), "n/d", "un handle invalide est refusé");
+    assert.equal(c.SwDivergenceFor(7, bars, -1), "n/d", "un décalage négatif est refusé");
   });
 }

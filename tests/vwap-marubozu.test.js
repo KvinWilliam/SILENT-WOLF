@@ -302,10 +302,12 @@ for (const path of [
 
   test(`${path}: EMA alignment separates a misalignment from an unreadable buffer`, () => {
     const code = extract(source, "SwEmaAlignment")
-      .replace(/int SwEmaAlignment\([\s\S]*?\)\n\{/, "function SwEmaAlignment(direction, shift)\n{ let temp;")
+      .replace(/int SwEmaAlignment\([\s\S]*?\)\n\{/, "function SwEmaAlignment(direction, shift)\n{ let temp, temp2;")
       .replace(/\b(?:bool|int|double)\s+/g, "let ")
-      .replace(/SwRead\(([^,]+),\s*([^,]+),\s*(\w+)\)/g,
-        "((temp = read($1, $2)), temp === null ? false : ($3 = temp, true))");
+      // SwRead2 lit la valeur du décalage et la précédente en un seul appel.
+      .replace(/SwRead2\(([^,]+),\s*([^,]+),\s*(\w+),\s*(\w+)\)/g,
+        "((temp = read($1, $2)), (temp2 = read($1, ($2) + 1)),"
+        + " temp === null || temp2 === null ? false : ($3 = temp, $4 = temp2, true))");
     const c = {
       SwEma: [0, 1, 2], values: [[103, 102], [102, 101], [101, 100]], missing: -1,
       read: (handle, shift) => handle === c.missing ? null : c.values[handle][shift - 1],
