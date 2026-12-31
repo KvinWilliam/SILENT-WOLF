@@ -93,6 +93,10 @@ Le **stop d'origine** est indispensable pour mesurer R : dès que le point mort 
 
 Une sortie partielle est abandonnée, et signalée, si le volume n'est pas divisible en laissant au moins `SYMBOL_VOLUME_MIN` de reste. `SYMBOL_TRADE_FREEZE_LEVEL` peut reporter un déplacement de stop : il est réessayé au passage suivant.
 
+La **sortie FI ne ferme que les positions ouvertes par la source qui l'a émise** : une sortie sur M15 ne touche pas la position ouverte par la source H1, chaque unité de temps ayant sa propre logique de sortie. L'appartenance est lue dans le commentaire de la position (`SW H1`), posé à l'ouverture. Un courtier qui réécrit les commentaires fait perdre cette distinction : une position dont le commentaire ne commence pas par `SW` est alors fermée, au motif qu'ignorer une sortie est plus risqué que fermer tôt. La fermeture sur **signal contraire** (`InpCloseOnOpposite`), elle, n'est pas limitée à une source : on ne veut pas être acheteur et vendeur à la fois sur le même symbole.
+
+Tous les prix envoyés au serveur — stop du signal, point mort, stop suiveur, cible — sont ramenés sur un multiple de `SYMBOL_TRADE_TICK_SIZE`, en **s'écartant** du prix de référence : un stop n'est donc jamais plus serré que celui sur lequel le volume a été calculé. `NormalizeDouble` sur `SYMBOL_DIGITS` ne suffirait pas, car sur beaucoup d'indices le pas de cotation n'égale pas `SYMBOL_POINT`. Le stop est aligné **avant** le calcul de la distance de risque, pour que le volume corresponde au stop réellement transmis.
+
 ### Multi-symboles et multi-unités de temps
 
 `InpForexSymbols` et `InpIndicesSymbols` acceptent `CHART`, une liste séparée par des virgules, ou rien ; `InpTimeframes` accepte `CHART` ou une liste. Chaque symbole est attribué à **une seule** variante d'indicateur : un symbole présent dans les deux listes empêche l'initialisation, car il créerait deux sources concurrentes sur le même couple. Un symbole inconnu du courtier ou une unité de temps invalide empêche également l'initialisation ; aucune valeur n'est devinée.

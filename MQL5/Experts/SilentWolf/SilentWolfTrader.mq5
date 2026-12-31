@@ -724,7 +724,7 @@ bool SwConsecutiveLosses(const int lookbackDays, int &count)
 
    long   positionIds[];
    double positionNet[];
-   datetime positionClose[];
+   long   positionClose[];
    int known = 0;
 
    int total = HistoryDealsTotal();
@@ -742,7 +742,11 @@ bool SwConsecutiveLosses(const int lookbackDays, int &count)
       double net = HistoryDealGetDouble(ticket, DEAL_PROFIT)
                    + HistoryDealGetDouble(ticket, DEAL_SWAP)
                    + HistoryDealGetDouble(ticket, DEAL_COMMISSION);
-      datetime closed = (datetime)HistoryDealGetInteger(ticket, DEAL_TIME);
+      // DEAL_TIME_MSC plutot que DEAL_TIME : a la seconde pres, deux positions
+      // fermees sur le meme tick sont ex aequo (ENUM_DEAL_PROPERTY_INTEGER,
+      // MQL5 Reference, https://www.mql5.com/en/docs/constants/tradingconstants/
+      // dealproperties, consultee le 2026-12-31).
+      long closed = HistoryDealGetInteger(ticket, DEAL_TIME_MSC);
 
       int slot = -1;
       for(int j = 0; j < known; ++j)
@@ -765,20 +769,29 @@ bool SwConsecutiveLosses(const int lookbackDays, int &count)
          positionClose[slot] = closed;
    }
 
-   // Parcours de la cloture la plus recente vers la plus ancienne.
-   datetime cursor = TimeCurrent() + 1;
+   // Parcours de la cloture la plus recente vers la plus ancienne. Un drapeau
+   // par position, et non un curseur temporel : avec « positionClose[j] < cursor »,
+   // deux positions closes a la meme milliseconde faisaient sauter la seconde ET
+   // arretaient le parcours (plus aucune date n'etait strictement inferieure au
+   // curseur), ce qui sous-comptait la serie de pertes - donc autorisait a trader
+   // alors que le plafond etait atteint.
+   bool consumed[];
+   if(known > 0 && ArrayResize(consumed, known) != known)
+      return false;
+   for(int j = 0; j < known; ++j)
+      consumed[j] = false;
    for(int step = 0; step < known; ++step)
    {
       int best = -1;
       for(int j = 0; j < known; ++j)
-         if(positionClose[j] < cursor && (best < 0 || positionClose[j] > positionClose[best]))
+         if(!consumed[j] && (best < 0 || positionClose[j] > positionClose[best]))
             best = j;
       if(best < 0)
          break;
+      consumed[best] = true;
       if(positionNet[best] >= 0.0)
          break;
       ++count;
-      cursor = positionClose[best];
    }
    return true;
 }
@@ -910,15 +923,44 @@ bool SwBuildPlan(const int feedIndex, const int direction, const double signalEn
       }
    }
 
+   // Les proprietes du symbole sont lues avant tout calcul de distance : le
+   // stop doit d'abord etre ramene sur le pas de cotation, sinon le volume
+   // serait dimensionne sur une distance que le serveur refuse.
+   double tickSize = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tickValue = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
+   if(tickValue <= 0.0)
+      tickValue = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
+   double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+   double minVolume = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
+   double maxVolume = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX);
+   double stepVolume = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
+   if(tickSize <= 0.0 || tickValue <= 0.0 || point <= 0.0
+      || minVolume <= 0.0 || stepVolume <= 0.0 || maxVolume < minVolume)
+   {
+      plan.reason = "proprietes de volume ou de tick indisponibles";
+      return false;
+   }
+   if(InpMaxLot > 0.0 && InpMaxLot < minVolume)
+   {
+      plan.reason = StringFormat("InpMaxLot %.2f est sous le lot minimum %.2f du symbole",
+                                 InpMaxLot, minVolume);
+      return false;
+   }
+   if(InpMaxLot > 0.0)
+      maxVolume = MathMin(maxVolume, InpMaxLot);
+
+   double stop = SwStopToTick(signalStop, direction, tickSize);
+   plan.stop = stop;
+
    // Le stop du signal doit encore etre du bon cote du prix.
-   if(direction * (price - signalStop) <= 0.0)
+   if(direction * (price - stop) <= 0.0)
    {
       plan.reason = "le prix a deja traverse le stop du signal";
       return false;
    }
 
-   double signalRisk = MathAbs(signalEntry - signalStop);
-   double stopDistance = MathAbs(price - signalStop);
+   double signalRisk = MathAbs(signalEntry - stop);
+   double stopDistance = MathAbs(price - stop);
    if(signalRisk <= 0.0 || stopDistance <= 0.0)
    {
       plan.reason = "distance de risque nulle";
@@ -931,26 +973,9 @@ bool SwBuildPlan(const int feedIndex, const int direction, const double signalEn
       return false;
    }
 
-   double tickSize = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
-   double tickValue = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
-   if(tickValue <= 0.0)
-      tickValue = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
-   double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
-   double minVolume = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
-   double maxVolume = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX);
-   double stepVolume = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
-   if(InpMaxLot > 0.0)
-      maxVolume = MathMin(maxVolume, InpMaxLot);
-   if(tickSize <= 0.0 || tickValue <= 0.0 || point <= 0.0
-      || minVolume <= 0.0 || stepVolume <= 0.0 || maxVolume < minVolume)
-   {
-      plan.reason = "proprietes de volume ou de tick indisponibles";
-      return false;
-   }
-
    double target = InpTargetMode == SW_TARGET_SIGNAL
-                   ? signalTarget
-                   : SwTargetAtR(price, signalStop, direction, InpTargetR, tickSize);
+                   ? SwTargetToTick(signalTarget, direction, tickSize)
+                   : SwTargetAtR(price, stop, direction, InpTargetR, tickSize);
    if(target <= 0.0 || direction * (target - price) <= 0.0)
    {
       plan.reason = "cible inexploitable depuis le prix courant";
@@ -958,7 +983,7 @@ bool SwBuildPlan(const int feedIndex, const int direction, const double signalEn
    }
 
    long stopsLevel = SymbolInfoInteger(symbol, SYMBOL_TRADE_STOPS_LEVEL);
-   if(!SwRespectsStopsLevel(price, signalStop, stopsLevel, point))
+   if(!SwRespectsStopsLevel(price, stop, stopsLevel, point))
    {
       plan.reason = StringFormat("stop a moins de %d points du prix, minimum du courtier",
                                  (int)stopsLevel);
@@ -1134,7 +1159,11 @@ bool SwSendPlan(const SwPlan &plan)
 //+------------------------------------------------------------------+
 //| Ferme les positions de cet EA de sens donne sur un symbole.       |
 //+------------------------------------------------------------------+
-int SwClosePositions(const string symbol, const int direction, const string why)
+// timeframeScope limite la fermeture aux positions ouvertes par une source
+// donnee, sous la forme du commentaire pose par SwSendPlan (« SW H1 ») ; "" ferme
+// toutes les positions du symbole dans ce sens.
+int SwClosePositions(const string symbol, const int direction, const string why,
+                     const string timeframeScope)
 {
    int closed = 0;
    for(int i = PositionsTotal() - 1; i >= 0; --i)
@@ -1149,6 +1178,17 @@ int SwClosePositions(const string symbol, const int direction, const string why)
       int positionDirection = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? 1 : -1;
       if(positionDirection != direction)
          continue;
+      // Une sortie FI sur M15 ne doit pas fermer la position ouverte par la
+      // source H1 : chaque unite de temps a sa propre logique de sortie. Le
+      // commentaire vient de SwSendPlan, mais un courtier peut le reecrire ; un
+      // commentaire qui ne commence pas par « SW » n'est donc pas filtre, car
+      // ignorer une sortie est plus risque que fermer trop tot.
+      if(timeframeScope != "")
+      {
+         string positionComment = PositionGetString(POSITION_COMMENT);
+         if(StringFind(positionComment, "SW ") == 0 && positionComment != timeframeScope)
+            continue;
+      }
 
       if(InpTradeMode == SW_TRADE_SIMULATION)
       {
@@ -1177,7 +1217,9 @@ int SwClosePositions(const string symbol, const int direction, const string why)
 void SwExecutePlan(const SwPlan &plan)
 {
    if(InpCloseOnOpposite)
-      SwClosePositions(plan.symbol, -plan.direction, "signal contraire confirme");
+      // Portee vide : on ne veut pas etre long et court a la fois sur le
+      // symbole, quelle que soit la source qui a ouvert la position contraire.
+      SwClosePositions(plan.symbol, -plan.direction, "signal contraire confirme", "");
 
    if(InpTradeMode == SW_TRADE_SIMULATION)
    {
@@ -1286,6 +1328,15 @@ void SwHandleEntrySignal(const int feedIndex, const int direction, const double 
 //| « rien a cette bougie » : elle est renvoyee telle quelle, et       |
 //| distinguee d'un echec de lecture, qui renvoie false.               |
 //+------------------------------------------------------------------+
+// EMPTY_VALUE vaut DBL_MAX : un niveau absent est donc un nombre positif
+// enorme, qui franchirait les controles de signe de SwBuildPlan et partirait au
+// serveur comme stop ou cible. L'indicateur publie ses quatre niveaux ensemble
+// ou pas du tout, mais l'EA ne s'en remet pas a cette garantie.
+bool SwUsableLevel(const double value)
+{
+   return MathIsValidNumber(value) && value != EMPTY_VALUE && value > 0.0;
+}
+
 bool SwReadBuffer(const int handle, const int buffer, const int shift, double &value)
 {
    value = EMPTY_VALUE;
@@ -1363,7 +1414,17 @@ void SwPollFeed(const int index)
             // La bougie est traitee une seule fois, signal ou non.
             Feeds[index].lastEntryBar = barTime;
             if(direction == 1.0 || direction == -1.0)
-               SwHandleEntrySignal(index, (int)direction, entry, stop, target, barTime);
+            {
+               if(SwUsableLevel(entry) && SwUsableLevel(stop) && SwUsableLevel(target))
+                  SwHandleEntrySignal(index, (int)direction, entry, stop, target, barTime);
+               else
+                  SwLogRefusal(StringFormat("%s %s : signal sans niveaux exploitables"
+                                            " (entree %s, stop %s, cible %s), ignore.",
+                                            symbol, SwTimeframeLabel(timeframe),
+                                            SwUsableLevel(entry) ? "ok" : "absente",
+                                            SwUsableLevel(stop) ? "ok" : "absent",
+                                            SwUsableLevel(target) ? "ok" : "absente"));
+            }
          }
       }
    }
@@ -1388,7 +1449,7 @@ void SwPollFeed(const int index)
    }
    // La valeur du buffer est le sens du signal a SORTIR, pas celui du nouveau.
    SwClosePositions(symbol, (int)exitValue, "sortie FI confirmee sur "
-                    + SwTimeframeLabel(timeframe));
+                    + SwTimeframeLabel(timeframe), "SW " + SwTimeframeLabel(timeframe));
 }
 
 //+------------------------------------------------------------------+
@@ -1566,7 +1627,9 @@ void SwManagePosition(const ulong ticket)
    if(candidate <= 0.0)
       return;
 
-   candidate = NormalizeDouble(candidate, digits);
+   // Grille du symbole d'abord, decimales ensuite : NormalizeDouble seul laisse
+   // un stop hors pas de cotation la ou tickSize n'est pas egal a point.
+   candidate = NormalizeDouble(SwStopToTick(candidate, direction, tickSize), digits);
    // En SIMULATION le stop reel ne bouge jamais : la comparaison se fait sur le
    // stop simule, sinon le meme deplacement serait journalise a chaque tick.
    double reference = InpTradeMode == SW_TRADE_SIMULATION && TrackedSimStop[slot] > 0.0

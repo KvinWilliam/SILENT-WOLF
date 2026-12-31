@@ -81,7 +81,8 @@ vm.createContext(sandbox);
 const riskSource = read(RISK);
 const moneySource = read(MONEY);
 for (const name of ["SwVolumeDigits", "SwNormalizedVolume", "SwLossPerLot", "SwRiskAmount",
-                    "SwPositionVolume", "SwVolumeRisk", "SwTargetAtR", "SwBreakEvenStop",
+                    "SwPositionVolume", "SwVolumeRisk", "SwPriceToTick", "SwStopToTick",
+                    "SwTargetToTick", "SwTargetAtR", "SwBreakEvenStop",
                     "SwTrailingStop", "SwStopImproves", "SwRespectsStopsLevel"])
   vm.runInContext(translate(extract(riskSource, name)), sandbox);
 for (const name of ["SwLossPercent", "SwPeriodStartBalance", "SwRiskVeto"])
@@ -304,4 +305,73 @@ test("les enumerations relayees par l'EA gardent les valeurs des indicateurs", (
       assert.match(read(path), new RegExp(`${indicatorName}\\s*=\\s*${value}\\b`),
         `${indicatorName} doit valoir ${value} dans ${path}`);
   }
+});
+
+test("les prix sont ramenes sur le pas de cotation, en s'ecartant de la reference", () => {
+  // Indice synthetique au pas de 0.25 : NormalizeDouble(x, 2) laisserait 1234.13,
+  // qui n'est pas sur la grille et serait refuse par le serveur.
+  assert.equal(sandbox.SwStopToTick(1234.13, 1, 0.25), 1234.0,
+    "stop d'achat : vers le bas, jamais plus serre que calcule");
+  assert.equal(sandbox.SwStopToTick(1234.13, -1, 0.25), 1234.25,
+    "stop de vente : vers le haut, jamais plus serre que calcule");
+  assert.equal(sandbox.SwTargetToTick(1234.13, 1, 0.25), 1234.25,
+    "cible d'achat : vers le haut, jamais rapprochee sous le R annonce");
+  assert.equal(sandbox.SwTargetToTick(1234.13, -1, 0.25), 1234.0,
+    "cible de vente : vers le bas");
+
+  // Un prix deja sur la grille ne doit pas sauter d'un cran a cause de la
+  // representation flottante.
+  for (const direction of [1, -1]) {
+    assert.equal(sandbox.SwStopToTick(1.19500, direction, 0.00001), 1.195);
+    assert.equal(sandbox.SwTargetToTick(1.19500, direction, 0.00001), 1.195);
+    assert.equal(sandbox.SwStopToTick(1234.25, direction, 0.25), 1234.25);
+  }
+
+  // Parametre inexploitable : le prix est rendu tel quel, pas remplace par 0.
+  for (const bad of [[1.2345, 0, 0.001], [1.2345, 1, 0], [1.2345, 1, -1], [NaN, 1, 0.001]])
+    assert.equal(sandbox.SwPriceToTick(...bad), bad[0],
+      "un parametre invalide laisse le prix inchange");
+
+  // SwTargetAtR reste sur la grille et conserve exactement le multiple demande
+  // quand la distance tombe juste.
+  assert.equal(sandbox.SwTargetAtR(100.0, 99.0, 1, 2.0, 0.25), 102.0);
+  assert.equal(sandbox.SwTargetAtR(100.0, 101.0, -1, 2.0, 0.25), 98.0);
+});
+
+// Garde-fous des defauts corriges lors de l'audit : ils verrouillent la forme
+// du code, pas son comportement a l'execution, que seul MT5 peut etablir.
+test("les correctifs de l'audit restent en place", () => {
+  const expert = read(EXPERT);
+  const code = stripComments(expert);
+
+  // 1. Series de pertes : un curseur temporel strict sautait les clotures
+  //    ex aequo et arretait le parcours trop tot.
+  assert.match(code, /DEAL_TIME_MSC/,
+    "la cle de tri des clotures doit etre en millisecondes");
+  assert.match(code, /consumed\[best\] = true;/,
+    "le parcours des clotures doit marquer chaque position traitee");
+  assert.doesNotMatch(code, /positionClose\[j\] < cursor/,
+    "le curseur temporel strict ne doit pas revenir");
+
+  // 2. EMPTY_VALUE vaut DBL_MAX : un niveau absent franchirait les controles
+  //    de signe et partirait au serveur.
+  assert.match(code, /bool SwUsableLevel\(const double value\)/);
+  assert.match(code, /SwUsableLevel\(entry\) && SwUsableLevel\(stop\) && SwUsableLevel\(target\)/,
+    "les trois niveaux doivent etre valides avant toute prise de position");
+
+  // 3. Une sortie FI sur une unite de temps ne doit pas fermer la position
+  //    ouverte par une autre.
+  assert.match(code, /int SwClosePositions\([^)]*const string timeframeScope\)/,
+    "SwClosePositions doit accepter une portee par unite de temps");
+  assert.match(code, /"SW " \+ SwTimeframeLabel\(timeframe\)\);/,
+    "la sortie FI doit passer sa propre unite de temps en portee");
+
+  // 4. Le stop est ramene sur la grille avant de servir au dimensionnement.
+  const plan = expert.slice(expert.indexOf("bool SwBuildPlan"));
+  const stopToTick = plan.indexOf("SwStopToTick(signalStop");
+  const distance = plan.indexOf("double stopDistance = MathAbs(price - stop);");
+  assert(stopToTick >= 0 && distance > stopToTick,
+    "le stop doit etre aligne sur le pas de cotation avant le calcul de la distance");
+  assert.doesNotMatch(code, /NormalizeDouble\(candidate, digits\)/,
+    "NormalizeDouble seul ne suffit pas la ou tickSize n'est pas egal a point");
 });

@@ -158,6 +158,43 @@ bool SwRMultiple(const double entry, const double stop, const int direction,
 //| le tick favorable, de sorte que la cible atteigne au moins le     |
 //| multiple demande quand il tombe entre deux ticks.                 |
 //+------------------------------------------------------------------+
+// Ramene un prix sur un multiple du pas de cotation. La documentation de
+// CTrade ne dit pas que les prix passes a PositionOpen/PositionModify sont
+// normalises (https://www.mql5.com/en/docs/standardlibrary/tradeclasses/ctrade/
+// ctradepositionopen, consultee le 2026-12-31) : on ne s'y fie pas, et un prix
+// hors pas de cotation est refuse par le serveur. NormalizeDouble(prix, digits)
+// ne suffit pas : sur beaucoup d'indices SYMBOL_TRADE_TICK_SIZE n'est pas egal
+// a SYMBOL_POINT, donc arrondir aux decimales ne place pas sur la grille.
+//
+// L'arrondi ECARTE toujours le prix du point de reference :
+//   achat  -> MathFloor (stop plus bas, cible plus haute)
+//   vente  -> MathCeil  (stop plus haut, cible plus basse)
+// Un stop ne devient donc jamais plus serre que celui sur lequel le volume a
+// ete calcule, et une cible n'est jamais rapprochee sous les 2R annonces.
+double SwPriceToTick(const double price, const int direction, const double tickSize)
+{
+   if(!MathIsValidNumber(price) || !MathIsValidNumber(tickSize) || tickSize <= 0.0
+      || (direction != 1 && direction != -1))
+      return price;
+   double ticks = direction > 0 ? MathFloor(price / tickSize + 0.0000001)
+                                : MathCeil(price / tickSize - 0.0000001);
+   double rounded = ticks * tickSize;
+   return MathIsValidNumber(rounded) ? rounded : price;
+}
+
+// Un stop s'ecarte du prix : achat -> vers le bas, vente -> vers le haut.
+double SwStopToTick(const double stop, const int direction, const double tickSize)
+{
+   return SwPriceToTick(stop, direction, tickSize);
+}
+
+// Une cible s'ecarte de l'entree : achat -> vers le haut, vente -> vers le bas.
+// C'est donc le sens oppose a celui d'un stop.
+double SwTargetToTick(const double target, const int direction, const double tickSize)
+{
+   return SwPriceToTick(target, -direction, tickSize);
+}
+
 double SwTargetAtR(const double entry, const double stop, const int direction,
                    const double rMultiple, const double tickSize)
 {
@@ -170,9 +207,7 @@ double SwTargetAtR(const double entry, const double stop, const int direction,
 
    double distance = rMultiple * MathAbs(entry - stop);
    double rawTarget = entry + direction * distance;
-   double ticks = direction > 0 ? MathCeil(rawTarget / tickSize)
-                                : MathFloor(rawTarget / tickSize);
-   double target = ticks * tickSize;
+   double target = SwTargetToTick(rawTarget, direction, tickSize);
    if(!MathIsValidNumber(target) || direction * (target - entry) <= 0.0)
       return 0.0;
    return target;
