@@ -1,8 +1,8 @@
 #property strict
 #property indicator_chart_window
 #property version   "1.00"
-#property indicator_buffers 5
-#property indicator_plots   5
+#property indicator_buffers 9
+#property indicator_plots   9
 
 #property indicator_label1  "Bullish pin bar fusion"
 #property indicator_type1   DRAW_NONE
@@ -17,6 +17,10 @@
 #property indicator_type3   DRAW_NONE
 #property indicator_type4   DRAW_NONE
 #property indicator_type5   DRAW_NONE
+#property indicator_type6   DRAW_NONE
+#property indicator_type7   DRAW_NONE
+#property indicator_type8   DRAW_NONE
+#property indicator_type9   DRAW_NONE
 
 // Buffers 2-4 are hidden multi-timeframe alert outputs.
 
@@ -110,6 +114,18 @@ double BearishBuffer[];
 double SignalReadyBuffer[];
 double ForceExitBuffer[];
 double ForceExitReadyBuffer[];
+// Buffers 5-8 : niveaux du signal publies pour un Expert Advisor, sur la
+// bougie de CONFIRMATION, uniquement en mode lecteur (InpInternalBufferOnly).
+// L'indicateur ne passe aucun ordre : OrderSend() est interdit aux indicateurs
+// (« Program Running », MQL5 Reference, section « Functions prohibited in
+// Indicators and Expert Advisors », https://www.mql5.com/en/docs/runtime/running,
+// consultee le 2026-12-31). Les quatre valeurs sont publiees ensemble ou pas du
+// tout : un EA qui lit SignalDirectionBuffer != EMPTY_VALUE dispose donc toujours
+// de l'entree, du stop et de la cible correspondants.
+double SignalEntryBuffer[];
+double SignalStopBuffer[];
+double SignalTargetBuffer[];
+double SignalDirectionBuffer[];
 int StructuralDirection[];
 int StructuralExtremeIndex[];
 double StructuralHighLatest[], StructuralHighPrevious[];
@@ -365,7 +381,9 @@ bool SwPrepareForceExitHandles()
 }
 
 void SwPublishReplayBar(const int index, const datetime barTime, const int direction,
-                        const bool signalReady, datetime &previousTime,
+                        const bool signalReady, const double entryPrice,
+                        const double stopPrice, const double targetPrice,
+                        datetime &previousTime,
                         int &previousDirection, bool &previousKnown)
 {
    bool exitReady = signalReady;
@@ -399,6 +417,20 @@ void SwPublishReplayBar(const int index, const datetime barTime, const int direc
    SignalReadyBuffer[index] = signalReady ? 1.0 : 0.0;
    ForceExitBuffer[index] = exitValue;
    ForceExitReadyBuffer[index] = exitReady ? 1.0 : 0.0;
+   // Les quatre niveaux sont publies ensemble ou pas du tout. Un stop ou une
+   // cible incalculable laisse les quatre buffers vides plutot que de livrer un
+   // signal que l'EA ne pourrait pas dimensionner : la flèche et l'alerte,
+   // elles, restent inchangees.
+   bool levelsReady = signalReady && direction != 0
+                      && MathIsValidNumber(entryPrice) && entryPrice != EMPTY_VALUE
+                      && MathIsValidNumber(stopPrice) && stopPrice != EMPTY_VALUE
+                      && MathIsValidNumber(targetPrice) && targetPrice != EMPTY_VALUE
+                      && direction * (entryPrice - stopPrice) > 0.0
+                      && direction * (targetPrice - entryPrice) > 0.0;
+   SignalEntryBuffer[index] = levelsReady ? entryPrice : EMPTY_VALUE;
+   SignalStopBuffer[index] = levelsReady ? stopPrice : EMPTY_VALUE;
+   SignalTargetBuffer[index] = levelsReady ? targetPrice : EMPTY_VALUE;
+   SignalDirectionBuffer[index] = levelsReady ? (double)direction : EMPTY_VALUE;
    if(!signalReady || !exitReady)
       ReportContextIssue("rejeu des alertes");
 }
@@ -3365,7 +3397,11 @@ int OnInit()
       || !SetIndexBuffer(1, BearishBuffer, INDICATOR_DATA)
       || !SetIndexBuffer(2, SignalReadyBuffer, INDICATOR_DATA)
       || !SetIndexBuffer(3, ForceExitBuffer, INDICATOR_DATA)
-      || !SetIndexBuffer(4, ForceExitReadyBuffer, INDICATOR_DATA))
+      || !SetIndexBuffer(4, ForceExitReadyBuffer, INDICATOR_DATA)
+      || !SetIndexBuffer(5, SignalEntryBuffer, INDICATOR_DATA)
+      || !SetIndexBuffer(6, SignalStopBuffer, INDICATOR_DATA)
+      || !SetIndexBuffer(7, SignalTargetBuffer, INDICATOR_DATA)
+      || !SetIndexBuffer(8, SignalDirectionBuffer, INDICATOR_DATA))
    {
       Print("SilentWolf : initialisation des buffers impossible : ", GetLastError());
       return INIT_FAILED;
@@ -3375,7 +3411,11 @@ int OnInit()
    ArraySetAsSeries(SignalReadyBuffer, true);
    ArraySetAsSeries(ForceExitBuffer, true);
    ArraySetAsSeries(ForceExitReadyBuffer, true);
-   for(int plot = 2; plot < 5; ++plot)
+   ArraySetAsSeries(SignalEntryBuffer, true);
+   ArraySetAsSeries(SignalStopBuffer, true);
+   ArraySetAsSeries(SignalTargetBuffer, true);
+   ArraySetAsSeries(SignalDirectionBuffer, true);
+   for(int plot = 2; plot < 9; ++plot)
    {
       ResetLastError();
       if(!PlotIndexSetInteger(plot, PLOT_SHOW_DATA, false))
@@ -3431,6 +3471,10 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       return 0;
    ForceExitBuffer[0] = EMPTY_VALUE;
    ForceExitReadyBuffer[0] = 0.0;
+   SignalEntryBuffer[0] = EMPTY_VALUE;
+   SignalStopBuffer[0] = EMPTY_VALUE;
+   SignalTargetBuffer[0] = EMPTY_VALUE;
+   SignalDirectionBuffer[0] = EMPTY_VALUE;
 
    ArraySetAsSeries(time, true);
    ArraySetAsSeries(open, true);
@@ -3446,6 +3490,10 @@ int OnCalculate(const int rates_total, const int prev_calculated,
          ArrayInitialize(SignalReadyBuffer, EMPTY_VALUE);
          ArrayInitialize(ForceExitBuffer, EMPTY_VALUE);
          ArrayInitialize(ForceExitReadyBuffer, EMPTY_VALUE);
+         ArrayInitialize(SignalEntryBuffer, EMPTY_VALUE);
+         ArrayInitialize(SignalStopBuffer, EMPTY_VALUE);
+         ArrayInitialize(SignalTargetBuffer, EMPTY_VALUE);
+         ArrayInitialize(SignalDirectionBuffer, EMPTY_VALUE);
       }
       int unsupportedBars = InpInternalBufferOnly && prev_calculated == 0 ? rates_total : 2;
       for(int bar = 0; bar < unsupportedBars; ++bar)
@@ -3455,6 +3503,10 @@ int OnCalculate(const int rates_total, const int prev_calculated,
          SignalReadyBuffer[bar] = 1.0;
          ForceExitBuffer[bar] = EMPTY_VALUE;
          ForceExitReadyBuffer[bar] = 1.0;
+         SignalEntryBuffer[bar] = EMPTY_VALUE;
+         SignalStopBuffer[bar] = EMPTY_VALUE;
+         SignalTargetBuffer[bar] = EMPTY_VALUE;
+         SignalDirectionBuffer[bar] = EMPTY_VALUE;
       }
       if(prev_calculated == 0 || LastBarTime != time[0])
       {
@@ -3552,8 +3604,16 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       ArrayInitialize(SignalReadyBuffer, EMPTY_VALUE);
       ArrayInitialize(ForceExitBuffer, EMPTY_VALUE);
       ArrayInitialize(ForceExitReadyBuffer, EMPTY_VALUE);
+      ArrayInitialize(SignalEntryBuffer, EMPTY_VALUE);
+      ArrayInitialize(SignalStopBuffer, EMPTY_VALUE);
+      ArrayInitialize(SignalTargetBuffer, EMPTY_VALUE);
+      ArrayInitialize(SignalDirectionBuffer, EMPTY_VALUE);
       ForceExitBuffer[0] = EMPTY_VALUE;
       ForceExitReadyBuffer[0] = 0.0;
+      SignalEntryBuffer[0] = EMPTY_VALUE;
+      SignalStopBuffer[0] = EMPTY_VALUE;
+      SignalTargetBuffer[0] = EMPTY_VALUE;
+      SignalDirectionBuffer[0] = EMPTY_VALUE;
    }
    else
    {
@@ -3570,6 +3630,10 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       {
          BullishBuffer[index] = EMPTY_VALUE;
          BearishBuffer[index] = EMPTY_VALUE;
+         SignalEntryBuffer[index] = EMPTY_VALUE;
+         SignalStopBuffer[index] = EMPTY_VALUE;
+         SignalTargetBuffer[index] = EMPTY_VALUE;
+         SignalDirectionBuffer[index] = EMPTY_VALUE;
       }
    }
    // C8 : la barre est acquise, l'horodatage peut avancer.
@@ -3627,7 +3691,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    int scanOldestIndex = fullRecalculation ? searchOldestIndex : 1;
    if(InpInternalBufferOnly && fullRecalculation)
       for(int i = oldestSignalIndex; i > scanOldestIndex; --i)
-         SwPublishReplayBar(i, time[i], 0, true,
+         SwPublishReplayBar(i, time[i], 0, true, EMPTY_VALUE, EMPTY_VALUE, EMPTY_VALUE,
                             replayPreviousTime, replayPreviousDirection, replayPreviousKnown);
    // Marqueur structurel tardif : seul le dernier événement valide est affiché.
    // Le balayage part donc de la bougie la plus récente et s'arrête au premier
@@ -3670,9 +3734,23 @@ int OnCalculate(const int rates_total, const int prev_calculated,
                                         true, true, direction, patternIndex,
                                         patternLength, patternName, signalStopPrice);
       if(InpInternalBufferOnly)
+      {
+         // Memes valeurs que le panneau : entree = cloture de la confirmation,
+         // stop deja calcule par FindConfirmedSignal, cible a 2R exactement.
+         double publishedEntry = EMPTY_VALUE;
+         double publishedStop = EMPTY_VALUE;
+         double publishedTarget = EMPTY_VALUE;
+         if(accepted)
+         {
+            publishedEntry = SignalEntryPrice(i, close);
+            publishedStop = signalStopPrice;
+            publishedTarget = ContextTargetPrice(publishedEntry, publishedStop, direction);
+         }
          SwPublishReplayBar(i, time[i], accepted ? direction : 0,
                             !IndicatorDataPending && SignalReadFailureSerial == readFailuresBefore,
+                            publishedEntry, publishedStop, publishedTarget,
                             replayPreviousTime, replayPreviousDirection, replayPreviousKnown);
+      }
       if(fullRecalculation && CandidatePatternFound)
       {
          ++FoundPatternCount;

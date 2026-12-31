@@ -83,6 +83,10 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     HasOppositeExit: index => !!exits[index],
   };
   vm.createContext(context);
+  // La cible publiee dans le buffer de l'EA suit le meme stub que
+  // ContextTargetsAtSignal ci-dessus : seule compte ici la selection du signal.
+  context.ContextTargetPrice = (entry, stop, direction) =>
+    direction * (entry - stop) > 0 ? context.target1 : Infinity;
   vm.runInContext(translate(extract(source, "SignalEntryPrice")), context);
   vm.runInContext(translate(extract(source, "DisplayedSignalIndex")), context);
   vm.runInContext(`
@@ -477,11 +481,20 @@ for (const path of paths) {
     "the session VWAP stays an internal filter, it is not plotted");
   assert.equal((source.match(/BullishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
   assert.equal((source.match(/BearishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
-  assert(source.includes("#property indicator_buffers 5"));
-  assert(source.includes("#property indicator_plots   5"));
-  assert.equal((source.match(/SetIndexBuffer\([0-9],/g) || []).length, 5);
+  assert(source.includes("#property indicator_buffers 9"));
+  assert(source.includes("#property indicator_plots   9"));
+  assert.equal((source.match(/SetIndexBuffer\([0-9],/g) || []).length, 9);
   assert.match(source, /SetIndexBuffer\(2, SignalReadyBuffer, INDICATOR_DATA\)/);
-  assert.doesNotMatch(source, /Signal(?:Entry|Stop|Tp1|Tp2|Force|ZoneVersion|ZoneWriter)Buffer/);
+  // Buffers 5-8 : niveaux du signal lus par l'Expert Advisor. Ils sont la
+  // seule source de l'entree, du stop et de la cible hors du panneau, donc
+  // leur numerotation fait partie du contrat et ne doit pas bouger en silence.
+  for (const [index, buffer] of [[5, "SignalEntryBuffer"], [6, "SignalStopBuffer"],
+                                 [7, "SignalTargetBuffer"], [8, "SignalDirectionBuffer"]])
+    assert.match(source, new RegExp(`SetIndexBuffer\\(${index}, ${buffer}, INDICATOR_DATA\\)`));
+  // L'entree publiee est la meme que celle du panneau, et la cible la meme 2R.
+  assert.match(source, /publishedEntry = SignalEntryPrice\(i, close\);/);
+  assert.match(source, /publishedTarget = ContextTargetPrice\(publishedEntry, publishedStop, direction\);/);
+  assert.doesNotMatch(source, /Signal(?:Tp1|Tp2|Force|ZoneVersion|ZoneWriter)Buffer/);
   assert.doesNotMatch(source, /SwSignalStrengthScore|SwLatestSignalStrength/);
   assert(!/SwStats|SwSweep|SwAction|TAUX DE REUSSITE|ACTIONS/.test(source));
   console.log(path + ": signal and strength cases passed");

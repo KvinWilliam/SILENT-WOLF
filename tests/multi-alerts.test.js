@@ -213,13 +213,15 @@ for (const path of [
   const indicator = fs.readFileSync(path, "utf8");
   assert.doesNotMatch(indicator, /\bvoid EnqueueMultiAlert\(/,
     "the queue declaration must agree with its boolean result");
-  assert.match(indicator, /#property indicator_buffers\s+5/);
-  assert.match(indicator, /#property indicator_plots\s+5/);
-  for (const [index, buffer] of [[2, "SignalReadyBuffer"], [3, "ForceExitBuffer"], [4, "ForceExitReadyBuffer"]])
+  assert.match(indicator, /#property indicator_buffers\s+9/);
+  assert.match(indicator, /#property indicator_plots\s+9/);
+  for (const [index, buffer] of [[2, "SignalReadyBuffer"], [3, "ForceExitBuffer"], [4, "ForceExitReadyBuffer"],
+                                 [5, "SignalEntryBuffer"], [6, "SignalStopBuffer"],
+                                 [7, "SignalTargetBuffer"], [8, "SignalDirectionBuffer"]])
     assert.match(indicator, new RegExp(`SetIndexBuffer\\(${index}, ${buffer}, INDICATOR_DATA\\)`));
-  for (let plot = 1; plot <= 5; ++plot)
+  for (let plot = 1; plot <= 9; ++plot)
     assert.match(indicator, new RegExp(`#property indicator_type${plot}\\s+DRAW_NONE`));
-  assert.match(indicator, /for\(int plot = 2; plot < 5; \+\+plot\)[\s\S]*?ResetLastError\(\);[\s\S]*?PlotIndexSetInteger\(plot, PLOT_SHOW_DATA, false\)/);
+  assert.match(indicator, /for\(int plot = 2; plot < 9; \+\+plot\)[\s\S]*?ResetLastError\(\);[\s\S]*?PlotIndexSetInteger\(plot, PLOT_SHOW_DATA, false\)/);
   assert.match(indicator, /SwInitHandles\(\);/);
   const inputs = [...indicator.matchAll(/^input\s+(?:\w+)\s+(\w+)\s*=/gm)].map(m => m[1]);
   assert.equal(inputs[0], "InpInternalBufferOnly");
