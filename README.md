@@ -7,130 +7,14 @@ Indicateurs MetaTrader 5 de détection de figures de retournement, avec panneaux
 - **silentwolfforex** — `MQL5\Indicators\Forex\silentwolfforex.mq5`. Inclut le tracé des sessions de marché (Asie, Francfort, Londres et New York).
 - **silentwolfindices** — `MQL5\Indicators\SyntheticIndices\silentwolfindices.mq5`. N'inclut pas les sessions Forex.
 
-Les indicateurs affichent des signaux et peuvent envoyer des alertes d'entrée et de sortie FI, mais ne passent pas d'ordres : c'est l'Expert Advisor **SilentWolfTrader** qui prend position à partir de leurs signaux (voir la section [Expert Advisor](#expert-advisor)). Les données nécessaires à la convergence doivent être disponibles : leur absence ne doit pas être confondue avec une absence de divergence RSI.
+Les indicateurs affichent des signaux et peuvent envoyer des alertes d'entrée et de sortie FI, mais ne passent pas d'ordres. Les données nécessaires à la convergence doivent être disponibles : leur absence ne doit pas être confondue avec une absence de divergence RSI.
 
 Lorsqu'un calcul attend des données, les indicateurs Forex et indices le retentent sans limite au prochain tick après un délai de cinq secondes ; une nouvelle bougie peut déclencher une tentative plus tôt.
 Les sessions Forex anciennes ou désactivées sont retirées ; une lecture ou mise à jour incomplète est retentée après 30 secondes, y compris si une journée sans cotation ne peut pas être distinguée d'un historique indisponible.
 
 Les zones de signal, leur outil de dessin et leur historique ne sont plus utilisés. Les rectangles dessinés par l'utilisateur ne sont pas supprimés. Les rectangles des sessions Forex et les outils de lignes sont conservés. Le contexte structurel LTF/HTF (structure de marché BOS/ChoCh) et le retracement 80/20 Smart Money Vision ont été retirés : leurs deux modules, leurs paramètres, la ligne correspondante de l'infobulle du Force Index et leurs tests n'existent plus. Leur nettoyage d'anciens objets graphiques a été retiré avec eux : `SwDeleteLegacyOverlays` ne supprime plus que les anciens tracés de liquidité, de swing et de période. Les objets `SWV_…_Zone`, `SWV_…_IDM`, `SWV_…_MarketShift` et `SilentWolfCurrentStructureRange…` laissés sur un graphique par une version antérieure ne sont donc plus effacés automatiquement et doivent être supprimés à la main si besoin.
 
-Les lignes **STOP** et **TP** affichent chacune un prix repère au signal. Le TP est fixé à 2R : sa distance à l'entrée vaut **deux fois la distance de risque affichée dans RISQUE MIN**, puis le prix est arrondi au tick favorable. Les deux lignes reposent sur la même fonction `SwRiskDistance`, de sorte que **MONTANT TP MIN** vaut toujours exactement le double de **RISQUE MIN**, aux arrondis près. **L'indicateur lui-même ne place aucun ordre : ces deux lignes sont des prix repères et ne garantissent aucun résultat.** Ce sont en revanche les prix que l'indicateur publie sur ses buffers 6 et 7, et que l'Expert Advisor utilise comme stop et comme cible (voir [Expert Advisor](#expert-advisor)) : le stop tel quel, la cible selon `InpTargetMode`. La ligne **MONTANT TP MIN** estime le gain brut au volume minimum, en devise du compte ; elle exclut commission, swap et effets d'exécution.
-
-## Expert Advisor
-
-- **SilentWolfTrader** — `MQL5\Experts\SilentWolf\SilentWolfTrader.mq5`. Lit les signaux publiés par les indicateurs, calcule la taille de position et passe les ordres.
-
-### Pourquoi un programme séparé
-
-`OrderSend()`, `OrderCheck()`, `OrderCalcMargin()` et `OrderCalcProfit()` sont **interdits aux indicateurs**, et `SetIndexBuffer()`, `IndicatorSetDouble()` et les fonctions `PlotIndexSet…()` sont **interdites aux Expert Advisors** (source primaire : « Program Running », MQL5 Reference, section « Functions prohibited in Indicators and Expert Advisors », <https://www.mql5.com/en/docs/runtime/running>, consultée le 2026-12-31). Un indicateur ne peut donc pas passer d'ordre et un EA ne peut pas publier de buffer : les deux programmes sont nécessairement distincts, et l'EA lit les buffers de l'indicateur.
-
-L'EA **ne recalcule aucun signal**. Toute la logique de détection reste dans les indicateurs, source unique. Il crée des instances lectrices (`InpInternalBufferOnly=true`), exactement comme les lecteurs d'alertes multi-TF, et lit leurs buffers.
-
-### Buffers lus
-
-Les indicateurs publient désormais neuf buffers de données, aucun n'étant tracé. Les cinq premiers sont inchangés ; les quatre suivants ont été ajoutés pour l'EA et sont écrits **sur la bougie de confirmation**, dans les deux modes — instance lectrice *et* instance posée sur un graphique, ce qui permet à l'EA de lire cette dernière sans connaître de chemin :
-
-| Buffer | Contenu |
-|---|---|
-| 0, 1 | signal d'achat / de vente |
-| 2 | calcul du signal disponible |
-| 3, 4 | sortie FI et sa disponibilité |
-| 5 | prix d'entrée du signal |
-| 6 | prix du stop |
-| 7 | cible à 2R |
-| 8 | sens, `+1` achat ou `-1` vente |
-
-**Les quatre niveaux sont publiés ensemble ou pas du tout.** Un stop ou une cible incalculable laisse les quatre buffers vides plutôt que de livrer un signal que l'EA ne pourrait pas dimensionner ; la flèche et les alertes, elles, restent inchangées. Un EA qui lit un sens valide dispose donc toujours de l'entrée, du stop et de la cible correspondants. L'entrée et la cible proviennent des mêmes fonctions que le panneau, `SignalEntryPrice` et `ContextTargetPrice` : il n'y a pas de second calcul.
-
-La liste des 43 paramètres transmis aux lecteurs internes n'a pas changé : **les fichiers de préréglages (`.set`) des indicateurs restent alignés.** Le nombre de buffers n'est pas un paramètre.
-
-### Modes d'exécution
-
-`InpTradeMode` vaut **SIMULATION** par défaut : l'EA journalise la décision complète — volume, entrée, stop, cible, montant risqué — et **n'envoie aucun ordre, ne modifie aucune position**. En **SEMI-AUTO**, chaque signal retenu apparaît dans le panneau avec un bouton `PRENDRE` et un bouton `IGNORER`. En **AUTOMATIQUE**, l'ordre part sans validation.
-
-En SEMI-AUTO, un clic sur `PRENDRE` **reconstruit le plan au prix courant** et repasse tous les contrôles : le prix a bougé depuis la proposition, et réutiliser le volume affiché enverrait un ordre dont le risque n'est plus celui annoncé. La proposition expire comme le signal, selon `InpSignalMaxAgeSecond`.
-
-### Prix d'entrée
-
-Le prix d'entrée du signal est la **clôture d'une bougie déjà fermée** : il n'est plus disponible quand l'EA agit. L'entrée se fait donc **au marché**, et le volume est calculé sur la distance **réelle** entre le prix courant et le stop du signal, pour que le montant risqué reste celui demandé. Deux garde-fous :
-
-- l'entrée est refusée si le prix a déjà traversé le stop du signal ;
-- elle est refusée si le stop est devenu plus éloigné que `(1 + InpMaxEntryDriftR)` fois la distance du signal — 50 % d'élargissement maximum par défaut.
-
-`InpTargetMode` choisit la cible : celle publiée par l'indicateur (2R depuis l'entrée du signal, donc moins de 2R depuis une entrée moins favorable), ou un recalcul à `InpTargetR` fois le risque **depuis le prix obtenu**, valeur par défaut, qui conserve le rapport.
-
-**L'EA ne place aucun ordre en attente.** Entrer au prix exact du signal au moyen d'un ordre limite n'est pas implémenté.
-
-### Taille de position
-
-`InpRiskPercent` est risqué sur `InpRiskBase` (solde ou capital courant). Le volume vaut le montant risqué divisé par la perte d'un lot à la distance de stop réelle, elle-même égale à `distance / SYMBOL_TRADE_TICK_SIZE × SYMBOL_TRADE_TICK_VALUE_LOSS` — même forme que `EstimateLoss` dans les indicateurs.
-
-Le volume est ensuite **arrondi vers le bas** au pas du courtier, puis borné par `SYMBOL_VOLUME_MAX` et `InpMaxLot`. **Un volume calculé inférieur à `SYMBOL_VOLUME_MIN` refuse la position et ne la remonte jamais au lot minimum**, ce qui risquerait plus que demandé ; le journal indique alors la perte par lot à ce stop. Le risque journalisé et cumulé est celui du volume arrondi, pas le montant théorique.
-
-Sont également contrôlés avant l'envoi : `SYMBOL_TRADE_STOPS_LEVEL` pour le stop et la cible, `SYMBOL_VOLUME_LIMIT` pour le volume cumulé dans un sens, et la marge via `OrderCalcMargin`, plafonnée à `InpMaxMarginPercent` de la marge libre. Un niveau trop proche du prix fait **renoncer à la position** plutôt qu'écarter le stop, ce qui changerait le risque.
-
-### Money management
-
-Une entrée est refusée, du contrôle le plus grave au plus local :
-
-1. **une position de l'EA sans stop** : la perte maximale n'étant pas calculable, le risque total ne l'est pas non plus, et toute nouvelle entrée est bloquée tant qu'il en reste une. Sont comptées ainsi les positions dont `POSITION_SL` vaut 0 et celles dont les propriétés de tick sont indisponibles — mais **pas** celles dont le stop est au point mort ou en profit : leur exposition est mesurée **signée**, elles ne risquent plus rien et comptent donc pour zéro dans le risque engagé, sans bloquer quoi que ce soit ;
-2. perte réalisée du jour ≥ `InpMaxDailyLossPct` ;
-3. perte réalisée de la semaine ≥ `InpMaxWeeklyLossPct` ;
-4. pertes consécutives ≥ `InpMaxConsecLosses` ;
-5. positions ouvertes ≥ `InpMaxOpenPositions` ;
-6. positions sur le symbole ≥ `InpMaxPerSymbol` ;
-7. risque engagé + risque de la nouvelle position > `InpMaxTotalRiskPct`.
-
-Une limite à 0 est **désactivée**. Les pertes consécutives se comptent **par position** et non par deal : une sortie partielle produit plusieurs deals pour une seule position. Si l'historique des deals est illisible, l'entrée est refusée et signalée, sans valeur devinée.
-
-Le solde de début de période est reconstitué en retirant le résultat réalisé du solde courant : le terminal ne conserve pas l'historique du solde. **Un dépôt ou un retrait en cours de période fausse ce calcul**, les opérations de solde ne portant pas le magic number de l'EA. La commission est comptée à la date de son deal : une position ouverte la veille et fermée le jour même impute sa commission d'ouverture à la veille.
-
-### Gestion en cours de trade
-
-Point mort à partir de `InpBreakEvenAtR`, stop suiveur à partir de `InpTrailingStartR` et à `InpTrailingDistanceR` de distance, sortie partielle à `InpPartialCloseAtR`, et fermeture sur l'alerte de sortie FI de l'indicateur si `InpUseForceIndexExit` est actif. **Le stop ne recule jamais** : seul un déplacement d'au moins un tick dans le sens du trade est appliqué, et le plus avancé du point mort et du stop suiveur l'emporte.
-
-Le **stop d'origine** est indispensable pour mesurer R : dès que le point mort ou le stop suiveur l'a déplacé, la distance entrée-stop courante ne vaut plus R. Il est relu une fois dans l'historique de la position, sur le `DEAL_SL` de son deal d'entrée, ce qui survit à un redémarrage du terminal. **Une position dont le stop d'origine n'est pas lisible ne reçoit ni point mort, ni stop suiveur, ni sortie partielle**, et le journal le signale.
-
-Une sortie partielle est abandonnée, et signalée, si le volume n'est pas divisible en laissant au moins `SYMBOL_VOLUME_MIN` de reste. `SYMBOL_TRADE_FREEZE_LEVEL` peut reporter un déplacement de stop : il est réessayé au passage suivant.
-
-La **sortie FI ne ferme que les positions ouvertes par la source qui l'a émise** : une sortie sur M15 ne touche pas la position ouverte par la source H1, chaque unité de temps ayant sa propre logique de sortie. L'appartenance est lue dans le commentaire de la position (`SW H1`), posé à l'ouverture. Un courtier qui réécrit les commentaires fait perdre cette distinction : une position dont le commentaire ne commence pas par `SW` est alors fermée, au motif qu'ignorer une sortie est plus risqué que fermer tôt. La fermeture sur **signal contraire** (`InpCloseOnOpposite`), elle, n'est pas limitée à une source : on ne veut pas être acheteur et vendeur à la fois sur le même symbole.
-
-Tous les prix envoyés au serveur — stop du signal, point mort, stop suiveur, cible — sont ramenés sur un multiple de `SYMBOL_TRADE_TICK_SIZE`, en **s'écartant** du prix de référence : un stop n'est donc jamais plus serré que celui sur lequel le volume a été calculé. `NormalizeDouble` sur `SYMBOL_DIGITS` ne suffirait pas, car sur beaucoup d'indices le pas de cotation n'égale pas `SYMBOL_POINT`. Le stop est aligné **avant** le calcul de la distance de risque, pour que le volume corresponde au stop réellement transmis.
-
-### Multi-symboles et multi-unités de temps
-
-**L'EA fonctionne sur le Forex comme sur les indices, avec une seule des deux variantes installée.** Les réglages par défaut visent le Forex (`InpForexSymbols = CHART`, `InpIndicesSymbols` vide) ; si la variante demandée ne peut pas être créée, l'EA **se replie sur l'autre** et le signale dans le journal. Ce repli n'est pas une supposition : les **42 positions de paramètres** transmises sont identiques dans les deux fichiers — la première divergence est en position 43, un simple intitulé de groupe — et la logique de signal l'est aussi. Les deux indicateurs ne diffèrent que par les préfixes de leurs objets graphiques et, côté Forex, par le dessin des sessions de marché, qui n'occupe aucun buffer. L'initialisation n'échoue donc que si **aucune** des deux variantes n'est compilée.
-
-Cet invariant des 42 positions est verrouillé par `tests/risk.test.js`. `IndicatorCreate` associe ses paramètres **par position**, dans l'ordre de déclaration des `input`, intitulés de groupe compris : ajouter un `input` à une seule des deux variantes, dans ces 42 positions, décalerait silencieusement tous les réglages suivants — y compris pour les lecteurs d'alertes multi-TF existants. Le test échoue dans ce cas.
-
-Un échec d'initialisation s'affiche **dans une fenêtre** et dans l'onglet **Experts**. L'onglet **Journal** ne contient que `initializing of SilentWolfTrader ... failed with code N`, sans la cause : `Print` n'écrit que dans le journal des Expert Advisors, qui est un fichier distinct (`MQL5\Logs\`) de celui du terminal (`Logs\`).
-
-`InpForexSymbols` et `InpIndicesSymbols` acceptent `CHART`, une liste séparée par des virgules, ou rien ; `InpTimeframes` accepte `CHART` ou une liste. Chaque symbole est attribué à **une seule** variante d'indicateur : un symbole présent dans les deux listes empêche l'initialisation, car il créerait deux sources concurrentes sur le même couple. Un symbole inconnu du courtier ou une unité de temps invalide empêche également l'initialisation ; aucune valeur n'est devinée.
-
-**Chaque couple symbole × unité de temps créé par `IndicatorCreate` est une instance complète de l'indicateur**, au même titre qu'un graphique — la source lue sur le graphique lui-même, elle, n'en crée aucune. Le total est plafonné à 64, et surveiller beaucoup de couples ralentit sensiblement le terminal. La lecture a lieu toutes les `InpPollSeconds` secondes (5 par défaut) ; un minuteur d'une seconde complète `OnTick`, indispensable en multi-symboles puisque les ticks des autres symboles n'appellent pas `OnTick` du graphique.
-
-À la **première lecture** de chaque source, la bougie déjà close sert de référence sans déclencher d'ordre — même principe que les indicateurs, qui n'alertent pas sur un signal purement historique au chargement. Un signal clos depuis plus de `InpSignalMaxAgeSecond` (900 s par défaut) est refusé : **sur les unités de temps longues, l'EA n'agit donc que dans les minutes qui suivent la clôture de la bougie**, ce qui est voulu — entrer dix heures après la clôture d'une bougie D1 n'est pas le même trade.
-
-### Comment l'EA trouve l'indicateur
-
-Deux voies, essayées dans cet ordre.
-
-**1. L'indicateur déjà posé sur le graphique — aucun chemin.** Si `InpUseChartIndicator` est actif (défaut) et que la source correspond au symbole *et* à l'unité de temps du graphique, l'EA énumère les indicateurs du graphique et récupère le handle de celui dont le nom court commence par `silentwolf`, via [`ChartIndicatorGet`](https://www.mql5.com/en/docs/chart_operations/chartindicatorget). Aucun nom de fichier, aucun dossier, aucune variante à choisir. **C'est la voie à privilégier** : glissez l'indicateur sur le graphique depuis le Navigateur, puis lancez l'EA.
-
-Elle a deux avantages au-delà de la simplicité : elle ne crée **aucune instance supplémentaire**, et l'EA lit **exactement les réglages que vous voyez** — la question de faire correspondre les paramètres disparaît. En revanche elle ne vaut que pour le couple symbole × unité de temps du graphique ; l'instance doit être compilée depuis une version récente, celle qui publie les buffers 5 à 8, ce que l'EA vérifie en lisant le buffer 8.
-
-**2. `IndicatorCreate`, avec un chemin.** Pour les autres symboles et unités de temps. `InpForexIndicator` et `InpIndicesIndicator` partent de `MQL5\Indicators` et finissent par `.ex5`. Si la variante demandée est absente, l'EA tente l'autre et le journalise (voir plus haut). Une **erreur 4802** (« Indicator cannot be created ») sur les deux signifie que ni l'un ni l'autre n'est à l'emplacement indiqué : vérifiez le sous-dossier réel sous `MQL5\Indicators`, ou passez simplement par la voie 1.
-
-Sur cette seconde voie uniquement, l'EA redéclare les paramètres de signal et les transmet à ses instances lectrices. **Ils doivent alors correspondre à ceux de l'instance du graphique**, sinon l'EA et l'affichage ne voient pas les mêmes signaux ; l'ordre et les types de la liste sont verrouillés par `tests/risk.test.js`, mais leurs *valeurs* ne peuvent pas l'être. Les quatre canaux d'alerte et le panneau y sont forcés à `false`, afin de ne pas dupliquer les notifications de l'instance du graphique.
-
-### Ce que l'EA ne garantit pas
-
-- **Aucun de ces fichiers n'a été compilé dans MetaEditor ni essayé sur un terminal MT5** : les vérifications décrites plus bas sont des simulations hors terminal. Compilez et essayez sur un **compte démo** avant toute utilisation réelle.
-- Une exécution partielle rend le risque réel **inférieur** au risque calculé ; elle est signalée dans le journal.
-- Le glissement à l'exécution modifie le prix d'entrée, donc légèrement le risque réel, après que le volume a été fixé.
-- Commission, swap et glissement ne sont pas inclus dans le montant risqué calculé.
-- Le testeur de stratégie ne détecte pas automatiquement un indicateur chargé par `IndicatorCreate` : la propriété `#property tester_indicator` est nécessaire (« Program Properties », MQL5 Reference). Deux lignes sont présentes en commentaire dans le fichier ; **il n'a pas été possible de vérifier ici si MetaEditor accepte deux déclarations**, décommentez-en une seule.
-- Le panneau et la validation SEMI-AUTO dépendent du graphique porteur ; fermer ce graphique arrête l'EA.
+Les lignes **STOP** et **TP** affichent chacune un prix repère au signal. Le TP est fixé à 2R : sa distance à l'entrée vaut **deux fois la distance de risque affichée dans RISQUE MIN**, puis le prix est arrondi au tick favorable. Les deux lignes reposent sur la même fonction `SwRiskDistance`, de sorte que **MONTANT TP MIN** vaut toujours exactement le double de **RISQUE MIN**, aux arrondis près. **Ces prix ne sont pas des SL/TP exécutables et ne garantissent pas un résultat.** La ligne **MONTANT TP MIN** estime le gain brut au volume minimum, en devise du compte ; elle exclut commission, swap et effets d'exécution.
 
 ## Elder Ray et Force Index
 
@@ -152,7 +36,7 @@ La rubrique **STATUT** compare le dernier signal aux mêmes filtres sur la derni
 
 L'entrée de référence est le prix de clôture de la bougie de confirmation ; ce prix indicatif n'est pas un ordre. Le TP est fixé à 2R.
 
-`InpIncludeSpreadInRisk` ajoute le spread courant à la distance de risque, et donc aussi à la distance du TP, qui en vaut le double. **Conséquence à connaître : le spread varie en permanence, donc avec cette option active le TP d'un signal déjà publié peut changer lors d'un recalcul complet, puisqu'il est alors recalculé avec le spread du moment.** Avec l'option désactivée, valeur par défaut, la distance ne dépend que du prix et le TP ne bouge jamais après publication. Un dernier écart résiduel peut subsister sur le rapport affiché : `RISQUE MIN` est estimé avec `SYMBOL_TRADE_TICK_VALUE_LOSS` et `MONTANT TP MIN` avec `SYMBOL_TRADE_TICK_VALUE_PROFIT` ; ces deux valeurs du courtier sont généralement égales, mais rien ne le garantit. Les deux montants étant par ailleurs arrondis au centime, leur quotient exact peut s'écarter de 2 de quelques millièmes. **MONTANT TP MIN** et **RISQUE MIN** sont des estimations au volume minimum, hors commission et swap ; ils ne constituent pas une taille personnalisée : c'est l'Expert Advisor qui calcule un volume depuis le capital et le risque par position. L'indicateur ne déplace pas le stop et ne gère aucune position.
+`InpIncludeSpreadInRisk` ajoute le spread courant à la distance de risque, et donc aussi à la distance du TP, qui en vaut le double. **Conséquence à connaître : le spread varie en permanence, donc avec cette option active le TP d'un signal déjà publié peut changer lors d'un recalcul complet, puisqu'il est alors recalculé avec le spread du moment.** Avec l'option désactivée, valeur par défaut, la distance ne dépend que du prix et le TP ne bouge jamais après publication. Un dernier écart résiduel peut subsister sur le rapport affiché : `RISQUE MIN` est estimé avec `SYMBOL_TRADE_TICK_VALUE_LOSS` et `MONTANT TP MIN` avec `SYMBOL_TRADE_TICK_VALUE_PROFIT` ; ces deux valeurs du courtier sont généralement égales, mais rien ne le garantit. Les deux montants étant par ailleurs arrondis au centime, leur quotient exact peut s'écarter de 2 de quelques millièmes. **MONTANT TP MIN** et **RISQUE MIN** sont des estimations au volume minimum, hors commission et swap ; ils ne constituent pas une taille personnalisée. L'indicateur ne déplace pas le stop et ne gère aucune position.
 
 ## Alertes
 
@@ -218,8 +102,6 @@ Les anciennes rubriques Actions et Taux de réussite ainsi que le suivi statisti
 3. Copiez le dossier `MQL5\Include\SilentWolf` du dépôt dans `MQL5\Include\SilentWolf` du dossier de données MT5. Les fichiers `.mqh` doivent rester dans ce dossier `Include\SilentWolf`, au même niveau que le dossier `Indicators` ; ne les placez pas sous `MQL5\Indicators\<nom du dossier>\Include`.
 4. Ouvrez le fichier `.mq5` dans MetaEditor et compilez-le.
 5. Dans le Navigateur de MT5, actualisez **Indicateurs** puis ajoutez l'indicateur au graphique.
-6. Pour l'Expert Advisor, copiez `MQL5\Experts\SilentWolf\SilentWolfTrader.mq5` dans `MQL5\Experts\SilentWolf` du dossier de données, compilez-le, puis actualisez **Conseillers Experts** dans le Navigateur et posez-le sur un graphique. Les deux modules `SilentWolfRisk.mqh` et `SilentWolfMoneyManager.mqh` doivent se trouver dans le même dossier `MQL5\Include\SilentWolf` que les autres `.mqh`. Les indicateurs doivent être compilés **avant** l'EA, qui charge leurs fichiers `.ex5`.
-7. L'EA démarre en mode **SIMULATION** : il ne passe aucun ordre. Vérifiez son journal, puis passez en SEMI-AUTO ou AUTOMATIQUE **sur un compte démo** avant d'envisager le réel. En AUTOMATIQUE, le trading algorithmique doit être autorisé dans le terminal, pour cet EA et par le compte ; l'EA le signale au démarrage si ce n'est pas le cas.
 
 Les notifications push sont activées par défaut pour les nouvelles instances (`InpEnablePush=true`) ; vérifiez aussi ce paramètre sur les instances déjà installées. Sur le téléphone, installez MT5 et trouvez votre **MetaQuotes ID** dans les paramètres Messages. Sur MT5 ordinateur, ouvrez **Outils > Options > Notifications**, activez les notifications, renseignez cet ID et utilisez le bouton **Test**. Le terminal doit rester connecté et l'indicateur chargé ; les anciens signaux ne déclenchent pas de notification au chargement. Les erreurs d'envoi et une configuration désactivée sont signalées dans le journal Experts. Les notifications ne fonctionnent pas dans le testeur de stratégie MT5. Un succès d'envoi depuis le terminal ne garantit pas la réception sur le téléphone.
 
@@ -227,4 +109,4 @@ Configurez aussi, pour le Forex, le décalage GMT du serveur du broker dans les 
 
 ## Vérification
 
-Avec Node.js, `node --test tests\*.test.js` vérifie les cas de signal, de sélection de pattern, d'alerte et de structure, ainsi que les calculs de risque et de money management de l'Expert Advisor (`tests/risk.test.js`). Ce dernier verrouille aussi le contrat entre l'EA et les indicateurs : numéros des neuf buffers, ordre et types des 43 paramètres transmis aux lecteurs, valeurs des énumérations relayées, interdiction des fonctions de trading dans les indicateurs et des fonctions d'indicateur dans l'EA, et mode SIMULATION par défaut. Ces simulations ne remplacent ni la compilation dans MetaEditor ni des tests en direct sur MT5.
+Avec Node.js, `node --test tests\*.test.js` vérifie les cas de signal, de sélection de pattern, d'alerte et de structure. Ces simulations ne remplacent ni la compilation dans MetaEditor ni des tests en direct sur MT5.
