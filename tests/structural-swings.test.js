@@ -38,8 +38,6 @@ for (const path of [
   function makeContext() {
   const ctx = {
     StructuralDirection: [], StructuralExtremeIndex: [],
-    StructuralHighLatest: [], StructuralHighPrevious: [],
-    StructuralLowLatest: [], StructuralLowPrevious: [], StructuralReleaseOverride: -1,
     StructuralCachedRates: 0, StructuralCachedBarTime: 0, StructuralCachedPoint: 0,
     HistoricalSignalGapIndex: 0, SignalReadFailureSerial: 0, IndicatorDataPending: false,
     CandidateRejection: 0, CandidatePatternFound: false,
@@ -262,46 +260,9 @@ for (const path of [
   ctx.StructuralExtremeIndex = [-1, -1, -1, 4, -1, -1];
   assert.equal(ctx.FindPatternSwingDirection(2, 3, 6, [], []), -1,
     "three-candle pattern accepts a swing confirmed on its middle candle");
-  vm.runInContext(translate(extract(source, "HasContinuationTrend")), ctx);
-  // HasContinuationTrend lit les quatre tableaux publiés : cas explicites.
-  for (let i = 0; i < 6; i++) {
-    ctx.StructuralHighLatest[i] = ctx.EMPTY_VALUE;
-    ctx.StructuralHighPrevious[i] = ctx.EMPTY_VALUE;
-    ctx.StructuralLowLatest[i] = ctx.EMPTY_VALUE;
-    ctx.StructuralLowPrevious[i] = ctx.EMPTY_VALUE;
-  }
-  ctx.StructuralHighLatest[1] = 11; ctx.StructuralHighPrevious[1] = 10;
-  ctx.StructuralLowLatest[1] = 9; ctx.StructuralLowPrevious[1] = 8;
-  assert.equal(ctx.HasContinuationTrend(1, 1), true, "HH and HL confirm an uptrend");
-  assert.equal(ctx.HasContinuationTrend(-1, 1), false, "opposite trend is rejected");
-  assert.equal(ctx.HasContinuationTrend(1, 2), false,
-    "the current low is not known one candle earlier");
-
-  // Les quatre tableaux publiés ne se révisent pas non plus : sur un préfixe,
-  // la dernière bougie close porte la structure de la dernière bougie figée du
-  // rejeu complet, aux mêmes valeurs.
-  run(walk);
-  const published = walk.map((_, k) => [
-    ctx.StructuralHighLatest[walk.length - k], ctx.StructuralHighPrevious[walk.length - k],
-    ctx.StructuralLowLatest[walk.length - k], ctx.StructuralLowPrevious[walk.length - k]]);
-  for (let n = 2 + ctx.InpZigZagBackstep; n <= walk.length; n++) {
-    run(walk.slice(0, n));
-    assert.deepEqual([ctx.StructuralHighLatest[1], ctx.StructuralHighPrevious[1],
-      ctx.StructuralLowLatest[1], ctx.StructuralLowPrevious[1]],
-      published[n - 1 - ctx.InpZigZagBackstep],
-      "la structure publiée ne dépend pas des bougies suivantes");
-  }
-  run(walk);
-  ctx.StructuralHighLatest[1] = 9; ctx.StructuralHighPrevious[1] = 11;
-  ctx.StructuralLowLatest[1] = 7; ctx.StructuralLowPrevious[1] = 8;
-  assert.equal(ctx.HasContinuationTrend(-1, 1), true, "LH and LL confirm a downtrend");
-  ctx.StructuralLowPrevious[1] = ctx.EMPTY_VALUE;
-  assert.equal(ctx.HasContinuationTrend(-1, 1), false, "insufficient confirmed swings fail closed");
-  ctx.StructuralLowPrevious[1] = 8;
-  ctx.StructuralReleaseOverride = 1;
-  assert.equal(ctx.HasContinuationTrend(-1, 4), true,
-    "delayed evaluation uses trend at structural release, not initial confirmation");
-  ctx.StructuralReleaseOverride = -1;
+  // Les continuations et les quatre tableaux de tendance qu'elles lisaient
+  // ont été retirés : la structure publiée se limite à la direction et à
+  // l'indice de l'extrême, dont le non-repeignage est vérifié plus haut.
   // Une libération dont l'extrême tombe hors des bougies du pattern ne le
   // valide pas, qu'elle le précède ou le suive.
   ctx.StructuralDirection = [0, 0, 0, 0, 0, 1, 0, -1, 0, 0];
@@ -338,7 +299,6 @@ for (const path of [
   assert.equal(ctx.FindDelayedStructuralSignal(1, 10, [10,9,8,7,6,5,4,3,2,1], [], [], [], []), false);
   assert.deepEqual(ctx.calls.map(call => call[0]), [6, 5],
     "delayed release excludes patterns longer than two candles");
-  assert.equal(ctx.StructuralReleaseOverride, -1, "release override is restored");
   ctx.calls = [];
   ctx.acceptConfirmation = 2;
   assert.equal(ctx.FindDelayedStructuralSignal(1, 10, [10,9,8,7,6,5,4,3,2,1], [], [], [], []), false);

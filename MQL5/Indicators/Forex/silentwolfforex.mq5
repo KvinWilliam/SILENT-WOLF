@@ -135,10 +135,7 @@ double ForceExitBuffer[];
 double ForceExitReadyBuffer[];
 int StructuralDirection[];
 int StructuralExtremeIndex[];
-double StructuralHighLatest[], StructuralHighPrevious[];
-double StructuralLowLatest[], StructuralLowPrevious[];
 #include "../../Include/SilentWolf/SilentWolfLegacyCleanup.mqh"
-int StructuralReleaseOverride = -1;
 int StructuralCachedRates = 0;
 datetime StructuralCachedBarTime = 0;
 double StructuralCachedPoint = 0.0;
@@ -1245,62 +1242,6 @@ bool FindTweezers(const int i, const double &open[], const double &high[],
    return direction != 0;
 }
 
-// Prices are reflected for bearish patterns so the same comparisons apply.
-bool FindOtherContinuation(const int i, const int rates_total,
-                           const double &open[], const double &high[],
-                           const double &low[], const double &close[],
-                           int &direction, int &length, string &name)
-{
-   direction = 0;
-   length = 0;
-   name = "";
-   double tick = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
-   if(tick <= 0.0) tick = _Point;
-   if(tick <= 0.0 || i + 1 >= rates_total)
-      return false;
-   for(int side = 1; side >= -1; side -= 2)
-   {
-      double o0 = side * open[i], c0 = side * close[i];
-      double o1 = side * open[i + 1], c1 = side * close[i + 1];
-      double h0 = side > 0 ? high[i] : -low[i];
-      double l0 = side > 0 ? low[i] : -high[i];
-      double h1 = side > 0 ? high[i + 1] : -low[i + 1];
-      double l1 = side > 0 ? low[i + 1] : -high[i + 1];
-      if(h0 <= l0 || h1 <= l1)
-         continue;
-      if(c1 > o1 && c0 < o0 && o0 >= c1 - tick && c0 > (o1 + c1) / 2.0)
-      {
-         if(MathAbs(c0 - h1) <= tick)
-            name = "Continuation : irikubi";
-         else if(MathAbs(c0 - c1) <= tick)
-            name = "Continuation : atekubi";
-         else if(c0 < c1 - tick)
-            name = "Continuation : ligne de poussee";
-         if(name != "")
-         {
-            direction = side; length = 2;
-            return true;
-         }
-      }
-      if(c1 < o1 && c0 > o0 && MathAbs(o0 - o1) <= tick && c0 > o1)
-      {
-         direction = side; length = 2; name = "Continuation : ligne de separation";
-         return true;
-      }
-      if(c1 > o1 && c0 > o0 && l0 > h1)
-      {
-         direction = side; length = 2; name = "Continuation : gap";
-         return true;
-      }
-   }
-   return false;
-}
-
-bool IsContinuationName(const string name)
-{
-   return StringFind(name, "Continuation : ") == 0;
-}
-
 // A2 : reconnaît un nom de pattern inside bar.
 bool IsInsideBarName(const string patternName)
 {
@@ -1488,11 +1429,7 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
    if(!fullRecalculation && rates_total >= 2 && StructuralCachedRates == rates_total
       && StructuralCachedBarTime == time[1] && StructuralCachedPoint == _Point
       && ArraySize(StructuralDirection) == rates_total
-      && ArraySize(StructuralExtremeIndex) == rates_total
-      && ArraySize(StructuralHighLatest) == rates_total
-      && ArraySize(StructuralHighPrevious) == rates_total
-      && ArraySize(StructuralLowLatest) == rates_total
-      && ArraySize(StructuralLowPrevious) == rates_total)
+      && ArraySize(StructuralExtremeIndex) == rates_total)
       return true;
    StructuralCachedRates = 0;
    StructuralCachedBarTime = 0;
@@ -1503,18 +1440,10 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
       return false;
    }
    if(ArrayResize(StructuralDirection, rates_total) != rates_total
-      || ArrayResize(StructuralExtremeIndex, rates_total) != rates_total
-      || ArrayResize(StructuralHighLatest, rates_total) != rates_total
-      || ArrayResize(StructuralHighPrevious, rates_total) != rates_total
-      || ArrayResize(StructuralLowLatest, rates_total) != rates_total
-      || ArrayResize(StructuralLowPrevious, rates_total) != rates_total)
+      || ArrayResize(StructuralExtremeIndex, rates_total) != rates_total)
       return false;
    ArrayInitialize(StructuralDirection, 0);
    ArrayInitialize(StructuralExtremeIndex, -1);
-   ArrayInitialize(StructuralHighLatest, EMPTY_VALUE);
-   ArrayInitialize(StructuralHighPrevious, EMPTY_VALUE);
-   ArrayInitialize(StructuralLowLatest, EMPTY_VALUE);
-   ArrayInitialize(StructuralLowPrevious, EMPTY_VALUE);
    if(rates_total < 2)
       return true;
    double pivotHigh[], pivotLow[];
@@ -1589,8 +1518,6 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
    int lookFor = 0;
    int lastLowPos = -1, lastHighPos = -1;
    double lowValue = 0.0, highValue = 0.0;
-   double highLatest = 0.0, highPrevious = 0.0, lowLatest = 0.0, lowPrevious = 0.0;
-   int highCount = 0, lowCount = 0;
    int stopBar = 1 + InpZigZagBackstep;
    for(int bar = rates_total - 1; bar >= stopBar; --bar)
    {
@@ -1623,9 +1550,6 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
                {
                   StructuralDirection[bar] = 1;
                   StructuralExtremeIndex[bar] = lastLowPos;
-                  lowPrevious = lowLatest;
-                  lowLatest = lowValue;
-                  if(lowCount < 2) ++lowCount;
                }
                highValue = pivotHigh[bar];
                lastHighPos = bar;
@@ -1644,9 +1568,6 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
                {
                   StructuralDirection[bar] = -1;
                   StructuralExtremeIndex[bar] = lastHighPos;
-                  highPrevious = highLatest;
-                  highLatest = highValue;
-                  if(highCount < 2) ++highCount;
                }
                lowValue = pivotLow[bar];
                lastLowPos = bar;
@@ -1654,19 +1575,6 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
             }
             break;
       }
-      if(highCount >= 1) StructuralHighLatest[bar] = highLatest;
-      if(highCount >= 2) StructuralHighPrevious[bar] = highPrevious;
-      if(lowCount >= 1) StructuralLowLatest[bar] = lowLatest;
-      if(lowCount >= 2) StructuralLowPrevious[bar] = lowPrevious;
-   }
-   // Sur les bougies non encore figées, la structure connue reste celle de la
-   // dernière bougie traitée : rien de plus récent n'est définitif.
-   for(int bar = MathMin(stopBar - 1, rates_total - 1); bar >= 1; --bar)
-   {
-      if(highCount >= 1) StructuralHighLatest[bar] = highLatest;
-      if(highCount >= 2) StructuralHighPrevious[bar] = highPrevious;
-      if(lowCount >= 1) StructuralLowLatest[bar] = lowLatest;
-      if(lowCount >= 2) StructuralLowPrevious[bar] = lowPrevious;
    }
    StructuralCachedRates = rates_total;
    StructuralCachedBarTime = time[1];
@@ -1696,22 +1604,6 @@ bool FindPatternSwingDirection(const int patternIndex, const int patternLength,
       }
    }
    return false;
-}
-
-bool HasContinuationTrend(const int direction, const int confirmationIndex)
-{
-   int event = StructuralReleaseOverride >= 1 ? StructuralReleaseOverride : confirmationIndex;
-   if(event >= ArraySize(StructuralHighLatest) || event < 1
-      || StructuralHighPrevious[event] == EMPTY_VALUE
-      || StructuralLowPrevious[event] == EMPTY_VALUE
-      || StructuralHighLatest[event] == EMPTY_VALUE
-      || StructuralLowLatest[event] == EMPTY_VALUE)
-      return false;
-   if(direction > 0)
-      return StructuralHighLatest[event] > StructuralHighPrevious[event]
-             && StructuralLowLatest[event] > StructuralLowPrevious[event];
-   return direction < 0 && StructuralHighLatest[event] < StructuralHighPrevious[event]
-          && StructuralLowLatest[event] < StructuralLowPrevious[event];
 }
 
 bool FindSinglePinBar(const int i, const int rates_total,
@@ -1909,8 +1801,7 @@ bool IsHaramiConfirmationBreakout(const int confirmationIndex,
 {
    bool requireBreakout = InpRequireCloseBeyondPattern; // C4
    // A3 : Harami et inside bar exigent TOUJOURS la cassure.
-   if(StringFind(patternName, "Harami") == 0 || IsInsideBarName(patternName)
-      || IsContinuationName(patternName))
+   if(StringFind(patternName, "Harami") == 0 || IsInsideBarName(patternName))
       requireBreakout = true;
 
    if(!requireBreakout)
@@ -2125,7 +2016,6 @@ bool ContextTargetsAtSignal(const double entry, const double stop, const int dir
 
 // P1 : applyStopCheck pilote le seul contrôle C3. Entrées : true. Sortie :
 // false, comme dans l'original. Le stop reste calculé dans les deux cas.
-// Les continuations nommées ont leur propre géométrie, sans pin fusionnée.
 bool IsConfirmedSignalCandidate(const int confirmationIndex,
                              const int ratesTotal,
                              const datetime &time[], const double &open[],
@@ -2139,16 +2029,10 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
    stopPrice = EMPTY_VALUE;
    pinShape = "";
 
-   bool continuation = IsContinuationName(patternName);
-   if(continuation && (!applyStopCheck || !HasContinuationTrend(direction, confirmationIndex)))
-   {
-      CandidateRejection = REJECT_SWING;
-      return false;
-   }
    // DEUXIÈME FORME DE SIGNAL : un marubozu qui confirme un alignement NEUF
    // des 3 EMA. Géométrie sans mèche dominante, et aucune exigence de sommet
-   // ni de creux structurel, contrairement à la première forme. Comme les
-   // continuations, il est refusé en détection de sortie (applyStopCheck faux).
+   // ni de creux structurel, contrairement à la première forme. Il est refusé
+   // en détection de sortie (applyStopCheck faux).
    bool marubozu = patternName == "Marubozu";
    if(marubozu)
    {
@@ -2183,7 +2067,7 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
          return false;
       pinShape = "Marubozu";
    }
-   if(!continuation && !marubozu
+   if(!marubozu
       && !IsConfirmedPinBar(patternIndex, patternLength, direction,
                          pinShape, open, high, low, close))
    {
@@ -2379,31 +2263,6 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
       }
    }
 
-   // Limiter la recherche aux deux bougies du pattern, sans supprimer les
-   // continuations à deux bougies reconnues auparavant.
-   int twoBarLimit = MathMin(rates_total, patternIndex + 2);
-   bool continuation = applyStopCheck
-                       && FindOtherContinuation(patternIndex, twoBarLimit, open, high, low, close,
-                                                direction, patternLength, patternName);
-   if(continuation && patternLength == 2)
-   {
-      CandidatePatternFound = true;
-      int continuationSwing;
-      string unusedShape;
-      bool swingMatches = FindPatternSwingDirection(patternIndex, patternLength, rates_total,
-                                                   high, low, continuationSwing)
-                          && continuationSwing == direction;
-      if(!swingMatches)
-         CandidateRejection = REJECT_SWING;
-      if(swingMatches
-         && IsConfirmedSignalCandidate(confirmationIndex, rates_total, time, open, high, low, close,
-                                       applyStopCheck, patternIndex, patternLength,
-                                       direction, patternName, unusedShape, stopPrice))
-      {
-         signalPatternIndex = patternIndex;
-         return true;
-      }
-   }
    // DEUXIÈME FORME DE SIGNAL : marubozu confirmant un alignement neuf des 3
    // EMA. Elle n'exige AUCUN sommet ni creux structurel, à la différence de
    // toutes les recherches ci-dessus. Placée en dernier pour ne pré-empter
@@ -2455,8 +2314,6 @@ bool FindDelayedStructuralSignal(const int releaseIndex, const int rates_total,
       int savedExtreme = StructuralExtremeIndex[confirmation];
       StructuralDirection[confirmation] = side;
       StructuralExtremeIndex[confirmation] = extreme;
-      int savedReleaseOverride = StructuralReleaseOverride;
-      StructuralReleaseOverride = releaseIndex;
       int savedGap = HistoricalSignalGapIndex;
       ulong savedReadFailures = SignalReadFailureSerial;
       bool savedPending = IndicatorDataPending;
@@ -2472,7 +2329,6 @@ bool FindDelayedStructuralSignal(const int releaseIndex, const int rates_total,
       IndicatorDataPending = savedPending;
       CandidateRejection = savedRejection;
       CandidatePatternFound = savedPatternFound;
-      StructuralReleaseOverride = savedReleaseOverride;
       StructuralDirection[confirmation] = savedDirection;
       StructuralExtremeIndex[confirmation] = savedExtreme;
       if(found)

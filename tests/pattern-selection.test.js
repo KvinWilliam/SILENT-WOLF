@@ -29,10 +29,6 @@ for (const path of [
     [/FindPatternSwingDirection\(patternIndex, patternLength, rates_total,\s*high, low, patternSwingDirection\)/, "((patternSwingDirection = 1), cfg.swingOk)"],
     [/FindSinglePinBar\(patternIndex, rates_total, open, high, low, close,\s*direction, patternName\)/, '((direction = 1, patternName = "single"), cfg.single)'],
     [/FindPatternSwingDirection\(patternIndex, 2, rates_total, high, low,\s*fusionDirection\)/, "((fusionDirection = 1), cfg.swingOk)"],
-    [/FindOtherContinuation\(patternIndex, twoBarLimit, open, high, low, close,\s*direction, patternLength, patternName\)/,
-      '((direction = 1, patternLength = cfg.otherLength || 2, patternName = "Continuation : gap"), cfg.other)'],
-    [/FindPatternSwingDirection\(patternIndex, patternLength, rates_total,\s*high, low, continuationSwing\)/,
-      "((continuationSwing = 1), cfg.swingOk)"],
     [/FindSingleMarubozu\(patternIndex, open, high, low, close, marubozuDirection\)/,
       "((marubozuDirection = 1), cfg.marubozu)"],
     [/IsConfirmedSignalCandidate\(confirmationIndex, rates_total, time,\s*open, high, low, close,\s*applyStopCheck, patternIndex,\s*patternLength,\s*direction, patternName,\s*(?:fusedShape|pinShape|unclassifiedShape|unusedShape|marubozuShape), stopPrice\)/g, "candidate(patternName, patternLength)"],
@@ -89,7 +85,7 @@ for (const path of [
   assert.equal(run({ inside: true, merged: true, mergedName: "Inside bar", accepted: ["Inside bar"] }), true);
   assert.deepEqual(context.calls, [["Inside bar", 2]], "reversal inside remains the first candidate");
   assert.equal(run({ inside: true, merged: true, mergedName: "Inside bar",
-    accepted: ["Inside bar continuation"] }), false);
+    accepted: ["autre figure"] }), false);
   assert.deepEqual(context.calls, [["Inside bar", 2]],
     "a rejected inside-bar candidate is not evaluated a second time unchanged");
   assert.equal(run({ inside: true, merged: true, mergedName: "Inside bar", accepted: [] }), false);
@@ -98,13 +94,9 @@ for (const path of [
   assert.equal(run({ merged: true, three: true, accepted: ["merged", "Trois soldats blancs"] }), true);
   assert.deepEqual(context.calls, [["merged", 2]], "two candles precede three");
   assert.equal(run({ three: true, accepted: ["Fusion sans pattern"] }), true,
-    "free fusion precedes three-candle continuation candidates");
+    "free fusion precedes three-candle candidates");
   assert.equal(run({ three: true, accepted: ["Trois soldats blancs"] }, false), false,
-    "continuations are not exits");
-  assert.equal(run({ other: true, accepted: ["Continuation : gap"] }), true);
-  assert.deepEqual(context.calls, [["Fusion sans pattern", 2], ["Continuation : gap", 2]]);
-  assert.equal(run({ other: true, otherLength: 5, accepted: ["Continuation : gap"] }), false);
-  assert.equal(run({ other: true, swingOk: false, accepted: ["Continuation : gap"] }), false);
+    "les figures à trois bougies ne sont pas des sorties");
   // Le marubozu est la dernière géométrie essayée : il n'ajoute des signaux
   // que là où aucun pattern existant n'en produisait.
   assert.equal(run({ marubozu: true, accepted: ["Marubozu"] }), true);
@@ -117,7 +109,9 @@ for (const path of [
     "a marubozu is not an exit candidate");
   assert.equal(run({ marubozu: true, swingOk: false, accepted: ["Marubozu"] }), true,
     "la deuxième forme de signal n'exige aucun sommet ni creux structurel");
-  assert.equal(run({ other: true, accepted: ["Continuation : gap"] }, false), false);
+  // Les continuations nommées ont été retirées : plus aucune trace dans la
+  // recherche ni dans la validation des candidats.
+  assert.doesNotMatch(source, /Continuation|FindOtherContinuation|IsContinuationName|HasContinuationTrend/);
 
   let patternCode = extract(source, "FindPattern")
     .replace(/bool FindPattern\([\s\S]*?\)\n\{/,
@@ -206,7 +200,7 @@ for (const path of [
   assert.equal(context.FindTweezers(1, [0, 2, 4], [0, 5, 5], [0, 1, 1.05], [0, 4, 2]), 1);
   assert.equal(context.FindTweezers(1, [0, 4, 2], [0, 5, 5.05], [0, 1, 1], [0, 2, 4]), -1);
   assert.equal(context.FindTweezers(1, [0, 2, 4], [0, 5, 5], [0, 1, 1.2], [0, 4, 2]), 0);
-  assert.doesNotMatch(source, /\b(?:InpAllowZeroBody|InpZeroBodyFloorRangeFraction|InpZoneRequireRejection|InpPiercingBeforeHarami|InpArrowOffsetPoints|Inside bar continuation)\b/);
+  assert.doesNotMatch(source, /\b(?:InpAllowZeroBody|InpZeroBodyFloorRangeFraction|InpZoneRequireRejection|InpPiercingBeforeHarami|InpArrowOffsetPoints)\b/);
   let stopCode = extract(source, "CalculateStopPrice")
     .replace(/bool CalculateStopPrice\([\s\S]*?\)\n\{/,
       "function CalculateStopPrice(confirmationIndex, pinBarIndex, patternLength, direction, ratesTotal, high, low)\n{ let stopPrice, spreadPrice;")
@@ -247,8 +241,9 @@ for (const path of [
   assert.equal(context.historicalGap, 3);
   assert.equal(context.issue, false, "old missing spread does not mark the current bar pending");
   const candidateCode = extract(source, "IsConfirmedSignalCandidate");
-  // Trois géométries exclusives : continuation nommée, marubozu, pin bar.
-  assert.match(candidateCode, /if\s*\(\s*!continuation\s*&&\s*!marubozu\s*\n\s*&&\s*!IsConfirmedPinBar\(/);
+  // Deux géométries exclusives depuis le retrait des continuations :
+  // marubozu et pin bar.
+  assert.match(candidateCode, /if\s*\(\s*!marubozu\s*\n\s*&&\s*!IsConfirmedPinBar\(/);
   assert.match(candidateCode, /bool marubozu = patternName == "Marubozu";/);
   // Le marubozu n'est accepté que sur un alignement NEUF des 3 EMA, et jamais
   // en détection de sortie.
