@@ -287,6 +287,30 @@ for (const path of paths) {
   assert.equal(target(100, 98, 1), 104, "un spread nul redonne le TP à 2R de prix");
   context.spreadPoints = -3;
   assert.equal(context.SwRiskDistance(100, 98), 2, "un spread négatif est ignoré");
+
+  // Plafond : la contribution du spread ne peut pas dépasser la distance
+  // entrée-stop, donc le risque ne peut pas plus que doubler et le TP ne peut
+  // pas s'éloigner plus du double de sa valeur sans spread.
+  context.spreadPoints = 199999; // 1.99999, juste sous la distance de 2
+  assert.equal(Number(context.SwRiskDistance(100, 98).toFixed(5)), 3.99999,
+    "sous le plafond, le spread s'ajoute intégralement");
+  context.spreadPoints = 200000; // exactement la distance
+  assert.equal(context.SwRiskDistance(100, 98), 4,
+    "un spread égal à la distance est encore accepté en entier");
+  context.spreadPoints = 500000; // 5.0, soit 2.5 fois la distance
+  assert.equal(context.SwRiskDistance(100, 98), 4,
+    "au-delà, la contribution est écrêtée à la distance");
+  assert.equal(target(100, 98, 1), 108,
+    "le TP écrêté reste à 2 x 4, au lieu de 2 x 7 sans plafond");
+  assert.equal(target(100, 102, -1), 92, "symétrique à la vente");
+  context.spreadPoints = 2000000000; // spread absurde
+  assert.equal(context.SwRiskDistance(100, 98), 4,
+    "un spread absurde ne peut pas faire plus que doubler le risque");
+  // Le plafond s'échelonne avec la distance, il n'est pas un seuil absolu.
+  context.spreadPoints = 500000;
+  assert.equal(context.SwRiskDistance(100, 90), 15,
+    "sur un stop plus large, le même spread passe sous le plafond");
+  context.spreadPoints = 0;
   context.InpIncludeSpreadInRisk = false;
   assert.equal(target(100, 98, -1), Infinity, "a buy target requires a stop below entry");
   assert.equal(target(100, 102, 1), Infinity, "a sell target requires a stop above entry");

@@ -2023,6 +2023,32 @@ bool PassesMinRangeFilter(const int patternIndex, const int patternLength,
 // changer lors d'un recalcul complet, puisqu'il est alors recalcule avec le
 // spread du moment. Avec l'option desactivee, valeur par defaut, la distance
 // ne depend que du prix et le TP ne bouge jamais.
+//
+// PLAFOND. Sans borne, un spread aberrant - ouverture, annonce, week-end sur
+// un synthetique, ou un broker qui elargit - gonfle le risque ET eloigne le
+// TP d'autant, puisque le TP vaut deux fois cette distance. La contribution
+// du spread est donc plafonnee a la distance entree-stop elle-meme : le
+// risque affiche ne peut pas plus que doubler, ni le TP s'eloigner plus du
+// double de sa valeur sans spread.
+//
+// Pourquoi ce plafond-la, et pas un seuil en points. Un seuil absolu
+// demanderait de connaitre le spread normal de chaque symbole, inconnu ici et
+// different entre une paire de devises et un indice synthetique ; ce plafond
+// s'echelonne tout seul. Un plafond plus serre, a la moitie de la distance
+// par exemple, ecreterait des cas legitimes : en scalping, un spread de 3
+// points sur un stop de 5 points represente 60 % de la distance et reste
+// negociable. A 100 %, le plafond ne mord que si le spread depasse le stop
+// entier, ce qui n'est jamais un setup negociable.
+//
+// Il n'y a volontairement PAS de nouveau parametre : la limite de 64
+// parametres de creation des lecteurs internes rend toute insertion dans la
+// liste couteuse, elle decale les positions suivantes et invalide les
+// fichiers .set existants.
+//
+// Les deux appelants garantissent une distance strictement positive avant
+// d'arriver ici : ContextTargetPrice refuse direction * (entry - stop) <= 0 et
+// EstimateLoss refuse un stop du mauvais cote. Le plafond ne peut donc pas
+// annuler un spread legitime en ecretant a zero.
 double SwRiskDistance(const double entryPrice, const double stopPrice)
 {
    double distance = MathAbs(entryPrice - stopPrice);
@@ -2030,7 +2056,12 @@ double SwRiskDistance(const double entryPrice, const double stopPrice)
    {
       long spreadPoints = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
       if(spreadPoints > 0)
-         distance += (double)spreadPoints * _Point;
+      {
+         double spreadPrice = (double)spreadPoints * _Point;
+         if(spreadPrice > distance)
+            spreadPrice = distance;
+         distance += spreadPrice;
+      }
    }
    return distance;
 }
