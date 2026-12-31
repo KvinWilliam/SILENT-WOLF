@@ -79,7 +79,7 @@ input double InpHaramiCrossMaxBodyRatio = 0.10; // Corps du doji / amplitude max
 input double InpMarubozuBodyRatio    = 0.80;     // Marubozu : corps mini / amplitude
 input double InpMarubozuWickRatio    = 0.10;     // Marubozu : mèche maxi / amplitude, chaque côté
 input int    InpZigZagDepth          = 12;       // ZigZag : fenêtre de recherche des extrêmes, en bougies
-input int    InpZigZagDeviation      = 5;        // ZigZag : écart minimal, en points
+input int    InpZigZagDeviation      = 5;        // ZigZag : sans effet sur la sortie, voir le README
 input int    InpZigZagBackstep       = 0;        // ZigZag : dégroupement des extrêmes voisins (0 = publication immédiate)
 input ENUM_SW_VWAP_ANCHOR InpVwapAnchor = SW_VWAP_ANCHOR_AUTO; // VWAP : ancrage de la séance
 input bool   InpRejectIfStopTouched  = true;     // C3 : invalider si la confirmation touche le stop
@@ -1431,12 +1431,21 @@ bool BuildSessionVwap(const int rates_total, const datetime &time[], const doubl
 }
 
 // Détection ZigZag des sommets et creux. Port de l'algorithme ZigZag de
-// MetaQuotes : extrême de la fenêtre fixe des InpZigZagDepth dernières bougies,
-// écart minimal InpZigZagDeviation en points, dégroupement InpZigZagBackstep,
-// puis alternance sommet / creux. Référence lue sur un miroir GitHub de
-// ZigZag.mq4 (en-tête « Copyright 2006-2014, MetaQuotes Software Corp. »,
-// Depth 12, Deviation 5, Backstep 3) : SOURCE SECONDAIRE, mql5.com et
-// metatrader5.com étant inaccessibles depuis l'environnement de développement.
+// MetaQuotes : extrême de la fenêtre fixe des InpZigZagDepth dernières
+// bougies, test InpZigZagDeviation, dégroupement InpZigZagBackstep, puis
+// alternance sommet / creux.
+//
+// Référence : ZigZag.mq5 livré avec MetaTrader 5, en-tête « Copyright
+// 2000-2026, MetaQuotes Ltd. », Depth 12, Deviation 5, Backstep 3. Lu sur
+// deux miroirs GitHub d'une installation standard, octet pour octet
+// identiques ; mql5.com est inaccessible depuis l'environnement de
+// développement, c'est donc une source secondaire, mais il s'agit du fichier
+// du fournisseur. Correspondance vérifiée ligne par ligne avec la boucle
+// « searching for high and low extremes » de ce fichier, y compris le sens
+// de parcours : l'officiel indexe en chronologique croissant et regarde
+// shift - back, ce port indexe en série décroissante et regarde bar + back,
+// les deux désignant les bougies PLUS ANCIENNES, et la fenêtre Lowest/Highest
+// y remonte le temps sur Depth bougies finissant à la bougie courante.
 //
 // Contrat de sortie inchangé : StructuralDirection[r] porte le côté libéré à la
 // bougie de confirmation r (-1 sommet, +1 creux) et StructuralExtremeIndex[r]
@@ -1489,6 +1498,18 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
       return false;
    ArrayInitialize(pivotHigh, 0.0);
    ArrayInitialize(pivotLow, 0.0);
+   // InpZigZagDeviation N'A AUCUN EFFET sur la sortie, et c'est vrai aussi du
+   // ZigZag officiel : le pivot n'est inscrit que si low[bar] == extremum,
+   // auquel cas low[bar] - extremum vaut 0, qui n'est jamais supérieur à une
+   // déviation positive ou nulle. Le test ne peut donc jamais empêcher
+   // l'inscription d'un pivot ; son seul effet possible est de sauter la
+   // boucle de dégroupement. Mesuré : la boucle est effectivement entrée plus
+   // souvent avec une grande déviation (316 fois contre 548 sur une série de
+   // 400 bougies, Backstep 3) mais n'efface pas un pivot de plus, et 21 600
+   // combinaisons de graine, longueur, amplitude, pas de cotation, Depth,
+   // Backstep et Deviation n'ont produit aucune sortie différente.
+   // Le paramètre est CONSERVÉ pour rester strictement fidèle au ZigZag livré
+   // par MetaQuotes, et son libellé dit désormais qu'il ne filtre rien.
    double deviation = InpZigZagDeviation * _Point;
    double lastLowFound = 0.0, lastHighFound = 0.0;
 

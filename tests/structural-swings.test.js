@@ -191,17 +191,30 @@ for (const path of [
   assert.deepEqual(shallow, referenceZigZag(walk, 4, 5, 3, 0.01));
   assert.notDeepEqual(shallow, full.events, "la fenêtre Depth change le découpage");
   ctx.InpZigZagDepth = 12;
-  // Deviation ne borne PAS l'amplitude d'une jambe, contrairement à ce que son
-  // nom laisse croire : dans ZigZag il ne décide que du déclenchement du
-  // dégroupement, car une bougie dont le low n'est pas le minimum de la fenêtre
-  // est écartée de toute façon. Mesuré sur cette série : aucun effet, de 0 à
-  // 4000 points. L'assertion vérifie donc le câblage du paramètre, pas un
-  // filtrage qu'il n'opère pas.
-  for (const deviation of [0, 50, 4000]) {
-    ctx.InpZigZagDeviation = deviation;
-    assert.deepEqual(run(walk).events, referenceZigZag(walk, 12, deviation, 3, 0.01),
-      "Deviation est transmis et traité à l'identique");
+  // Deviation n'a AUCUN effet sur la sortie, et c'est une propriété de
+  // l'algorithme de MetaQuotes, pas un défaut de ce portage. Le pivot n'est
+  // inscrit que si low[bar] == extremum ; dans ce cas low[bar] - extremum
+  // vaut 0, jamais supérieur à une déviation positive ou nulle. Le test ne
+  // peut donc jamais empêcher l'inscription d'un pivot, son seul effet
+  // possible étant de sauter la boucle de dégroupement — laquelle, mesuré,
+  // n'efface alors pas un pivot de plus.
+  //
+  // L'assertion ci-dessous vérifie le câblage et cette inertie, pour les deux
+  // valeurs de Backstep qui comptent : 0, le défaut, et 3, celui du ZigZag
+  // livré par MetaQuotes.
+  for (const backstep of [0, 3]) {
+    ctx.InpZigZagBackstep = backstep;
+    const reference = run(walk).events;
+    for (const deviation of [0, 1, 50, 4000, 100000]) {
+      ctx.InpZigZagDeviation = deviation;
+      assert.deepEqual(run(walk).events, referenceZigZag(walk, 12, deviation, backstep, 0.01),
+        `Deviation ${deviation} est transmis et traité comme la référence`);
+      assert.deepEqual(run(walk).events, reference,
+        `Deviation ${deviation} ne change rien avec Backstep ${backstep}`);
+    }
+    ctx.InpZigZagDeviation = 5;
   }
+  ctx.InpZigZagBackstep = 3;
   ctx.InpZigZagDeviation = 5;
   ctx.InpZigZagBackstep = 0;
   const noBackstep = run(walk).events;
