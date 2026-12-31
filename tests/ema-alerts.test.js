@@ -9,12 +9,19 @@ const source = fs.readFileSync("MQL5/Include/SilentWolf/SilentWolfEmaAlerts.mqh"
 const code = source
   .replace("bool SwReadEmaAlertSignal(int &direction)", "function SwReadEmaAlertSignal()")
   .replace("   direction = 0;\n   int side", "   resultDirection = 0;\n   int side")
-  .replace("      direction = side;\n   return true;", "      resultDirection = side;\n   return true;")
+  // La direction n'est plus affectée sous un if : le filtre de taille est
+  // passé entre les deux, et l'affectation est revenue au niveau de la
+  // fonction. L'indentation attendue change donc de six espaces à trois.
+  .replace("   direction = side;\n   return true;\n}", "   resultDirection = side;\n   return true;\n}")
   .replace("MqlRates bars[];", "let bars = [];")
   .replace("double high[3], low[3];", "let high = [], low = [];")
   .replace("if(CopyRates(_Symbol, _Period, 1, 2, bars) != 2)",
     "if((bars = CopyRates()) === null || bars.length !== 2)")
   .replace("void SwUpdateEmaAlerts()", "function SwUpdateEmaAlerts()")
+  // Le filtre de taille ecrit sa raison dans un parametre de sortie, que JS ne
+  // sait pas rendre. Le bouchon la depose dans rangeRejectionOut.
+  .replace(/   ENUM_REJECTION_REASON rangeRejection;\n   if\(!PassesMinRangeFilter\([\s\S]*?rangeRejection, true\)\)\n      return rangeRejection != REJECT_DATA;/,
+    "   if (!PassesMinRangeFilter()) return rangeRejectionOut !== REJECT_DATA;")
   .replace("   int direction = 0;\n   if(!SwReadEmaAlertSignal(direction)",
     "   let direction = 0;\n   if(!(SwReadEmaAlertSignal() && (direction = resultDirection, true))")
   .replace(/\b(?:datetime|int|string|bool|ENUM_REJECTION_REASON)\s+/g, "var ");
@@ -30,7 +37,17 @@ function runtime() {
     alignment: 1, alignmentBefore: 0, alignmentFails: false, marubozu: true, rates: [],
     // Convergence complète sur la bougie du marubozu : VWAP, Force Index,
     // Elder Ray, divergence RSI. null = donnée indisponible.
-    converges: true, CandidateRejection: 0, REJECT_DATA: 7,
+    converges: true, CandidateRejection: 0, REJECT_DATA: 7, REJECT_RANGE: 6,
+    // Filtre de taille InpMinRangeAtr, applique par la forme 2 du signal.
+    // true = amplitude suffisante, false = insuffisante, null = ATR
+    // indisponible, cas ou l'alerte doit retenter plutot que de se perdre.
+    minRange: true, rangeRejectionOut: 0,
+    Bars: () => 500,
+    PassesMinRangeFilter: () => {
+      c.rangeRejectionOut = c.minRange === null ? c.REJECT_DATA
+        : (c.minRange ? 0 : c.REJECT_RANGE);
+      return c.minRange === true;
+    },
     SwEntryConvergence: (direction, index, high, low, contextOnly) => {
       if (c.converges === null) { c.CandidateRejection = c.REJECT_DATA; return false; }
       return c.converges && direction === c.alignment;
@@ -107,11 +124,23 @@ test("EMA alert fires only on aligned EMAs plus a marubozu", () => {
   assert.equal(c.messages.length, 1, "un alignement déjà en place ne déclenche pas");
   c.alignmentBefore = 0;
 
+  // MEME FILTRE DE TAILLE QUE LE SIGNAL. L'alerte ne l'appliquait pas : dès
+  // que InpMinRangeAtr dépassait zéro, elle annonçait un marubozu que la
+  // forme 2 refusait pour amplitude insuffisante, alors qu'elle prétend
+  // décrire exactement sa condition.
+  c.minRange = false;
+  nextBar(c);
+  assert.equal(c.messages.length, 1,
+    "une amplitude sous InpMinRangeAtr ne déclenche pas, comme pour le signal");
+  assert.equal(c.SwEmaAlertBar, 800,
+    "une amplitude insuffisante est une décision : la bougie est consommée");
+  c.minRange = true;
+
   // Vente : symétrique.
   c.alignment = -1;
   nextBar(c);
   assert.equal(c.messages.length, 2);
-  assert.match(c.messages[1], /EMA alignées \+ marubozu : EURUSD \(M5\), BAISSIER, clôture 900/);
+  assert.match(c.messages[1], /EMA alignées \+ marubozu : EURUSD \(M5\), BAISSIER, clôture 1000/);
 });
 
 test("EMA alert retries missing data and a full notification queue", () => {
@@ -132,6 +161,15 @@ test("EMA alert retries missing data and a full notification queue", () => {
   assert.equal(c.SwEmaAlertBar, 100);
   assert.match(c.warnings.at(-1), /données EMA indisponibles/);
   c.converges = true;
+
+  // ATR du filtre de taille indisponible : même traitement que la
+  // convergence, la bougie n'est pas consommée et l'alerte est retentée,
+  // au lieu d'être perdue.
+  c.minRange = null;
+  c.SwUpdateEmaAlerts();
+  assert.equal(c.SwEmaAlertBar, 100, "un ATR indisponible fait retenter l'alerte");
+  assert.match(c.warnings.at(-1), /données EMA indisponibles/);
+  c.minRange = true;
 
   // Historique OHLC indisponible : même traitement.
   c.rates = [];

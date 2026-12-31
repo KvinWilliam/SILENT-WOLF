@@ -56,8 +56,21 @@ bool SwReadEmaAlertSignal(int &direction)
    CandidateRejection = savedRejection;
    if(unavailable)
       return false;
-   if(aligned)
-      direction = side;
+   if(!aligned)
+      return true;
+   // Même filtre de taille que la deuxième forme de signal, sur la même
+   // bougie et contre l'ATR de cette bougie. Sans lui, l'alerte annonçait un
+   // marubozu que le signal refusait pour amplitude insuffisante, dès que
+   // InpMinRangeAtr était porté au-dessus de zéro, sa valeur par défaut :
+   // l'alerte prétendait pourtant décrire exactement la condition de la
+   // forme 2. contextOnly évite d'armer une relance du calcul des signaux
+   // depuis le minuteur de l'alerte, et une donnée manquante fait retenter
+   // l'alerte au lieu de la perdre, comme pour la convergence ci-dessus.
+   ENUM_REJECTION_REASON rangeRejection;
+   if(!PassesMinRangeFilter(1, 1, Bars(_Symbol, _Period), 1, high, low,
+                            rangeRejection, true))
+      return rangeRejection != REJECT_DATA;
+   direction = side;
    return true;
 }
 

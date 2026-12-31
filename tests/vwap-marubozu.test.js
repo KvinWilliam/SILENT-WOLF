@@ -298,6 +298,41 @@ for (const path of [
     c.InpMarubozuBodyRatio = 0.80;
     c.InpMarubozuWickRatio = 0.05;
     assert.equal(run(bull, 1), false, "a stricter wick threshold rejects the same candle");
+
+    // HORS BORNES, LES DEUX SEUILS NE REFUSENT PLUS RIEN : ils dérivent en
+    // silence. C'est ce que la validation d'OnInit interdit désormais ; ils
+    // étaient les seuls rapports de géométrie sans borne.
+    c.InpMarubozuWickRatio = 0.10;
+    c.InpMarubozuBodyRatio = -1.0;
+    // Corps de 2.0 sur une amplitude de 10, mèches de 4.0 : un toupie, pas un
+    // marubozu. Le test de corps ne peut plus le refuser.
+    const spinningTop = { open: [104.0], high: [110.0], low: [100.0], close: [106.0] };
+    assert.equal(
+      c.SwIsMarubozuGeometry(spinningTop.open[0], spinningTop.high[0],
+        spinningTop.low[0], spinningTop.close[0], 1), false,
+      "ici c'est la borne de mèche qui sauve, pas celle de corps");
+    // Sans la borne de mèche non plus, le même toupie passerait.
+    c.InpMarubozuWickRatio = 1.0;
+    assert.equal(
+      c.SwIsMarubozuGeometry(spinningTop.open[0], spinningTop.high[0],
+        spinningTop.low[0], spinningTop.close[0], 1), true,
+      "un corps négatif rend le test de corps toujours vrai");
+    c.InpMarubozuBodyRatio = 0.80;
+    c.InpMarubozuWickRatio = -0.10;
+    assert.equal(run(bull, 1), false,
+      "une mèche négative refuse jusqu'au marubozu parfait");
+    c.InpMarubozuBodyRatio = 1.5;
+    c.InpMarubozuWickRatio = 0.10;
+    assert.equal(run(bull, 1), false,
+      "un corps au-dessus de 1 ne peut jamais être atteint");
+
+    // Les quatre valeurs ci-dessus sont refusées à l'initialisation. Elles
+    // étaient acceptées, et le filtre s'annulait ou se bloquait sans le dire.
+    const init = source.slice(source.indexOf("int OnInit()"),
+      source.indexOf("int OnCalculate("));
+    assert.match(init,
+      /\|\| InpMarubozuBodyRatio <= 0\.0 \|\| InpMarubozuBodyRatio > 1\.0\s*\n\s*\|\| InpMarubozuWickRatio < 0\.0 \|\| InpMarubozuWickRatio > 1\.0/,
+      "les deux seuils du marubozu sont bornés comme les autres rapports");
   });
 
   test(`${path}: EMA alignment separates a misalignment from an unreadable buffer`, () => {

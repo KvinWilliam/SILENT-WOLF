@@ -1906,37 +1906,47 @@ bool IsHaramiConfirmationBreakout(const int confirmationIndex,
 // (https://www.mql5.com/en/docs/indicators/iatr, consultée le 2026-11-12) ne
 // documente NI le nombre de valeurs valides NI l'absence de valeur sur les
 // ma_period premières barres ; point NON VÉRIFIÉ dans la doc officielle.
+//
+// contextOnly route l'echec vers le canal CONTEXTE au lieu du canal SIGNAL,
+// exactement comme SwEntryConvergence le fait deja. Un appelant hors
+// OnCalculate - l'alerte EMA, qui tourne sur le minuteur - ne doit pas armer
+// une relance du calcul des signaux ni poser un trou d'historique : il
+// retente de lui-meme. Par defaut faux, donc aucun appelant existant ne
+// change de comportement.
 ENUM_INDICATOR_READ ReadIndicatorBuffer(const int handle, const int barIndex,
                                         const int ratesTotal, double &value,
                                         const string context,
-                                        const bool requirePositive, const int confirmationIndex = 0)
+                                        const bool requirePositive, const int confirmationIndex = 0,
+                                        const bool contextOnly = false)
 {
    value = EMPTY_VALUE;
    if(handle == INVALID_HANDLE)
    {
-      ReportDataIssue(context + " : handle invalide");
+      SwConvergenceDataFailure(context + " : handle invalide", confirmationIndex,
+                               contextOnly, true);
       return INDICATOR_READ_PENDING;
    }
 
    int calculated = BarsCalculated(handle);
    if(calculated <= 0)
    {
-      ReportDataIssue(context + " : indicateur pas encore calculé");
+      SwConvergenceDataFailure(context + " : indicateur pas encore calculé",
+                               confirmationIndex, contextOnly, true);
       return INDICATOR_READ_PENDING;
    }
 
    double buffer[1];
    if(CopyBuffer(handle, 0, barIndex, 1, buffer) != 1)
    {
-      ReportSignalReadFailure(context, confirmationIndex);
+      SwConvergenceDataFailure(context, confirmationIndex, contextOnly, false);
       return INDICATOR_READ_PENDING;
    }
 
    if(buffer[0] == EMPTY_VALUE || !MathIsValidNumber(buffer[0])
       || (requirePositive && buffer[0] <= 0.0))
    {
-      if(confirmationIndex > 1)
-         ReportSignalReadFailure(context, confirmationIndex);
+      if(confirmationIndex > 1 || contextOnly)
+         SwConvergenceDataFailure(context, confirmationIndex, contextOnly, false);
       return INDICATOR_READ_UNAVAILABLE;
    }
 
@@ -1989,7 +1999,8 @@ bool CalculateStopPrice(const int confirmationIndex, const int pinBarIndex, cons
 bool PassesMinRangeFilter(const int patternIndex, const int patternLength,
                           const int ratesTotal, const int confirmationIndex,
                           const double &high[], const double &low[],
-                          ENUM_REJECTION_REASON &rejection)
+                          ENUM_REJECTION_REASON &rejection,
+                          const bool contextOnly = false)
 {
    rejection = REJECT_NONE;
    if(InpMinRangeAtr <= 0.0)
@@ -1997,7 +2008,8 @@ bool PassesMinRangeFilter(const int patternIndex, const int patternLength,
 
    double atrValue;
    if(ReadIndicatorBuffer(AtrHandle, patternIndex, ratesTotal, atrValue,
-                          "ATR filtre range", true, confirmationIndex) != INDICATOR_READ_OK)
+                          "ATR filtre range", true, confirmationIndex,
+                          contextOnly) != INDICATOR_READ_OK)
    {
       rejection = REJECT_DATA;
       return false;
@@ -3351,6 +3363,19 @@ int OnInit()
       || InpMinWickRangeRatio < 0.0 || InpMinWickRangeRatio > 1.0
       || InpMaxOppositeWickRatio < 0.0 || InpMaxOppositeWickRatio > 1.0
       || InpHaramiCrossMaxBodyRatio < 0.0 || InpHaramiCrossMaxBodyRatio > 1.0
+      // Les deux seuils du marubozu etaient les SEULS rapports de geometrie
+      // sans borne, alors que tous les autres en ont une, et ils decident a
+      // eux seuls de l'existence de la deuxieme forme de signal. Hors bornes,
+      // ils ne refusaient rien : ils derivaient en silence.
+      //   corps <= 0      : MathAbs(corps) < amplitude x negatif n'est jamais
+      //                     vrai, le test de corps est toujours franchi ;
+      //   corps > 1       : il ne peut jamais l'etre, aucun marubozu ne passe ;
+      //   meche < 0       : upper <= negatif est toujours faux, idem ;
+      //   meche > 1       : la borne de meche ne contraint plus rien.
+      // Aucun message ne le signalait. Ces quatre cas sont desormais refuses
+      // a l'initialisation, comme les autres rapports.
+      || InpMarubozuBodyRatio <= 0.0 || InpMarubozuBodyRatio > 1.0
+      || InpMarubozuWickRatio < 0.0 || InpMarubozuWickRatio > 1.0
       // A1 : validation des nouveaux inputs, même mécanisme que les autres.
        || InpInsideBarMaxRatio <= 0.0)
       return INIT_PARAMETERS_INCORRECT;

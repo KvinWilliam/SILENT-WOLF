@@ -23,9 +23,13 @@ for (const path of [
   const failure = extract(source, "ReportSignalReadFailure")
     .replace("void ReportSignalReadFailure(const string context, const int confirmationIndex)",
       "function ReportSignalReadFailure(context, confirmationIndex)");
+  // Le vrai aiguilleur, pas un bouchon : c'est lui qui decide du canal.
+  const routing = extract(source, "SwConvergenceDataFailure")
+    .replace(/void SwConvergenceDataFailure\([\s\S]*?\)\s*\{/,
+      "function SwConvergenceDataFailure(context, index, contextOnly, initialization = false) {");
   const read = extract(source, "ReadIndicatorBuffer")
     .replace(/ENUM_INDICATOR_READ ReadIndicatorBuffer\([\s\S]*?\)\s*\{/,
-      "function ReadIndicatorBuffer(handle, barIndex, ratesTotal, value, context, requirePositive, confirmationIndex = 0) {")
+      "function ReadIndicatorBuffer(handle, barIndex, ratesTotal, value, context, requirePositive, confirmationIndex = 0, contextOnly = false) {")
     .replace("double buffer[1];", "let buffer = [0];")
     .replace(/value = EMPTY_VALUE;/g, "value.v = EMPTY_VALUE;")
     .replace("value = buffer[0];", "value.v = buffer[0];")
@@ -42,9 +46,11 @@ for (const path of [
     },
     MathIsValidNumber: Number.isFinite,
     ReportDataIssue: () => { c.pending = true; },
+    ReportContextIssue: () => { c.contextPending = true; },
+    contextPending: false,
   };
   vm.createContext(c);
-  vm.runInContext(failure + "\n" + read, c);
+  vm.runInContext(failure + "\n" + routing + "\n" + read, c);
   const value = {};
   assert.equal(c.ReadIndicatorBuffer(1, 2, 1000, value, "ATR", true, 1), 0,
     "available recent buffer values do not require the entire old series");
@@ -66,6 +72,83 @@ for (const path of [
     "a separate failure on an older candle still marks that candle unready");
   assert.equal(c.ReadIndicatorBuffer(-1, 20, 1000, value, "ATR", true, 19), 1);
   assert.equal(c.pending, true, "a globally invalid handle still blocks signals");
+
+  // CANAL CONTEXTE. Un appelant hors OnCalculate - l'alerte EMA, sur le
+  // minuteur - ne doit ni armer une relance du calcul des signaux ni poser un
+  // trou d'historique : il retente de lui-meme. Sans ce canal, appliquer le
+  // filtre de taille dans l'alerte aurait marque les signaux en attente
+  // depuis le minuteur.
+  c.pending = false;
+  c.contextPending = false;
+  c.HistoricalSignalGapIndex = 0;
+  c.SignalReadFailureSerial = 0;
+  c.result = 2;
+  assert.equal(c.ReadIndicatorBuffer(-1, 20, 1000, value, "ATR", true, 19, true), 1,
+    "handle invalide : toujours PENDING");
+  assert.equal(c.pending, false, "le canal signal reste intact");
+  assert.equal(c.contextPending, true, "l'echec part sur le canal contexte");
+  c.contextPending = false;
+  c.result = null;
+  assert.equal(c.ReadIndicatorBuffer(1, 20, 1000, value, "ATR", true, 19, true), 1,
+    "lecture courte : toujours PENDING");
+  assert.equal(c.HistoricalSignalGapIndex, 0, "aucun trou d'historique n'est pose");
+  assert.equal(c.SignalReadFailureSerial, 0, "aucun echec de signal n'est compte");
+  assert.equal(c.pending, false);
+  assert.equal(c.contextPending, true);
+  c.contextPending = false;
+  c.result = Infinity;
+  assert.equal(c.ReadIndicatorBuffer(1, 1, 1000, value, "ATR", true, 1, true), 2,
+    "valeur vide : UNAVAILABLE");
+  assert.equal(c.contextPending, true,
+    "meme sur la bougie courante, le contexte est averti et l'appelant retente");
+  assert.equal(c.pending, false, "et le canal signal n'est toujours pas touche");
+  c.result = 2;
+
+  // Et le filtre de taille doit TRANSMETTRE ce canal, pas seulement
+  // l'accepter : c'est par lui que l'alerte EMA lit l'ATR.
+  const minRange = extract(source, "PassesMinRangeFilter")
+    .replace(/bool PassesMinRangeFilter\([\s\S]*?\)\s*\{/,
+      "function PassesMinRangeFilter(patternIndex, patternLength, ratesTotal,"
+      + " confirmationIndex, high, low, rejection, contextOnly = false) {")
+    .replace(/rejection = (\w+);/g, "rejection.v = $1;")
+    .replace("double atrValue;", "let atrValue = {};")
+    .replace(/PatternExtremes\([^;]*;/,
+      "patternHigh = Math.max(...high.slice(patternIndex, patternIndex + patternLength));"
+      + " patternLow = Math.min(...low.slice(patternIndex, patternIndex + patternLength));")
+    .replace("InpMinRangeAtr * atrValue", "InpMinRangeAtr * atrValue.v")
+    .replace(/\b(?:int|double|bool)\s+/g, "let ");
+  Object.assign(c, {
+    AtrHandle: 1, InpMinRangeAtr: 2.0, REJECT_NONE: 0, REJECT_DATA: 5,
+    REJECT_RANGE: 6, seenContextOnly: "jamais appele", INDICATOR_READ_OK: 0,
+  });
+  const realRead = c.ReadIndicatorBuffer;
+  c.ReadIndicatorBuffer = (...args) => {
+    c.seenContextOnly = args[7];
+    return realRead(...args);
+  };
+  vm.runInContext(minRange, c);
+  const rejection = {};
+  const rangeHigh = [0, 0, 11], rangeLow = [0, 0, 10];
+  // ATR 2, seuil 2 x 2 = 4, amplitude 1 : insuffisante.
+  assert.equal(c.PassesMinRangeFilter(2, 1, 1000, 1, rangeHigh, rangeLow, rejection, true),
+    false, "une amplitude sous le seuil est refusee");
+  assert.equal(rejection.v, c.REJECT_RANGE, "et la raison est l'amplitude, pas la donnee");
+  assert.equal(c.seenContextOnly, true, "le canal contexte atteint la lecture de l'ATR");
+  c.PassesMinRangeFilter(2, 1, 1000, 1, rangeHigh, rangeLow, rejection);
+  assert.ok(!c.seenContextOnly, "sans argument, la lecture reste sur le canal signal");
+  c.InpMinRangeAtr = 0.25;
+  assert.equal(c.PassesMinRangeFilter(2, 1, 1000, 1, rangeHigh, rangeLow, rejection, true),
+    true, "une amplitude au-dessus du seuil passe");
+  assert.equal(rejection.v, c.REJECT_NONE);
+  c.result = null;
+  c.contextPending = false;
+  assert.equal(c.PassesMinRangeFilter(2, 1, 1000, 1, rangeHigh, rangeLow, rejection, true),
+    false, "un ATR illisible refuse, mais pour une autre raison");
+  assert.equal(rejection.v, c.REJECT_DATA);
+  assert.equal(c.contextPending, true);
+  assert.equal(c.pending, false, "et toujours sans armer une relance du signal");
+  c.ReadIndicatorBuffer = realRead;
+  c.result = 2;
   const targets = extract(source, "ContextTargetsAtSignal");
   assert.match(targets, /tp1 = ContextTargetPrice\(entry, stop, direction, spreadPoints\);/);
   assert.doesNotMatch(targets, /tp2/,
