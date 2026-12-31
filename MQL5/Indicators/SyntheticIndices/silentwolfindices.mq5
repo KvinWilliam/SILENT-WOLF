@@ -90,7 +90,7 @@ input int    InpMaxSignalAgeBarsM5   = 12;       // M5; 0 = expiration désactiv
 input int    InpMaxSignalAgeBarsM15  = 8;        // M15; 0 = expiration désactivée
 input int    InpMaxSignalAgeBarsM30  = 6;        // M30; 0 = expiration désactivée
 input int    InpMaxSignalAgeBarsH1   = 6;        // H1; 0 = expiration désactivée
-input bool   InpIncludeSpreadInRisk  = false;    // C12 : inclure le spread courant dans le risque
+input bool   InpIncludeSpreadInRisk  = false;    // C12 : inclure le spread de la bougie dans le risque
 input bool   InpShowTable            = true;     // P6 : afficher le panneau de confirmations
 // A1 : inside bar activée par défaut avec validation de la pin fusionnée.
 // Définition retenue (convention courante, PAS une norme) : range de la
@@ -2006,23 +2006,40 @@ bool PassesMinRangeFilter(const int patternIndex, const int patternLength,
    return true;
 }
 
-// Distance de risque en prix : entree-stop, plus le spread courant si
-// InpIncludeSpreadInRisk est actif. Source unique pour EstimateLoss et pour
-// ContextTargetPrice, afin que le TP soit toujours a exactement deux fois le
-// risque affiche dans le panneau : sans cela le risque incluait le spread et
-// le gain non, et le rapport affiche valait moins de 1 pour 2.
+// Spread ENREGISTRE POUR UNE BOUGIE, en points, lu dans le tableau spread[]
+// que MT5 fournit a OnCalculate. Gratuit : aucun appel d'API, contrairement au
+// CopySpread de CalculateStopPrice.
 //
-// C12 : SYMBOL_SPREAD est un int exprime en points, converti en prix par
-// _Point. Source : « Symbol Properties - Environment State - MQL5 Reference »
-// (https://www.mql5.com/en/docs/constants/environment_state/
-// marketinfoconstants, consultee le 2026-11-12), ligne SYMBOL_SPREAD :
-// « Spread value in points », type int. Desactive par defaut.
+// Ce tableau est indexe en SERIE par OnCalculate, comme high[] et low[], donc
+// spread[index] est bien la bougie index. Sans ce ArraySetAsSeries le tableau
+// serait indexe en chronologique, 0 etant la plus ancienne, et la valeur lue
+// viendrait silencieusement d'une autre bougie.
+long SwBarSpreadPoints(const int &spread[], const int index, const int ratesTotal)
+{
+   if(index < 0 || index >= ratesTotal || index >= ArraySize(spread))
+      return 0;
+   int value = spread[index];
+   return value > 0 ? (long)value : 0;
+}
+
+// Distance de risque en prix : entree-stop, plus le spread de la bougie de
+// confirmation si InpIncludeSpreadInRisk est actif. Source unique pour
+// EstimateLoss et pour ContextTargetPrice, afin que le TP soit toujours a
+// exactement deux fois le risque affiche dans le panneau : sans cela le risque
+// incluait le spread et le gain non, et le rapport affiche valait moins de
+// 1 pour 2.
 //
-// ATTENTION, consequence acceptee : le spread varie en permanence. Quand
-// InpIncludeSpreadInRisk est actif, le TP d'un signal deja publie peut donc
-// changer lors d'un recalcul complet, puisqu'il est alors recalcule avec le
-// spread du moment. Avec l'option desactivee, valeur par defaut, la distance
-// ne depend que du prix et le TP ne bouge jamais.
+// C12 : le spread est exprime en points, converti en prix par _Point.
+// Desactive par defaut.
+//
+// POURQUOI LE SPREAD DE LA BOUGIE ET NON SYMBOL_SPREAD. Cette fonction lisait
+// SYMBOL_SPREAD, le spread de l'instant, applique a TOUS les signaux : lors
+// d'un recalcul complet, un signal vieux de trois mois recevait le spread
+// d'aujourd'hui. Et comme le TP vaut deux fois cette distance, le TP d'un
+// signal deja publie se deplacait a chaque recalcul. Le spread enregistre
+// d'une bougie close, lui, ne change plus : le TP est desormais STABLE, et la
+// valeur utilisee est celle qui avait cours au moment du signal. La reserve
+// qui figurait ici est donc levee, elle n'est plus une consequence acceptee.
 //
 // PLAFOND. Sans borne, un spread aberrant - ouverture, annonce, week-end sur
 // un synthetique, ou un broker qui elargit - gonfle le risque ET eloigne le
@@ -2049,12 +2066,12 @@ bool PassesMinRangeFilter(const int patternIndex, const int patternLength,
 // d'arriver ici : ContextTargetPrice refuse direction * (entry - stop) <= 0 et
 // EstimateLoss refuse un stop du mauvais cote. Le plafond ne peut donc pas
 // annuler un spread legitime en ecretant a zero.
-double SwRiskDistance(const double entryPrice, const double stopPrice)
+double SwRiskDistance(const double entryPrice, const double stopPrice,
+                      const long spreadPoints)
 {
    double distance = MathAbs(entryPrice - stopPrice);
    if(InpIncludeSpreadInRisk)
    {
-      long spreadPoints = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
       if(spreadPoints > 0)
       {
          double spreadPrice = (double)spreadPoints * _Point;
@@ -2066,7 +2083,8 @@ double SwRiskDistance(const double entryPrice, const double stopPrice)
    return distance;
 }
 
-double ContextTargetPrice(const double entry, const double stop, const int direction)
+double ContextTargetPrice(const double entry, const double stop, const int direction,
+                          const long spreadPoints)
 {
    if(!MathIsValidNumber(entry) || !MathIsValidNumber(stop)
       || entry == EMPTY_VALUE || stop == EMPTY_VALUE
@@ -2082,7 +2100,7 @@ double ContextTargetPrice(const double entry, const double stop, const int direc
    // compris si l'option est active : le TP vaut donc toujours deux fois le
    // RISQUE MIN affiche. Arrondi vers l'exterieur pour atteindre au moins 2R
    // quand 2R tombe entre deux ticks valides.
-   double distance = 2.0 * SwRiskDistance(entry, stop);
+   double distance = 2.0 * SwRiskDistance(entry, stop, spreadPoints);
    double rawTarget = entry + direction * distance;
    double ticks = direction > 0 ? MathCeil(rawTarget / tickSize)
                                 : MathFloor(rawTarget / tickSize);
@@ -2096,9 +2114,9 @@ double ContextTargetPrice(const double entry, const double stop, const int direc
 // Cible unique à 2R, conformément au README : « Le statut du signal suit cette
 // cible unique. »
 bool ContextTargetsAtSignal(const double entry, const double stop, const int direction,
-                            double &tp1)
+                            const long spreadPoints, double &tp1)
 {
-   tp1 = ContextTargetPrice(entry, stop, direction);
+   tp1 = ContextTargetPrice(entry, stop, direction, spreadPoints);
    return tp1 != EMPTY_VALUE && MathIsValidNumber(tp1);
 }
 
@@ -2504,7 +2522,7 @@ double SignalEntryPrice(const int confirmationIndex, const double &close[])
 }
 
 double EstimateLoss(const double entryPrice, const double stopPrice,
-                    const int direction)
+                    const int direction, const long spreadPoints)
 {
    double minimumVolume = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
    double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
@@ -2519,7 +2537,7 @@ double EstimateLoss(const double entryPrice, const double stopPrice,
       return EMPTY_VALUE;
 
    // Meme distance que celle qui sert au TP : voir SwRiskDistance.
-   double distance = SwRiskDistance(entryPrice, stopPrice);
+   double distance = SwRiskDistance(entryPrice, stopPrice, spreadPoints);
 
    return distance / tickSize * tickValue * minimumVolume;
 }
@@ -3406,6 +3424,10 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    ArraySetAsSeries(high, true);
    ArraySetAsSeries(low, true);
    ArraySetAsSeries(close, true);
+   // Indispensable : sans cela spread[] reste indexe en chronologique, 0 etant
+   // la bougie la plus ancienne, et SwBarSpreadPoints lirait une autre bougie
+   // que celle demandee. tick_volume[] et volume[] ne sont pas utilises ici.
+   ArraySetAsSeries(spread, true);
    if(!SwSupportsSignals())
    {
       if(prev_calculated == 0)
@@ -3668,7 +3690,9 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       double stopPrice = signalStopPrice;
       double entry1 = SignalEntryPrice(i, close);
       double entry1Risk = stopPrice == EMPTY_VALUE
-                          ? EMPTY_VALUE : EstimateLoss(entry1, stopPrice, direction);
+                          ? EMPTY_VALUE
+                          : EstimateLoss(entry1, stopPrice, direction,
+                                         SwBarSpreadPoints(spread, i, rates_total));
 
       int maxAge = EffectiveMaxSignalAgeBars();
       bool trackCandidate = time[i] == ActiveSignalTime && direction == ActiveSignalDirection;
@@ -3678,6 +3702,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       {
          double candidateTp1 = EMPTY_VALUE;
          bool targetsReady = ContextTargetsAtSignal(entry1, stopPrice, direction,
+                                                    SwBarSpreadPoints(spread, i, rates_total),
                                                     candidateTp1);
          string candidateStatus = targetsReady
                                   ? SignalStatus(i, direction, entry1, stopPrice,
@@ -3751,7 +3776,10 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    if(latestSignalIndex >= 1)
    {
       bool targetsReady = ContextTargetsAtSignal(LatestEntry1Price, LatestStopPrice,
-                                                LatestSignalDirection, LatestTakeProfit1);
+                                                LatestSignalDirection,
+                                                SwBarSpreadPoints(spread, latestSignalIndex,
+                                                                  rates_total),
+                                                LatestTakeProfit1);
       LatestTakeProfitAmount = targetsReady && !InpInternalBufferOnly
                                ? EstimateProfit(LatestEntry1Price, LatestTakeProfit1,
                                                 LatestSignalDirection)

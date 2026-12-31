@@ -10,7 +10,7 @@ const paths = [
 ];
 
 function extract(source, name) {
-  const start = source.search(new RegExp("\\b(?:string|bool|int|double|void) " + name + "\\("));
+  const start = source.search(new RegExp("\\b(?:string|bool|int|double|long|void) " + name + "\\("));
   assert(start >= 0, name + " missing");
   const open = source.indexOf("{", start);
   let depth = 1;
@@ -25,14 +25,14 @@ function extract(source, name) {
 
 function translate(code) {
   return code
-    .replace(/\b(?:string|bool|int|double|void)\s+(\w+)\(([^)]*)\)/,
+    .replace(/\b(?:string|bool|int|double|long|void)\s+(\w+)\(([^)]*)\)/,
       (_, name, args) => "function " + name + "(" +
         args.replace(/\bconst\s+/g, "")
-          .replace(/\b(?:int|double|string|datetime|ENUM_TIMEFRAMES)\s*&?\s*/g, "")
+          .replace(/\b(?:int|double|long|string|datetime|ENUM_TIMEFRAMES)\s*&?\s*/g, "")
           .replace(/\[\]/g, "") + ")")
     .replace(/\b(?:bool|string|int|double|long|datetime)\s+/g, "let ")
     .replace(/StringToUpper\((\w+)\);/g, "$1 = $1.toUpperCase();")
-    .replace(/\((?:int|double)\)/g, "")
+    .replace(/\((?:int|double|long)\)/g, "")
     .replace(/FindConfirmedSignal\(bar,[\s\S]*?patternName, stop\)/,
       "((exitDirection = exits[bar] || 0), exitDirection !== 0)");
 }
@@ -50,7 +50,8 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
         candidates[i] || [0, 0, 0, "", 0]), !!candidates[i]);
         if (missing.includes(i)) { HistoricalSignalGapIndex = i; accepted = false; }`)
     .replace(/\(int\)/g, "")
-    .replace(/ContextTargetsAtSignal\(entry1, stopPrice, direction,\s*candidateTp1\)/,
+    // Tolère l'argument de spread inséré entre direction et candidateTp1.
+    .replace(/ContextTargetsAtSignal\(entry1, stopPrice, direction,[\s\S]*?candidateTp1\)/,
       "(candidateTp1 = target1, true)")
     .replace(/ContextTargetsAtSignal\(LatestEntry1Price,[\s\S]*?LatestTakeProfit1\);/,
       "(LatestTakeProfit1 = target1, true);")
@@ -74,6 +75,10 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     REJECT_NONE: 0, INDICATOR_READ_PENDING: 1,
     HistoricalSignalGapIndex: 0, SignalReadFailureSerial: 0, StringFind: (text, part) => text.indexOf(part),
     EstimateLoss: () => 1,
+    // La boucle de sélection passe désormais le spread de la bougie à
+    // EstimateLoss et à ContextTargetsAtSignal. Les deux sont stubés ici ;
+    // le lecteur lui-même est éprouvé dans le contexte plus bas.
+    spread: [], SwBarSpreadPoints: () => 0,
     EffectiveMaxSignalAgeBars: () => options.maxAge ?? 1,
     ReportDataIssue: () => {},
     SignalStatus: index => statuses[index],
@@ -157,7 +162,7 @@ for (const path of paths) {
   tableContext.UpdateSignalTable();
   assert.equal(tableContext.renders, 2, "the panel can return when enabled");
   assert.match(extract(source, "DeleteTableObjects"), /TableObjectsPresent = false;/);
-  const bodies = ["SwSupportsSignalTimeframe", "SwSupportsSignals", "SwEmaDirection", "SwTrendAt", "SwRiskDistance", "ContextTargetPrice", "SignalEntryPrice", "SignalStatus", "SignalIsActive",
+  const bodies = ["SwSupportsSignalTimeframe", "SwSupportsSignals", "SwEmaDirection", "SwTrendAt", "SwBarSpreadPoints", "SwRiskDistance", "ContextTargetPrice", "SignalEntryPrice", "SignalStatus", "SignalIsActive",
     "HasOppositeExit", "DisplayedSignalIndex", "TableFieldForRow", "TakeProfitText", "EstimateProfit",
     "TableUppercaseText",
     "TableLabelCellText", "TableCellText", "SwForceIndexText", "SignalCanBeTracked",
@@ -170,10 +175,11 @@ for (const path of paths) {
     InpRsiOversold: 20,
     InpRsiOverbought: 80,
     _Point: 0.00001,
-    // Spread courant, en points, et l'option qui l'inclut dans le risque.
-    InpIncludeSpreadInRisk: false, SYMBOL_SPREAD: "spread", spreadPoints: 0,
-    SymbolInfoInteger: (_symbol, property) =>
-      property === "spread" ? context.spreadPoints : 0,
+    // Le spread n'est plus lu par SymbolInfoInteger : il arrive en paramètre,
+    // pris sur la bougie de confirmation. Plus aucun stub d'environnement.
+    InpIncludeSpreadInRisk: false,
+    SymbolInfoInteger: () => 0,
+    ArraySize: value => value.length,
     _Digits: 5,
     SYMBOL_VOLUME_MIN: 2,
     SYMBOL_TRADE_TICK_SIZE: 1,
@@ -274,44 +280,60 @@ for (const path of paths) {
   // Le TP vaut deux fois la distance de risque, spread compris quand l'option
   // l'est : sans cela le panneau affichait un risque spread inclus face à un
   // gain qui l'ignorait, et le rapport valait moins de 1 pour 2.
-  assert.equal(context.SwRiskDistance(100, 98), 2, "sans l'option, le spread est ignoré");
-  context.spreadPoints = 50000; // 50000 * 0.00001 = 0.5
-  assert.equal(context.SwRiskDistance(100, 98), 2,
-    "l'option désactivée, le spread courant ne change rien");
-  assert.equal(target(100, 98, 1), 104, "ni le TP");
+  // Le spread arrive en paramètre, en points, pris sur la bougie de
+  // confirmation. Il n'est plus lu dans l'environnement.
+  assert.equal(context.SwRiskDistance(100, 98, 0), 2, "sans l'option, le spread est ignoré");
+  assert.equal(context.SwRiskDistance(100, 98, 50000), 2,
+    "sans l'option, un spread non nul reste ignoré");
   context.InpIncludeSpreadInRisk = true;
-  assert.equal(context.SwRiskDistance(100, 98), 2.5, "l'option activée, le spread s'ajoute");
-  assert.equal(target(100, 98, 1), 105, "le TP suit : 2 x 2.5 au-dessus de l'entrée");
-  assert.equal(target(100, 102, -1), 95, "symétrique à la vente");
-  context.spreadPoints = 0;
-  assert.equal(target(100, 98, 1), 104, "un spread nul redonne le TP à 2R de prix");
-  context.spreadPoints = -3;
-  assert.equal(context.SwRiskDistance(100, 98), 2, "un spread négatif est ignoré");
+  assert.equal(context.SwRiskDistance(100, 98, 50000), 2.5,
+    "l'option activée, le spread s'ajoute"); // 50000 * 0.00001 = 0.5
+  assert.equal(target(100, 98, 1, 50000), 105, "le TP suit : 2 x 2.5 au-dessus de l'entrée");
+  assert.equal(target(100, 102, -1, 50000), 95, "symétrique à la vente");
+  assert.equal(target(100, 98, 1, 0), 104, "un spread nul redonne le TP à 2R de prix");
+  assert.equal(context.SwRiskDistance(100, 98, -3), 2, "un spread négatif est ignoré");
 
   // Plafond : la contribution du spread ne peut pas dépasser la distance
   // entrée-stop, donc le risque ne peut pas plus que doubler et le TP ne peut
   // pas s'éloigner plus du double de sa valeur sans spread.
-  context.spreadPoints = 199999; // 1.99999, juste sous la distance de 2
-  assert.equal(Number(context.SwRiskDistance(100, 98).toFixed(5)), 3.99999,
+  assert.equal(Number(context.SwRiskDistance(100, 98, 199999).toFixed(5)), 3.99999,
     "sous le plafond, le spread s'ajoute intégralement");
-  context.spreadPoints = 200000; // exactement la distance
-  assert.equal(context.SwRiskDistance(100, 98), 4,
+  assert.equal(context.SwRiskDistance(100, 98, 200000), 4,
     "un spread égal à la distance est encore accepté en entier");
-  context.spreadPoints = 500000; // 5.0, soit 2.5 fois la distance
-  assert.equal(context.SwRiskDistance(100, 98), 4,
+  assert.equal(context.SwRiskDistance(100, 98, 500000), 4,
     "au-delà, la contribution est écrêtée à la distance");
-  assert.equal(target(100, 98, 1), 108,
+  assert.equal(target(100, 98, 1, 500000), 108,
     "le TP écrêté reste à 2 x 4, au lieu de 2 x 7 sans plafond");
-  assert.equal(target(100, 102, -1), 92, "symétrique à la vente");
-  context.spreadPoints = 2000000000; // spread absurde
-  assert.equal(context.SwRiskDistance(100, 98), 4,
+  assert.equal(target(100, 102, -1, 500000), 92, "symétrique à la vente");
+  assert.equal(context.SwRiskDistance(100, 98, 2000000000), 4,
     "un spread absurde ne peut pas faire plus que doubler le risque");
   // Le plafond s'échelonne avec la distance, il n'est pas un seuil absolu.
-  context.spreadPoints = 500000;
-  assert.equal(context.SwRiskDistance(100, 90), 15,
+  assert.equal(context.SwRiskDistance(100, 90, 500000), 15,
     "sur un stop plus large, le même spread passe sous le plafond");
-  context.spreadPoints = 0;
   context.InpIncludeSpreadInRisk = false;
+
+  // SwBarSpreadPoints : lecture de la bougie demandée, bornes comprises.
+  // L'indexation est celle de spread[] une fois passé en série par
+  // OnCalculate, assertion plus bas sur la source.
+  const bars = [11, 22, 33, 44];
+  assert.equal(context.SwBarSpreadPoints(bars, 0, 4), 11, "la bougie 0 est la plus récente");
+  assert.equal(context.SwBarSpreadPoints(bars, 3, 4), 44, "la plus ancienne du tableau");
+  assert.equal(context.SwBarSpreadPoints(bars, -1, 4), 0, "un indice négatif ne lit rien");
+  assert.equal(context.SwBarSpreadPoints(bars, 4, 4), 0, "hors de rates_total, rien");
+  assert.equal(context.SwBarSpreadPoints(bars, 2, 2), 0,
+    "rates_total borne la lecture même si le tableau est plus long");
+  assert.equal(context.SwBarSpreadPoints([11, 22], 3, 9), 0,
+    "un tableau plus court que rates_total ne déborde pas");
+  assert.equal(context.SwBarSpreadPoints([0, -5], 0, 2), 0, "un spread nul vaut zéro");
+  assert.equal(context.SwBarSpreadPoints([0, -5], 1, 2), 0, "un spread négatif vaut zéro");
+
+  // Sans ce ArraySetAsSeries, spread[] serait indexé en chronologique et
+  // SwBarSpreadPoints lirait silencieusement une autre bougie que high[] et
+  // low[]. L'erreur ne se verrait nulle part ailleurs, d'où l'assertion.
+  assert.match(source, /ArraySetAsSeries\(spread, true\);/,
+    "spread[] doit être indexé en série comme les autres tableaux d'OnCalculate");
+  assert.doesNotMatch(source, /SymbolInfoInteger\(_Symbol, SYMBOL_SPREAD\)/,
+    "le spread de l'instant ne doit plus servir au calcul du risque");
   assert.equal(target(100, 98, -1), Infinity, "a buy target requires a stop below entry");
   assert.equal(target(100, 102, 1), Infinity, "a sell target requires a stop above entry");
   assert.equal(target(100, 100, 1), Infinity, "zero risk cannot produce a target");

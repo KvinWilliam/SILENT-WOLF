@@ -67,7 +67,7 @@ for (const path of [
   assert.equal(c.ReadIndicatorBuffer(-1, 20, 1000, value, "ATR", true, 19), 1);
   assert.equal(c.pending, true, "a globally invalid handle still blocks signals");
   const targets = extract(source, "ContextTargetsAtSignal");
-  assert.match(targets, /tp1 = ContextTargetPrice\(entry, stop, direction\);/);
+  assert.match(targets, /tp1 = ContextTargetPrice\(entry, stop, direction, spreadPoints\);/);
   assert.doesNotMatch(targets, /tp2/,
     "a single 2R target is published; there is no second take profit");
   assert.doesNotMatch(targets, /iBarShift|CopyRates|PERIOD_D1|PERIOD_W1|PERIOD_MN1/,
