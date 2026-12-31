@@ -1712,6 +1712,30 @@ void SwRefreshState()
    PanelDirty = true;
 }
 
+// Fond opaque du panneau. Sans lui, le panneau est bel et bien dessine mais
+// illisible sur le fond BLANC par defaut de MetaTrader 5 : clrSilver y est a
+// peine visible et clrWhite ne se voit pas du tout. Le fond est pose avant les
+// libelles, car l'ordre de creation fixe l'ordre d'affichage : il doit rester
+// dessous.
+void SwPanelBackdrop(const int height)
+{
+   string name = "SWT_BG";
+   if(ObjectFind(0, name) < 0)
+      ObjectCreate(0, name, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, 6);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, 14);
+   ObjectSetInteger(0, name, OBJPROP_XSIZE, 480);
+   ObjectSetInteger(0, name, OBJPROP_YSIZE, height);
+   ObjectSetInteger(0, name, OBJPROP_BGCOLOR, C'28,28,34');
+   ObjectSetInteger(0, name, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, C'70,70,82');
+   ObjectSetInteger(0, name, OBJPROP_WIDTH, 1);
+   ObjectSetInteger(0, name, OBJPROP_BACK, false);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+}
+
 void SwPanelLabel(const string name, const string text, const int x, const int y,
                   const color textColor, const int size = 8)
 {
@@ -1758,6 +1782,14 @@ void SwDrawPanel()
                      : "AUTOMATIQUE";
    color modeColor = InpTradeMode == SW_TRADE_AUTO ? clrTomato
                      : InpTradeMode == SW_TRADE_SEMI ? clrGold : clrSilver;
+
+   // Le fond est dimensionne avant d'etre dessine : cinq lignes fixes, puis
+   // 42 pixels par proposition affichee.
+   int activeProposals = 0;
+   for(int i = 0; i < ArraySize(Proposals); ++i)
+      if(Proposals[i].active)
+         ++activeProposals;
+   SwPanelBackdrop(90 + 42 * activeProposals);
 
    int y = 20;
    SwPanelLabel("SWT_L0", "SILENT WOLF TRADER - " + modeText, 10, y, modeColor, 9);

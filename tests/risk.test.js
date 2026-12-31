@@ -374,4 +374,15 @@ test("les correctifs de l'audit restent en place", () => {
     "le stop doit etre aligne sur le pas de cotation avant le calcul de la distance");
   assert.doesNotMatch(code, /NormalizeDouble\(candidate, digits\)/,
     "NormalizeDouble seul ne suffit pas la ou tickSize n'est pas egal a point");
+
+  // 5. Le panneau doit poser son fond opaque AVANT les libelles : l'ordre de
+  //    creation fixe l'ordre d'affichage, et sans fond le texte est illisible
+  //    sur le fond blanc par defaut de MetaTrader 5.
+  const panel = code.slice(code.indexOf("void SwDrawPanel"));
+  const backdrop = panel.indexOf("SwPanelBackdrop(");
+  const firstLabel = panel.indexOf("SwPanelLabel(");
+  assert(backdrop >= 0 && firstLabel > backdrop,
+    "le fond du panneau doit etre dessine avant le premier libelle");
+  assert.match(code, /OBJ_RECTANGLE_LABEL/,
+    "le fond du panneau doit etre un OBJ_RECTANGLE_LABEL");
 });
