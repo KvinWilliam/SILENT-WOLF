@@ -114,6 +114,7 @@ input double InpMaxEntryDriftR     = 0.50;    // Elargissement maximal du stop d
 input bool   InpVerboseLog         = true;    // Journaliser aussi les refus
 
 input group "Source des signaux"
+input bool   InpUseChartIndicator = true;     // Lire l'indicateur deja pose sur le graphique (sans chemin)
 input string InpForexSymbols      = "CHART";  // Symboles Forex : CHART, vide, ou liste (EURUSD,GBPUSD)
 input string InpForexIndicator    = "Forex\\silentwolfforex.ex5"; // Chemin sous MQL5\Indicators
 input string InpIndicesSymbols    = "";       // Symboles indices synthetiques : CHART, vide, ou liste
@@ -547,6 +548,63 @@ bool SwValidateInputs()
 //+------------------------------------------------------------------+
 //| Initialisation                                                    |
 //+------------------------------------------------------------------+
+// Cherche une instance de SilentWolf DEJA POSEE sur ce graphique et renvoie son
+// handle. Aucun chemin de fichier n'intervient : ChartIndicatorGet identifie
+// l'indicateur par le nom court qu'il declare lui-meme dans INDICATOR_SHORTNAME
+// (« Returns the handle of the indicator with the specified short name in the
+// specified chart window », MQL5 Reference,
+// https://www.mql5.com/en/docs/chart_operations/chartindicatorget, consultee le
+// 2026-12-31). C'est la voie la plus sure : l'EA lit alors exactement les
+// reglages de l'instance que vous voyez, sans risque de divergence, et sans
+// creer d'instance supplementaire.
+//
+// Le handle obtenu incremente le compteur d'usage de l'indicateur ; OnDeinit le
+// relache comme les autres, ce que la documentation demande explicitement.
+int SwChartIndicatorHandle(string &foundName)
+{
+   foundName = "";
+   long windows = ChartGetInteger(0, CHART_WINDOWS_TOTAL);
+   for(int w = 0; w < (int)windows; ++w)
+   {
+      int total = ChartIndicatorsTotal(0, w);
+      for(int k = 0; k < total; ++k)
+      {
+         string shortName = ChartIndicatorName(0, w, k);
+         string lower = shortName;
+         StringToLower(lower);
+         if(StringFind(lower, "silentwolf") != 0)
+            continue;
+         ResetLastError();
+         int handle = ChartIndicatorGet(0, w, shortName);
+         if(handle == INVALID_HANDLE)
+         {
+            SwLog(StringFormat("indicateur « %s » present sur le graphique mais son handle"
+                               " est indisponible (erreur %d).", shortName, GetLastError()));
+            continue;
+         }
+         // L'instance doit publier les buffers de niveaux. Une version compilee
+         // avant leur ajout n'en declare que cinq : la lecture du buffer 8
+         // echoue alors. Le controle n'a de sens qu'une fois l'indicateur
+         // calcule, sinon un demarrage a froid le rejetterait a tort.
+         if(BarsCalculated(handle) > 0)
+         {
+            double probe[1];
+            if(CopyBuffer(handle, SW_BUFFER_DIRECTION, 0, 1, probe) != 1)
+            {
+               SwLog(StringFormat("indicateur « %s » pose sur le graphique mais sans buffers"
+                                  " de niveaux : recompilez-le, puis rechargez cet EA.",
+                                  shortName));
+               IndicatorRelease(handle);
+               continue;
+            }
+         }
+         foundName = shortName;
+         return handle;
+      }
+   }
+   return INVALID_HANDLE;
+}
+
 int OnInit()
 {
    ArrayResize(Feeds, 0);
@@ -627,6 +685,27 @@ int OnInit()
    // par tests/risk.test.js : y toucher fait echouer la suite.
    for(int i = 0; i < ArraySize(Feeds); ++i)
    {
+      // Voie la plus simple, et la premiere essayee : l'indicateur deja pose sur
+      // ce graphique, identifie par son nom court. Elle ne vaut que pour le
+      // couple symbole x unite de temps du graphique ; les autres sources
+      // passent par IndicatorCreate, qui a besoin d'un chemin.
+      if(InpUseChartIndicator && Feeds[i].symbol == Symbol()
+         && Feeds[i].timeframe == (ENUM_TIMEFRAMES)Period())
+      {
+         string foundName = "";
+         int chartHandle = SwChartIndicatorHandle(foundName);
+         if(chartHandle != INVALID_HANDLE)
+         {
+            Feeds[i].handle = chartHandle;
+            SwLog(StringFormat("source %s %s : lecture de « %s », deja pose sur ce"
+                               " graphique. Aucun chemin n'a servi, et les reglages de"
+                               " signal sont exactement ceux de cette instance.",
+                               Feeds[i].symbol, SwTimeframeLabel(Feeds[i].timeframe),
+                               foundName));
+            continue;
+         }
+      }
+
       ResetLastError();
       if(Feeds[i].indices)
          Feeds[i].handle = IndicatorCreate(Feeds[i].symbol, Feeds[i].timeframe, IND_CUSTOM,
@@ -661,9 +740,12 @@ int OnInit()
       }
 
       SwFatal(StringFormat("source %s %s indisponible : ni « %s » (erreur %d) ni « %s »"
-                           " (erreur %d) n'ont pu etre creees. Verifiez qu'au moins un des"
-                           " deux indicateurs est compile sous MQL5\\Indicators, au chemin"
-                           " indique.",
+                           " (erreur %d) n'ont pu etre creees."
+                           "  LE PLUS SIMPLE : posez l'indicateur SilentWolf sur CE graphique"
+                           " (glissez-le depuis le Navigateur) et rechargez cet EA - il le"
+                           " lira directement, sans aucun chemin."
+                           "  Sinon, corrigez InpForexIndicator / InpIndicesIndicator :"
+                           " le chemin part de MQL5\\Indicators et doit finir par .ex5.",
                            Feeds[i].symbol, SwTimeframeLabel(Feeds[i].timeframe),
                            asked, firstError, other, GetLastError()));
       return INIT_FAILED;

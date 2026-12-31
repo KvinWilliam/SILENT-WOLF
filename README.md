@@ -28,7 +28,7 @@ L'EA **ne recalcule aucun signal**. Toute la logique de détection reste dans le
 
 ### Buffers lus
 
-Les indicateurs publient désormais neuf buffers de données, aucun n'étant tracé. Les cinq premiers sont inchangés ; les quatre suivants ont été ajoutés pour l'EA et sont écrits **sur la bougie de confirmation**, en mode lecteur uniquement :
+Les indicateurs publient désormais neuf buffers de données, aucun n'étant tracé. Les cinq premiers sont inchangés ; les quatre suivants ont été ajoutés pour l'EA et sont écrits **sur la bougie de confirmation**, dans les deux modes — instance lectrice *et* instance posée sur un graphique, ce qui permet à l'EA de lire cette dernière sans connaître de chemin :
 
 | Buffer | Contenu |
 |---|---|
@@ -107,13 +107,21 @@ Un échec d'initialisation s'affiche **dans une fenêtre** et dans l'onglet **Ex
 
 `InpForexSymbols` et `InpIndicesSymbols` acceptent `CHART`, une liste séparée par des virgules, ou rien ; `InpTimeframes` accepte `CHART` ou une liste. Chaque symbole est attribué à **une seule** variante d'indicateur : un symbole présent dans les deux listes empêche l'initialisation, car il créerait deux sources concurrentes sur le même couple. Un symbole inconnu du courtier ou une unité de temps invalide empêche également l'initialisation ; aucune valeur n'est devinée.
 
-**Chaque couple symbole × unité de temps crée une instance complète de l'indicateur**, au même titre qu'un graphique. Le total est plafonné à 64, et surveiller beaucoup de couples ralentit sensiblement le terminal. La lecture a lieu toutes les `InpPollSeconds` secondes (5 par défaut) ; un minuteur d'une seconde complète `OnTick`, indispensable en multi-symboles puisque les ticks des autres symboles n'appellent pas `OnTick` du graphique.
+**Chaque couple symbole × unité de temps créé par `IndicatorCreate` est une instance complète de l'indicateur**, au même titre qu'un graphique — la source lue sur le graphique lui-même, elle, n'en crée aucune. Le total est plafonné à 64, et surveiller beaucoup de couples ralentit sensiblement le terminal. La lecture a lieu toutes les `InpPollSeconds` secondes (5 par défaut) ; un minuteur d'une seconde complète `OnTick`, indispensable en multi-symboles puisque les ticks des autres symboles n'appellent pas `OnTick` du graphique.
 
 À la **première lecture** de chaque source, la bougie déjà close sert de référence sans déclencher d'ordre — même principe que les indicateurs, qui n'alertent pas sur un signal purement historique au chargement. Un signal clos depuis plus de `InpSignalMaxAgeSecond` (900 s par défaut) est refusé : **sur les unités de temps longues, l'EA n'agit donc que dans les minutes qui suivent la clôture de la bougie**, ce qui est voulu — entrer dix heures après la clôture d'une bougie D1 n'est pas le même trade.
 
-### Point d'attention sur les paramètres
+### Comment l'EA trouve l'indicateur
 
-L'EA redéclare les paramètres de signal des indicateurs et les transmet à ses instances lectrices. **Ils doivent correspondre à ceux de l'instance posée sur le graphique**, sinon l'EA et l'affichage ne voient pas les mêmes signaux ; l'ordre et les types de la liste sont verrouillés par `tests/risk.test.js`, mais leurs *valeurs* ne peuvent pas l'être. Les quatre canaux d'alerte et le panneau sont forcés à `false` dans les instances lectrices de l'EA, afin de ne pas dupliquer les notifications déjà émises par l'instance du graphique.
+Deux voies, essayées dans cet ordre.
+
+**1. L'indicateur déjà posé sur le graphique — aucun chemin.** Si `InpUseChartIndicator` est actif (défaut) et que la source correspond au symbole *et* à l'unité de temps du graphique, l'EA énumère les indicateurs du graphique et récupère le handle de celui dont le nom court commence par `silentwolf`, via [`ChartIndicatorGet`](https://www.mql5.com/en/docs/chart_operations/chartindicatorget). Aucun nom de fichier, aucun dossier, aucune variante à choisir. **C'est la voie à privilégier** : glissez l'indicateur sur le graphique depuis le Navigateur, puis lancez l'EA.
+
+Elle a deux avantages au-delà de la simplicité : elle ne crée **aucune instance supplémentaire**, et l'EA lit **exactement les réglages que vous voyez** — la question de faire correspondre les paramètres disparaît. En revanche elle ne vaut que pour le couple symbole × unité de temps du graphique ; l'instance doit être compilée depuis une version récente, celle qui publie les buffers 5 à 8, ce que l'EA vérifie en lisant le buffer 8.
+
+**2. `IndicatorCreate`, avec un chemin.** Pour les autres symboles et unités de temps. `InpForexIndicator` et `InpIndicesIndicator` partent de `MQL5\Indicators` et finissent par `.ex5`. Si la variante demandée est absente, l'EA tente l'autre et le journalise (voir plus haut). Une **erreur 4802** (« Indicator cannot be created ») sur les deux signifie que ni l'un ni l'autre n'est à l'emplacement indiqué : vérifiez le sous-dossier réel sous `MQL5\Indicators`, ou passez simplement par la voie 1.
+
+Sur cette seconde voie uniquement, l'EA redéclare les paramètres de signal et les transmet à ses instances lectrices. **Ils doivent alors correspondre à ceux de l'instance du graphique**, sinon l'EA et l'affichage ne voient pas les mêmes signaux ; l'ordre et les types de la liste sont verrouillés par `tests/risk.test.js`, mais leurs *valeurs* ne peuvent pas l'être. Les quatre canaux d'alerte et le panneau y sont forcés à `false`, afin de ne pas dupliquer les notifications de l'instance du graphique.
 
 ### Ce que l'EA ne garantit pas
 

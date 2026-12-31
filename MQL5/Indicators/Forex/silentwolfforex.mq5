@@ -404,6 +404,32 @@ bool SwPrepareForceExitHandles()
    return SwForceIndex[0] != INVALID_HANDLE && SwForceIndex[1] != INVALID_HANDLE;
 }
 
+// Publie les niveaux du signal sur les buffers 5 a 8. Appelee dans les DEUX
+// modes : un Expert Advisor peut ainsi lire l'instance DEJA POSEE sur le
+// graphique, via ChartIndicatorGet et son nom court, sans avoir a connaitre le
+// chemin du fichier sous MQL5\\Indicators - et il voit alors exactement les
+// reglages de cette instance, sans risque de divergence.
+//
+// Les quatre niveaux sont publies ensemble ou pas du tout. Un stop ou une cible
+// incalculable laisse les quatre buffers vides plutot que de livrer un signal
+// que l'EA ne pourrait pas dimensionner : la fleche et l'alerte, elles, restent
+// inchangees.
+void SwPublishSignalLevels(const int index, const int direction, const bool signalReady,
+                           const double entryPrice, const double stopPrice,
+                           const double targetPrice)
+{
+   bool levelsReady = signalReady && direction != 0
+                      && MathIsValidNumber(entryPrice) && entryPrice != EMPTY_VALUE
+                      && MathIsValidNumber(stopPrice) && stopPrice != EMPTY_VALUE
+                      && MathIsValidNumber(targetPrice) && targetPrice != EMPTY_VALUE
+                      && direction * (entryPrice - stopPrice) > 0.0
+                      && direction * (targetPrice - entryPrice) > 0.0;
+   SignalEntryBuffer[index] = levelsReady ? entryPrice : EMPTY_VALUE;
+   SignalStopBuffer[index] = levelsReady ? stopPrice : EMPTY_VALUE;
+   SignalTargetBuffer[index] = levelsReady ? targetPrice : EMPTY_VALUE;
+   SignalDirectionBuffer[index] = levelsReady ? (double)direction : EMPTY_VALUE;
+}
+
 void SwPublishReplayBar(const int index, const datetime barTime, const int direction,
                         const bool signalReady, const double entryPrice,
                         const double stopPrice, const double targetPrice,
@@ -441,20 +467,7 @@ void SwPublishReplayBar(const int index, const datetime barTime, const int direc
    SignalReadyBuffer[index] = signalReady ? 1.0 : 0.0;
    ForceExitBuffer[index] = exitValue;
    ForceExitReadyBuffer[index] = exitReady ? 1.0 : 0.0;
-   // Les quatre niveaux sont publies ensemble ou pas du tout. Un stop ou une
-   // cible incalculable laisse les quatre buffers vides plutot que de livrer un
-   // signal que l'EA ne pourrait pas dimensionner : la flèche et l'alerte,
-   // elles, restent inchangees.
-   bool levelsReady = signalReady && direction != 0
-                      && MathIsValidNumber(entryPrice) && entryPrice != EMPTY_VALUE
-                      && MathIsValidNumber(stopPrice) && stopPrice != EMPTY_VALUE
-                      && MathIsValidNumber(targetPrice) && targetPrice != EMPTY_VALUE
-                      && direction * (entryPrice - stopPrice) > 0.0
-                      && direction * (targetPrice - entryPrice) > 0.0;
-   SignalEntryBuffer[index] = levelsReady ? entryPrice : EMPTY_VALUE;
-   SignalStopBuffer[index] = levelsReady ? stopPrice : EMPTY_VALUE;
-   SignalTargetBuffer[index] = levelsReady ? targetPrice : EMPTY_VALUE;
-   SignalDirectionBuffer[index] = levelsReady ? (double)direction : EMPTY_VALUE;
+   SwPublishSignalLevels(index, direction, signalReady, entryPrice, stopPrice, targetPrice);
    if(!signalReady || !exitReady)
       ReportContextIssue("rejeu des alertes");
 }
@@ -3757,7 +3770,6 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       bool accepted = FindConfirmedSignal(i, rates_total, time, open, high, low, close,
                                         true, true, direction, patternIndex,
                                         patternLength, patternName, signalStopPrice);
-      if(InpInternalBufferOnly)
       {
          // Memes valeurs que le panneau : entree = cloture de la confirmation,
          // stop deja calcule par FindConfirmedSignal, cible a 2R exactement.
@@ -3770,10 +3782,18 @@ int OnCalculate(const int rates_total, const int prev_calculated,
             publishedStop = signalStopPrice;
             publishedTarget = ContextTargetPrice(publishedEntry, publishedStop, direction);
          }
-         SwPublishReplayBar(i, time[i], accepted ? direction : 0,
-                            !IndicatorDataPending && SignalReadFailureSerial == readFailuresBefore,
-                            publishedEntry, publishedStop, publishedTarget,
-                            replayPreviousTime, replayPreviousDirection, replayPreviousKnown);
+         bool publishReady = !IndicatorDataPending
+                             && SignalReadFailureSerial == readFailuresBefore;
+         if(InpInternalBufferOnly)
+            SwPublishReplayBar(i, time[i], accepted ? direction : 0, publishReady,
+                               publishedEntry, publishedStop, publishedTarget,
+                               replayPreviousTime, replayPreviousDirection, replayPreviousKnown);
+         else
+            // Instance du graphique : seuls les buffers 5 a 8 sont ecrits. Les
+            // buffers 0 a 4 gardent leur role d'affichage (prix de fleche) et
+            // d'alertes, que SwPublishReplayBar ne doit pas toucher ici.
+            SwPublishSignalLevels(i, accepted ? direction : 0, publishReady,
+                                  publishedEntry, publishedStop, publishedTarget);
       }
       if(fullRecalculation && CandidatePatternFound)
       {

@@ -11,13 +11,19 @@ for (const path of [
     const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
     const formulaStart = source.indexOf("bool SwForceExitSignal(");
     const formulaEnd = source.indexOf("\nbool SwPrepareForceExitHandles()", formulaStart);
-    const replayStart = source.indexOf("void SwPublishReplayBar(");
+    // La publication des niveaux vit desormais dans SwPublishSignalLevels, que
+    // SwPublishReplayBar appelle et que l'instance du graphique appelle aussi :
+    // la tranche traduite part donc de cette fonction.
+    const replayStart = source.indexOf("void SwPublishSignalLevels(");
     const replayEnd = source.indexOf("\ndatetime SwElderPowerSignalTime", replayStart);
     assert(formulaStart >= 0 && formulaEnd > formulaStart && replayStart > formulaEnd && replayEnd > replayStart);
     const formula = source.slice(formulaStart, formulaEnd)
       .replace("bool SwForceExitSignal(", "function SwForceExitSignal(")
       .replace(/\bconst (?:int|double)\s+/g, "");
     const replay = source.slice(replayStart, replayEnd)
+      .replace(/void SwPublishSignalLevels\([\s\S]*?\)\n\{/,
+        "function SwPublishSignalLevels(index, direction, signalReady, entryPrice," +
+        " stopPrice, targetPrice)\n{")
       .replace(/void SwPublishReplayBar\([\s\S]*?\)\n\{/,
         "function SwPublishReplayBar(index, barTime, direction, signalReady, entryPrice, stopPrice, targetPrice, previous)\n{")
       .replace(/\bpreviousTime\b/g, "previous.time")

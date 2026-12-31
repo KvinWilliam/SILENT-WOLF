@@ -472,4 +472,34 @@ test("les correctifs de l'audit restent en place", () => {
   const poll = code.slice(code.indexOf("void SwPollFeed"));
   assert.match(poll, /else if\(direction != 1\.0 && direction != -1\.0\)/,
     "l'absence de signal doit court-circuiter la lecture des niveaux");
+
+  // 11. L'EA doit pouvoir lire l'indicateur deja pose sur le graphique, par son
+  //     nom court, AVANT de tenter un chemin de fichier.
+  assert.match(code, /ChartIndicatorGet\(0, w, shortName\)/,
+    "l'EA doit recuperer le handle par nom court, sans chemin");
+  const onInit = code.slice(code.indexOf("int OnInit()"));
+  const byName = onInit.indexOf("SwChartIndicatorHandle(foundName)");
+  const byPath = onInit.indexOf("IndicatorCreate(Feeds[i].symbol");
+  assert(byName >= 0 && byPath > byName,
+    "la lecture du graphique doit etre tentee avant IndicatorCreate");
+});
+
+// Les niveaux doivent etre publies par l'instance du GRAPHIQUE aussi, sinon
+// ChartIndicatorGet ne sert a rien : l'instance posee par l'utilisateur tourne
+// avec InpInternalBufferOnly a false.
+test("les indicateurs publient leurs niveaux dans les deux modes", () => {
+  for (const path of INDICATORS) {
+    const source = stripComments(read(path));
+    assert.match(source, /void SwPublishSignalLevels\(/,
+      path + " : la publication des niveaux doit etre une fonction a part");
+
+    // Dans la boucle de signal, l'appel a SwPublishSignalLevels doit exister
+    // dans la branche « sinon » de InpInternalBufferOnly.
+    const site = source.slice(source.indexOf("bool accepted = FindConfirmedSignal"));
+    const block = site.slice(0, site.indexOf("if(fullRecalculation && CandidatePatternFound)"));
+    assert.match(block, /if\(InpInternalBufferOnly\)\s*\n\s*SwPublishReplayBar\(/,
+      path + " : le mode lecteur garde SwPublishReplayBar");
+    assert.match(block, /else\s*\n\s*SwPublishSignalLevels\(/,
+      path + " : le mode graphique doit publier ses niveaux");
+  }
 });
