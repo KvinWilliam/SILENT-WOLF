@@ -99,6 +99,10 @@ Tous les prix envoyés au serveur — stop du signal, point mort, stop suiveur, 
 
 ### Multi-symboles et multi-unités de temps
 
+**Les réglages par défaut visent le Forex** : `InpForexSymbols = CHART` et `InpIndicesSymbols` vide. Sur un graphique d'**indice synthétique**, l'EA cherche donc `Forex\silentwolfforex.ex5` et refuse de démarrer si cette variante n'est pas installée. Dans ce cas, videz `InpForexSymbols` et mettez `InpIndicesSymbols` à `CHART`. Aucune détection automatique n'est faite : rien ne permet à un programme de savoir si un symbole est un indice synthétique, et deviner serait pire qu'échouer.
+
+Un échec d'initialisation s'affiche **dans une fenêtre** et dans l'onglet **Experts**. L'onglet **Journal** ne contient que `initializing of SilentWolfTrader ... failed with code N`, sans la cause : `Print` n'écrit que dans le journal des Expert Advisors, qui est un fichier distinct (`MQL5\Logs\`) de celui du terminal (`Logs\`).
+
 `InpForexSymbols` et `InpIndicesSymbols` acceptent `CHART`, une liste séparée par des virgules, ou rien ; `InpTimeframes` accepte `CHART` ou une liste. Chaque symbole est attribué à **une seule** variante d'indicateur : un symbole présent dans les deux listes empêche l'initialisation, car il créerait deux sources concurrentes sur le même couple. Un symbole inconnu du courtier ou une unité de temps invalide empêche également l'initialisation ; aucune valeur n'est devinée.
 
 **Chaque couple symbole × unité de temps crée une instance complète de l'indicateur**, au même titre qu'un graphique. Le total est plafonné à 64, et surveiller beaucoup de couples ralentit sensiblement le terminal. La lecture a lieu toutes les `InpPollSeconds` secondes (5 par défaut) ; un minuteur d'une seconde complète `OnTick`, indispensable en multi-symboles puisque les ticks des autres symboles n'appellent pas `OnTick` du graphique.

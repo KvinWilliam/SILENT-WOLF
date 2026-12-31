@@ -228,6 +228,19 @@ void SwLog(const string message)
    Print("SilentWolfTrader : ", message);
 }
 
+// Echec fatal d'initialisation. Print() n'ecrit que dans le journal des Expert
+// Advisors (« It enters a message in the Expert Advisor log », MQL5 Reference,
+// https://www.mql5.com/en/docs/common/print, consultee le 2026-12-31), un
+// fichier distinct du journal du terminal : un utilisateur qui regarde l'onglet
+// Journal ne voit donc QUE « initializing ... failed », sans la cause. Alert
+// l'affiche dans une fenetre a part. Appele une seule fois par tentative, juste
+// avant le return, pour ne pas enchainer les fenetres.
+void SwFatal(const string message)
+{
+   Print("SilentWolfTrader : ", message);
+   Alert("SilentWolfTrader : ", message);
+}
+
 void SwLogRefusal(const string message)
 {
    if(InpVerboseLog)
@@ -450,7 +463,10 @@ bool SwAddFeed(const string symbol, const ENUM_TIMEFRAMES timeframe, const bool 
       return false;
    }
    if(ArrayResize(Feeds, size + 1) != size + 1)
+   {
+      SwLog("allocation de la table des sources impossible.");
       return false;
+   }
    Feeds[size].symbol = symbol;
    Feeds[size].timeframe = timeframe;
    Feeds[size].indices = indices;
@@ -539,23 +555,29 @@ int OnInit()
    PanelDirty = true;
 
    if(!SwValidateInputs())
+   {
+      SwFatal("parametres invalides ; le detail est dans l'onglet Experts.");
       return INIT_PARAMETERS_INCORRECT;
+   }
 
    ENUM_TIMEFRAMES timeframes[];
    if(!SwParseTimeframeList(InpTimeframes, timeframes))
    {
-      SwLog("InpTimeframes invalide : attendu CHART ou une liste comme M15,H1,H4.");
+      SwFatal("InpTimeframes invalide : attendu CHART ou une liste comme M15,H1,H4.");
       return INIT_PARAMETERS_INCORRECT;
    }
 
    string forexSymbols[], indicesSymbols[];
    if(!SwParseSymbolList(InpForexSymbols, forexSymbols)
       || !SwParseSymbolList(InpIndicesSymbols, indicesSymbols))
+   {
+      SwFatal("liste de symboles invalide ; le detail est dans l'onglet Experts.");
       return INIT_PARAMETERS_INCORRECT;
+   }
 
    if(ArraySize(forexSymbols) == 0 && ArraySize(indicesSymbols) == 0)
    {
-      SwLog("aucun symbole : renseignez InpForexSymbols et/ou InpIndicesSymbols.");
+      SwFatal("aucun symbole : renseignez InpForexSymbols et/ou InpIndicesSymbols.");
       return INIT_PARAMETERS_INCORRECT;
    }
 
@@ -566,25 +588,31 @@ int OnInit()
       for(int d = 0; d < ArraySize(indicesSymbols); ++d)
          if(forexSymbols[f] == indicesSymbols[d])
          {
-            SwLog("symbole present dans InpForexSymbols et InpIndicesSymbols : "
-                  + forexSymbols[f] + ". Choisissez une seule variante d'indicateur.");
+            SwFatal("symbole present dans InpForexSymbols et InpIndicesSymbols : "
+                    + forexSymbols[f] + ". Choisissez une seule variante d'indicateur.");
             return INIT_PARAMETERS_INCORRECT;
          }
 
    for(int s = 0; s < ArraySize(forexSymbols); ++s)
       for(int t = 0; t < ArraySize(timeframes); ++t)
          if(!SwAddFeed(forexSymbols[s], timeframes[t], false))
+         {
+            SwFatal("creation des sources Forex impossible ; detail dans l'onglet Experts.");
             return INIT_PARAMETERS_INCORRECT;
+         }
    for(int s = 0; s < ArraySize(indicesSymbols); ++s)
       for(int t = 0; t < ArraySize(timeframes); ++t)
          if(!SwAddFeed(indicesSymbols[s], timeframes[t], true))
+         {
+            SwFatal("creation des sources indices impossible ; detail dans l'onglet Experts.");
             return INIT_PARAMETERS_INCORRECT;
+         }
 
    MqlParam forexParameters[], indicesParameters[];
    if(!SwBuildReaderParameters(InpForexIndicator, forexParameters)
       || !SwBuildReaderParameters(InpIndicesIndicator, indicesParameters))
    {
-      SwLog("construction des parametres des lecteurs impossible.");
+      SwFatal("construction des parametres des lecteurs impossible.");
       return INIT_FAILED;
    }
 
@@ -598,10 +626,20 @@ int OnInit()
                                           SW_READER_PARAM_COUNT, forexParameters);
       if(Feeds[i].handle == INVALID_HANDLE)
       {
-         SwLog(StringFormat("source %s %s indisponible (erreur %d) : verifiez le chemin « %s »"
-                            " sous MQL5\\Indicators et que l'indicateur est compile.",
-                            Feeds[i].symbol, SwTimeframeLabel(Feeds[i].timeframe), GetLastError(),
-                            Feeds[i].indices ? InpIndicesIndicator : InpForexIndicator));
+         // Cause la plus frequente a la premiere installation : le graphique
+         // porte un indice synthetique alors que les reglages par defaut
+         // envoient la variante Forex sur le symbole du graphique.
+         string hint = Feeds[i].indices
+                       ? ""
+                       : "  Si ce graphique est un indice synthetique, videz"
+                         " InpForexSymbols et mettez InpIndicesSymbols a CHART.";
+         SwFatal(StringFormat("source %s %s indisponible (erreur %d) : verifiez le chemin"
+                              " « %s » sous MQL5\\Indicators et que l'indicateur est"
+                              " compile.%s",
+                              Feeds[i].symbol, SwTimeframeLabel(Feeds[i].timeframe),
+                              GetLastError(),
+                              Feeds[i].indices ? InpIndicesIndicator : InpForexIndicator,
+                              hint));
          return INIT_FAILED;
       }
    }

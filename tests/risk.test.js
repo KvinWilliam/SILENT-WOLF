@@ -385,4 +385,18 @@ test("les correctifs de l'audit restent en place", () => {
     "le fond du panneau doit etre dessine avant le premier libelle");
   assert.match(code, /OBJ_RECTANGLE_LABEL/,
     "le fond du panneau doit etre un OBJ_RECTANGLE_LABEL");
+
+  // 6. Print() n'ecrit que dans le journal des Expert Advisors, distinct du
+  //    journal du terminal : sans Alert, l'utilisateur ne voit que
+  //    « initializing ... failed with code N », sans la cause. Chaque abandon
+  //    d'OnInit doit donc etre precede d'un SwFatal.
+  assert.match(code, /void SwFatal\(const string message\)[\s\S]{0,200}?Alert\(/,
+    "SwFatal doit afficher le message dans une fenetre, pas seulement le journaliser");
+  const init = code.slice(code.indexOf("int OnInit()"), code.indexOf("void OnDeinit"));
+  const initLines = init.split("\n");
+  const silent = initLines.filter((line, i) =>
+    /return INIT_(FAILED|PARAMETERS_INCORRECT);/.test(line) &&
+    !initLines.slice(Math.max(0, i - 12), i).join("\n").includes("SwFatal("));
+  assert.equal(silent.length, 0,
+    "tout abandon d'OnInit doit etre annonce par SwFatal : " + silent.join(" | "));
 });
