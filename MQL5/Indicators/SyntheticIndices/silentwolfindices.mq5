@@ -2033,6 +2033,35 @@ bool PassesMinRangeFilter(const int patternIndex, const int patternLength,
    return true;
 }
 
+// Distance de risque en prix : entree-stop, plus le spread courant si
+// InpIncludeSpreadInRisk est actif. Source unique pour EstimateLoss et pour
+// ContextTargetPrice, afin que le TP soit toujours a exactement deux fois le
+// risque affiche dans le panneau : sans cela le risque incluait le spread et
+// le gain non, et le rapport affiche valait moins de 1 pour 2.
+//
+// C12 : SYMBOL_SPREAD est un int exprime en points, converti en prix par
+// _Point. Source : « Symbol Properties - Environment State - MQL5 Reference »
+// (https://www.mql5.com/en/docs/constants/environment_state/
+// marketinfoconstants, consultee le 2026-11-12), ligne SYMBOL_SPREAD :
+// « Spread value in points », type int. Desactive par defaut.
+//
+// ATTENTION, consequence acceptee : le spread varie en permanence. Quand
+// InpIncludeSpreadInRisk est actif, le TP d'un signal deja publie peut donc
+// changer lors d'un recalcul complet, puisqu'il est alors recalcule avec le
+// spread du moment. Avec l'option desactivee, valeur par defaut, la distance
+// ne depend que du prix et le TP ne bouge jamais.
+double SwRiskDistance(const double entryPrice, const double stopPrice)
+{
+   double distance = MathAbs(entryPrice - stopPrice);
+   if(InpIncludeSpreadInRisk)
+   {
+      long spreadPoints = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
+      if(spreadPoints > 0)
+         distance += (double)spreadPoints * _Point;
+   }
+   return distance;
+}
+
 double ContextTargetPrice(const double entry, const double stop, const int direction)
 {
    if(!MathIsValidNumber(entry) || !MathIsValidNumber(stop)
@@ -2045,9 +2074,11 @@ double ContextTargetPrice(const double entry, const double stop, const int direc
    if(!MathIsValidNumber(tickSize) || tickSize <= 0.0 || tickSize == EMPTY_VALUE)
       return EMPTY_VALUE;
 
-   // R is the entry-to-stop price distance. Round outward so the target
-   // reaches at least 2R when 2R is between valid symbol ticks.
-   double distance = 2.0 * MathAbs(entry - stop);
+   // R est la distance de risque telle que le panneau l'affiche, spread
+   // compris si l'option est active : le TP vaut donc toujours deux fois le
+   // RISQUE MIN affiche. Arrondi vers l'exterieur pour atteindre au moins 2R
+   // quand 2R tombe entre deux ticks valides.
+   double distance = 2.0 * SwRiskDistance(entry, stop);
    double rawTarget = entry + direction * distance;
    double ticks = direction > 0 ? MathCeil(rawTarget / tickSize)
                                 : MathFloor(rawTarget / tickSize);
@@ -2518,18 +2549,8 @@ double EstimateLoss(const double entryPrice, const double stopPrice,
       || (direction < 0 && stopPrice <= entryPrice))
       return EMPTY_VALUE;
 
-   double distance = MathAbs(entryPrice - stopPrice);
-   // C12 : SYMBOL_SPREAD est un int exprimé en points, converti en prix par
-   // _Point. Source : « Symbol Properties - Environment State - MQL5
-   // Reference » (https://www.mql5.com/en/docs/constants/environment_state/
-   // marketinfoconstants, consultée le 2026-11-12), ligne SYMBOL_SPREAD :
-   // « Spread value in points », type int. Désactivé par défaut.
-   if(InpIncludeSpreadInRisk)
-   {
-      long spreadPoints = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
-      if(spreadPoints > 0)
-         distance += (double)spreadPoints * _Point;
-   }
+   // Meme distance que celle qui sert au TP : voir SwRiskDistance.
+   double distance = SwRiskDistance(entryPrice, stopPrice);
 
    return distance / tickSize * tickValue * minimumVolume;
 }

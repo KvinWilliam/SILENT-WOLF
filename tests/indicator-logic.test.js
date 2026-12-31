@@ -30,7 +30,7 @@ function translate(code) {
         args.replace(/\bconst\s+/g, "")
           .replace(/\b(?:int|double|string|datetime|ENUM_TIMEFRAMES)\s*&?\s*/g, "")
           .replace(/\[\]/g, "") + ")")
-    .replace(/\b(?:bool|string|int|double|datetime)\s+/g, "let ")
+    .replace(/\b(?:bool|string|int|double|long|datetime)\s+/g, "let ")
     .replace(/StringToUpper\((\w+)\);/g, "$1 = $1.toUpperCase();")
     .replace(/\((?:int|double)\)/g, "")
     .replace(/FindConfirmedSignal\(bar,[\s\S]*?patternName, stop\)/,
@@ -157,7 +157,7 @@ for (const path of paths) {
   tableContext.UpdateSignalTable();
   assert.equal(tableContext.renders, 2, "the panel can return when enabled");
   assert.match(extract(source, "DeleteTableObjects"), /TableObjectsPresent = false;/);
-  const bodies = ["SwSupportsSignalTimeframe", "SwSupportsSignals", "SwEmaDirection", "SwTrendAt", "ContextTargetPrice", "SignalEntryPrice", "SignalStatus", "SignalIsActive",
+  const bodies = ["SwSupportsSignalTimeframe", "SwSupportsSignals", "SwEmaDirection", "SwTrendAt", "SwRiskDistance", "ContextTargetPrice", "SignalEntryPrice", "SignalStatus", "SignalIsActive",
     "HasOppositeExit", "DisplayedSignalIndex", "TableFieldForRow", "TakeProfitText", "EstimateProfit",
     "TableUppercaseText",
     "TableLabelCellText", "TableCellText", "SwForceIndexText", "SignalCanBeTracked",
@@ -170,6 +170,10 @@ for (const path of paths) {
     InpRsiOversold: 20,
     InpRsiOverbought: 80,
     _Point: 0.00001,
+    // Spread courant, en points, et l'option qui l'inclut dans le risque.
+    InpIncludeSpreadInRisk: false, SYMBOL_SPREAD: "spread", spreadPoints: 0,
+    SymbolInfoInteger: (_symbol, property) =>
+      property === "spread" ? context.spreadPoints : 0,
     _Digits: 5,
     SYMBOL_VOLUME_MIN: 2,
     SYMBOL_TRADE_TICK_SIZE: 1,
@@ -267,6 +271,23 @@ for (const path of paths) {
   const target = context.ContextTargetPrice;
   assert.equal(target(100, 98, 1), 104);
   assert.equal(target(100, 102, -1), 96);
+  // Le TP vaut deux fois la distance de risque, spread compris quand l'option
+  // l'est : sans cela le panneau affichait un risque spread inclus face à un
+  // gain qui l'ignorait, et le rapport valait moins de 1 pour 2.
+  assert.equal(context.SwRiskDistance(100, 98), 2, "sans l'option, le spread est ignoré");
+  context.spreadPoints = 50000; // 50000 * 0.00001 = 0.5
+  assert.equal(context.SwRiskDistance(100, 98), 2,
+    "l'option désactivée, le spread courant ne change rien");
+  assert.equal(target(100, 98, 1), 104, "ni le TP");
+  context.InpIncludeSpreadInRisk = true;
+  assert.equal(context.SwRiskDistance(100, 98), 2.5, "l'option activée, le spread s'ajoute");
+  assert.equal(target(100, 98, 1), 105, "le TP suit : 2 x 2.5 au-dessus de l'entrée");
+  assert.equal(target(100, 102, -1), 95, "symétrique à la vente");
+  context.spreadPoints = 0;
+  assert.equal(target(100, 98, 1), 104, "un spread nul redonne le TP à 2R de prix");
+  context.spreadPoints = -3;
+  assert.equal(context.SwRiskDistance(100, 98), 2, "un spread négatif est ignoré");
+  context.InpIncludeSpreadInRisk = false;
   assert.equal(target(100, 98, -1), Infinity, "a buy target requires a stop below entry");
   assert.equal(target(100, 102, 1), Infinity, "a sell target requires a stop above entry");
   assert.equal(target(100, 100, 1), Infinity, "zero risk cannot produce a target");
