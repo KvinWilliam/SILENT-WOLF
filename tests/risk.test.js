@@ -437,4 +437,39 @@ test("les correctifs de l'audit restent en place", () => {
     !initLines.slice(Math.max(0, i - 12), i).join("\n").includes("SwFatal("));
   assert.equal(silent.length, 0,
     "tout abandon d'OnInit doit etre annonce par SwFatal : " + silent.join(" | "));
+
+  // 7. Un stop porte au point mort ne risque plus rien, mais MathAbs(open - stop)
+  //    y valait 0, donc un risque nul, donc une position comptee « sans stop » -
+  //    et le veto refusait alors toute nouvelle entree. L'inventaire doit mesurer
+  //    une exposition SIGNEE.
+  const inventory = code.slice(code.indexOf("void SwPositionInventory"));
+  const body = inventory.slice(0, inventory.indexOf("\n}"));
+  assert.match(body, /double exposure = positionDirection \* \(open - stop\);/,
+    "l'inventaire doit mesurer une exposition signee");
+  assert.doesNotMatch(body, /MathAbs\(open - stop\)/,
+    "MathAbs comptait le point mort comme un risque incalculable");
+  assert.equal(sandbox.SwVolumeRisk(1.0, 0.0, 0.00001, 1.0), 0,
+    "une distance nulle ne represente aucun risque");
+
+  // 8. Un stop d'origine illisible ne doit pas relancer l'historique a chaque
+  //    tick : l'echec est mis en cache avec une relecture differee.
+  assert.match(code, /datetime TrackedRetry\[\];/,
+    "l'echec de lecture du stop d'origine doit etre mis en cache");
+  assert.match(code, /if\(TimeCurrent\(\) < TrackedRetry\[slot\]\)\s*\n\s*return -1;/,
+    "la relecture du stop d'origine doit etre differee");
+
+  // 9. InpInternalBufferOnly doit valoir true en position 2. L'indicateur sort
+  //    d'OnInit juste apres l'avoir lu : une instance lectrice ne cree donc ni
+  //    ses 21 sous-lecteurs multi-TF, ni minuteur, ni dessin, ni alerte. A
+  //    false, chacune des 64 sources de l'EA deviendrait une instance complete.
+  const builder = code.slice(code.indexOf("bool SwBuildReaderParameters"));
+  const firstTwo = builder.slice(0, builder.indexOf("SW_PARAM_DOUBLE(InpWickBodyRatio)"));
+  assert.match(firstTwo, /SW_PARAM_STRING\(indicatorPath\)[\s\S]*SW_PARAM_INT\(true, TYPE_BOOL\)/,
+    "position 1 = chemin, position 2 = InpInternalBufferOnly a true");
+
+  // 10. Hors signal, les trois buffers de niveaux ne sont pas lus : chaque
+  //     CopyBuffer force le calcul de l'instance lectrice.
+  const poll = code.slice(code.indexOf("void SwPollFeed"));
+  assert.match(poll, /else if\(direction != 1\.0 && direction != -1\.0\)/,
+    "l'absence de signal doit court-circuiter la lecture des niveaux");
 });

@@ -893,21 +893,30 @@ void SwPositionInventory(const string symbol, int &openPositions, int &symbolPos
          ++unknownRisk;
          continue;
       }
-      double open = PositionGetDouble(POSITION_PRICE_OPEN);
-      double volume = PositionGetDouble(POSITION_VOLUME);
       double tickSize = SymbolInfoDouble(positionSymbol, SYMBOL_TRADE_TICK_SIZE);
       double tickValue = SymbolInfoDouble(positionSymbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
       if(tickValue <= 0.0)
          tickValue = SymbolInfoDouble(positionSymbol, SYMBOL_TRADE_TICK_VALUE);
-      double risk = SwVolumeRisk(volume, MathAbs(open - stop), tickSize, tickValue);
-      if(risk <= 0.0)
+      if(tickSize <= 0.0 || tickValue <= 0.0)
       {
          // Proprietes de tick indisponibles : le risque de cette position n'est
-         // pas chiffrable, il est traite comme inconnu et non comme nul.
+         // pas chiffrable. Inconnu n'est pas nul, donc il bloque.
          ++unknownRisk;
          continue;
       }
-      openRisk += risk;
+      // Exposition SIGNEE : un stop porte au point mort ou au-dela ne risque
+      // plus rien. Mesurer MathAbs(open - stop) donnait 0 au point mort exact,
+      // donc un risque nul, donc une position comptee « sans stop » - et le
+      // veto refusait alors TOUTE nouvelle entree. Avec InpBreakEvenAtR = 1.0 et
+      // InpBreakEvenOffsetPts = 0.0 (les valeurs par defaut), cela se produisait
+      // des le premier trade atteignant 1 R.
+      double open = PositionGetDouble(POSITION_PRICE_OPEN);
+      double volume = PositionGetDouble(POSITION_VOLUME);
+      int positionDirection = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? 1 : -1;
+      double exposure = positionDirection * (open - stop);
+      if(exposure <= 0.0)
+         continue;
+      openRisk += SwVolumeRisk(volume, exposure, tickSize, tickValue);
    }
 }
 
@@ -1456,28 +1465,43 @@ void SwPollFeed(const int index)
       }
       else if(ready == 1.0)
       {
-         double direction = EMPTY_VALUE, entry = EMPTY_VALUE;
-         double stop = EMPTY_VALUE, target = EMPTY_VALUE;
-         bool read = SwReadBuffer(handle, SW_BUFFER_DIRECTION, 1, direction)
-                     && SwReadBuffer(handle, SW_BUFFER_ENTRY, 1, entry)
-                     && SwReadBuffer(handle, SW_BUFFER_STOP, 1, stop)
-                     && SwReadBuffer(handle, SW_BUFFER_TARGET, 1, target);
-         if(!read)
+         double direction = EMPTY_VALUE;
+         if(!SwReadBuffer(handle, SW_BUFFER_DIRECTION, 1, direction))
          {
             if(Feeds[index].lastWarningBar != barTime)
             {
                Feeds[index].lastWarningBar = barTime;
-               SwLogRefusal(StringFormat("%s %s : buffers de niveaux illisibles, nouvelle"
+               SwLogRefusal(StringFormat("%s %s : buffer de sens illisible, nouvelle"
                                          " tentative au prochain passage.",
                                          symbol, SwTimeframeLabel(timeframe)));
             }
          }
+         else if(direction != 1.0 && direction != -1.0)
+            // Aucun signal sur cette bougie, ce qui est le cas de l'immense
+            // majorite d'entre elles : les trois buffers de niveaux ne sont pas
+            // lus. Chaque CopyBuffer force le calcul de l'instance lectrice, et
+            // l'EA peut suivre jusqu'a 64 sources. La bougie est marquee
+            // traitee, signal ou non.
+            Feeds[index].lastEntryBar = barTime;
          else
          {
-            // La bougie est traitee une seule fois, signal ou non.
-            Feeds[index].lastEntryBar = barTime;
-            if(direction == 1.0 || direction == -1.0)
+            double entry = EMPTY_VALUE, stop = EMPTY_VALUE, target = EMPTY_VALUE;
+            bool read = SwReadBuffer(handle, SW_BUFFER_ENTRY, 1, entry)
+                        && SwReadBuffer(handle, SW_BUFFER_STOP, 1, stop)
+                        && SwReadBuffer(handle, SW_BUFFER_TARGET, 1, target);
+            if(!read)
             {
+               if(Feeds[index].lastWarningBar != barTime)
+               {
+                  Feeds[index].lastWarningBar = barTime;
+                  SwLogRefusal(StringFormat("%s %s : buffers de niveaux illisibles, nouvelle"
+                                            " tentative au prochain passage.",
+                                            symbol, SwTimeframeLabel(timeframe)));
+               }
+            }
+            else
+            {
+               Feeds[index].lastEntryBar = barTime;
                if(SwUsableLevel(entry) && SwUsableLevel(stop) && SwUsableLevel(target))
                   SwHandleEntrySignal(index, (int)direction, entry, stop, target, barTime);
                else
@@ -1530,12 +1554,31 @@ double TrackedStop[];
 double TrackedSimStop[];  // stop simule, mode SIMULATION uniquement
 bool   TrackedPartial[];
 bool   TrackedWarned[];
+datetime TrackedRetry[];   // prochaine relecture d'un stop d'origine illisible
 
+// Renvoie l'emplacement de cache de la position, ou -1 si le stop d'origine
+// n'est pas lisible. L'echec est MIS EN CACHE : sans cela, une position dont le
+// deal d'entree ne porte pas de DEAL_SL - certains courtiers posent le stop dans
+// un second temps - relancait HistorySelectByPosition a chaque tick, et
+// SwManagePosition journalisait un refus a chaque tick. La relecture est
+// retentee au plus une fois par minute, pour recuperer d'un historique encore
+// non synchronise au demarrage sans interroger le serveur en boucle.
 int SwTrackedIndex(const ulong ticket, const long positionId)
 {
+   int slot = -1;
    for(int i = 0; i < ArraySize(TrackedTicket); ++i)
       if(TrackedTicket[i] == ticket)
-         return i;
+      {
+         slot = i;
+         break;
+      }
+   if(slot >= 0)
+   {
+      if(TrackedStop[slot] > 0.0)
+         return slot;
+      if(TimeCurrent() < TrackedRetry[slot])
+         return -1;
+   }
 
    double originalStop = 0.0;
    bool partial = false;
@@ -1558,22 +1601,33 @@ int SwTrackedIndex(const ulong ticket, const long positionId)
             partial = true; // la position etant encore ouverte, c'etait une sortie partielle
       }
    }
-   if(originalStop <= 0.0)
-      return -1;
-
-   int size = ArraySize(TrackedTicket);
-   if(ArrayResize(TrackedTicket, size + 1) != size + 1
-      || ArrayResize(TrackedStop, size + 1) != size + 1
-      || ArrayResize(TrackedSimStop, size + 1) != size + 1
-      || ArrayResize(TrackedPartial, size + 1) != size + 1
-      || ArrayResize(TrackedWarned, size + 1) != size + 1)
-      return -1;
-   TrackedTicket[size] = ticket;
-   TrackedStop[size] = originalStop;
-   TrackedSimStop[size] = 0.0;
-   TrackedPartial[size] = partial;
-   TrackedWarned[size] = false;
-   return size;
+   if(slot < 0)
+   {
+      int size = ArraySize(TrackedTicket);
+      if(ArrayResize(TrackedTicket, size + 1) != size + 1
+         || ArrayResize(TrackedStop, size + 1) != size + 1
+         || ArrayResize(TrackedSimStop, size + 1) != size + 1
+         || ArrayResize(TrackedPartial, size + 1) != size + 1
+         || ArrayResize(TrackedWarned, size + 1) != size + 1
+         || ArrayResize(TrackedRetry, size + 1) != size + 1)
+         return -1;
+      slot = size;
+      TrackedTicket[slot] = ticket;
+      TrackedSimStop[slot] = 0.0;
+      TrackedWarned[slot] = false;
+   }
+   TrackedStop[slot] = originalStop;
+   TrackedPartial[slot] = partial;
+   TrackedRetry[slot] = TimeCurrent() + 60;
+   if(originalStop > 0.0)
+      return slot;
+   // Journalise ici, et non dans SwManagePosition : le message suit alors la
+   // cadence de relecture (au plus une fois par minute) au lieu de se repeter a
+   // chaque tick.
+   SwLogRefusal(StringFormat("position %I64u sans stop d'origine lisible : ni point mort,"
+                             " ni stop suiveur, ni sortie partielle ne sont appliques ;"
+                             " nouvelle lecture dans 60 s.", ticket));
+   return -1;
 }
 
 void SwPruneTracked()
@@ -1588,11 +1642,13 @@ void SwPruneTracked()
       TrackedSimStop[i] = TrackedSimStop[last];
       TrackedPartial[i] = TrackedPartial[last];
       TrackedWarned[i] = TrackedWarned[last];
+      TrackedRetry[i] = TrackedRetry[last];
       ArrayResize(TrackedTicket, last);
       ArrayResize(TrackedStop, last);
       ArrayResize(TrackedSimStop, last);
       ArrayResize(TrackedPartial, last);
       ArrayResize(TrackedWarned, last);
+      ArrayResize(TrackedRetry, last);
    }
 }
 
@@ -1610,14 +1666,10 @@ void SwManagePosition(const ulong ticket)
    double volume = PositionGetDouble(POSITION_VOLUME);
    long positionId = PositionGetInteger(POSITION_IDENTIFIER);
 
+   // SwTrackedIndex journalise lui-meme son refus, a sa propre cadence.
    int slot = SwTrackedIndex(ticket, positionId);
    if(slot < 0)
-   {
-      SwLogRefusal(StringFormat("position %I64u sans stop d'origine lisible : ni point mort,"
-                                " ni stop suiveur, ni sortie partielle ne sont appliques.",
-                                ticket));
       return;
-   }
    double originalStop = TrackedStop[slot];
 
    MqlTick tick;

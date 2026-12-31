@@ -73,7 +73,7 @@ Sont également contrôlés avant l'envoi : `SYMBOL_TRADE_STOPS_LEVEL` pour le s
 
 Une entrée est refusée, du contrôle le plus grave au plus local :
 
-1. **une position de l'EA sans stop** : la perte maximale n'étant pas calculable, le risque total ne l'est pas non plus, et toute nouvelle entrée est bloquée tant qu'il en reste une ;
+1. **une position de l'EA sans stop** : la perte maximale n'étant pas calculable, le risque total ne l'est pas non plus, et toute nouvelle entrée est bloquée tant qu'il en reste une. Sont comptées ainsi les positions dont `POSITION_SL` vaut 0 et celles dont les propriétés de tick sont indisponibles — mais **pas** celles dont le stop est au point mort ou en profit : leur exposition est mesurée **signée**, elles ne risquent plus rien et comptent donc pour zéro dans le risque engagé, sans bloquer quoi que ce soit ;
 2. perte réalisée du jour ≥ `InpMaxDailyLossPct` ;
 3. perte réalisée de la semaine ≥ `InpMaxWeeklyLossPct` ;
 4. pertes consécutives ≥ `InpMaxConsecLosses` ;
