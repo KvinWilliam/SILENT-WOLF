@@ -153,6 +153,14 @@ double LatestTakeProfitAmount = EMPTY_VALUE;
 int LatestSignalDirection = 0;
 string LatestSignalName = "";
 int LatestPatternLength = 0;
+// Decalage de la FIGURE par rapport a la bougie du signal, en bougies.
+// Forme 1 (pin bar et fusions) : 1, la figure precede sa bougie de
+// confirmation. Forme 2 (marubozu) : 0, la figure EST la bougie du signal.
+// Un decalage et non un indice absolu : les indices de serie glissent a chaque
+// nouvelle bougie, alors que ce decalage, comme LatestPatternLength, ne change
+// pas. Il est la seule chose qui dise a UpdatePatternArrow ou se trouve la
+// figure ; la deduire valait a la forme 2 une fleche sur la bougie d'avant.
+int LatestPatternOffset = 1;
 double LatestStopPrice = EMPTY_VALUE;      // C12
 bool PendingNewBarAlert = false;           // C8
 bool IndicatorDataPending = false;         // C10
@@ -2089,11 +2097,25 @@ long SwBarSpreadPoints(const int &spread[], const int index, const int ratesTota
 // d'arriver ici : ContextTargetPrice refuse direction * (entry - stop) <= 0 et
 // EstimateLoss refuse un stop du mauvais cote. Le plafond ne peut donc pas
 // annuler un spread legitime en ecretant a zero.
+//
+// LE SPREAD N'EST AJOUTE QU'A L'ACHAT, et c'est une correction. Sur un
+// graphique Bid :
+//   - A L'ACHAT, la position s'ouvre a l'Ask, soit la cloture Bid affichee
+//     plus le spread, et le stop se declenche au Bid. La perte en prix vaut
+//     donc |entree - stop| PLUS le spread, qui n'est nulle part ailleurs.
+//   - A LA VENTE, la position s'ouvre au Bid, soit exactement la cloture
+//     affichee, et le stop se declenche a l'Ask. CalculateStopPrice a deja
+//     place le stop vendeur a patternHigh + tampon + spread, c'est-a-dire a un
+//     niveau Ask : la perte vaut |entree - stop| tout court.
+// L'ajouter des deux cotes le comptait DEUX FOIS a la vente. Le risque affiche
+// y etait surevalue, et comme le TP vaut deux fois cette distance, le TP
+// vendeur s'eloignait davantage que l'acheteur pour une meme geometrie. Les
+// deux sens rendent desormais le meme rapport.
 double SwRiskDistance(const double entryPrice, const double stopPrice,
-                      const long spreadPoints)
+                      const int direction, const long spreadPoints)
 {
    double distance = MathAbs(entryPrice - stopPrice);
-   if(InpIncludeSpreadInRisk)
+   if(InpIncludeSpreadInRisk && direction > 0)
    {
       if(spreadPoints > 0)
       {
@@ -2120,10 +2142,12 @@ double ContextTargetPrice(const double entry, const double stop, const int direc
       return EMPTY_VALUE;
 
    // R est la distance de risque telle que le panneau l'affiche, spread
-   // compris si l'option est active : le TP vaut donc toujours deux fois le
-   // RISQUE MIN affiche. Arrondi vers l'exterieur pour atteindre au moins 2R
-   // quand 2R tombe entre deux ticks valides.
-   double distance = 2.0 * SwRiskDistance(entry, stop, spreadPoints);
+   // compris quand l'option est active ET que le signal est un achat, seul cas
+   // ou le spread n'est pas deja dans le stop : le TP vaut donc toujours deux
+   // fois le RISQUE MIN affiche, quel que soit le sens. Arrondi vers
+   // l'exterieur pour atteindre au moins 2R quand 2R tombe entre deux ticks
+   // valides.
+   double distance = 2.0 * SwRiskDistance(entry, stop, direction, spreadPoints);
    double rawTarget = entry + direction * distance;
    double ticks = direction > 0 ? MathCeil(rawTarget / tickSize)
                                 : MathFloor(rawTarget / tickSize);
@@ -2301,6 +2325,9 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
                          double &stopPrice)
 {
    stopPrice = EMPTY_VALUE;
+   // Sortie definie meme en cas d'echec : un appelant qui lirait l'indice de
+   // figure sans verifier le retour ne recupere pas une valeur indeterminee.
+   signalPatternIndex = -1;
    if(confirmationIndex < 1)
       return false;
 
@@ -2593,7 +2620,7 @@ double EstimateLoss(const double entryPrice, const double stopPrice,
       return EMPTY_VALUE;
 
    // Meme distance que celle qui sert au TP : voir SwRiskDistance.
-   double distance = SwRiskDistance(entryPrice, stopPrice, spreadPoints);
+   double distance = SwRiskDistance(entryPrice, stopPrice, direction, spreadPoints);
 
    return distance / tickSize * tickValue * minimumVolume;
 }
@@ -2776,17 +2803,26 @@ double AdaptiveArrowOffset(const double candleRange)
    return MathMax(tick, MathMax(0.0, candleRange) * InpArrowOffsetRangeRatio);
 }
 
-void UpdatePatternArrow(const int signal, const int length, const int direction, const int rates_total,
+// patternOffset dit ou commence la FIGURE par rapport a la bougie du signal :
+// 1 pour la forme 1, dont la figure precede sa bougie de confirmation, 0 pour
+// le marubozu, qui est sa propre confirmation. Cette fonction le deduisait,
+// en supposant toujours signal + 1 : la fleche d'un marubozu se posait donc
+// sur la bougie d'AVANT lui, qui n'appartient pas au signal, alors que le
+// README et la recherche de signal disent l'un et l'autre que la figure est
+// le marubozu lui-meme. L'indice est desormais transmis, plus devine.
+void UpdatePatternArrow(const int signal, const int patternOffset, const int length,
+                        const int direction, const int rates_total,
                         const datetime &time[], const double &high[], const double &low[])
 {
    string name = "SilentWolfPatternArrowForex";
-   if(signal < 1 || length < 1 || signal + length >= rates_total || direction == 0)
+   int last = signal + patternOffset + length - 1;
+   if(signal < 1 || patternOffset < 0 || length < 1 || last >= rates_total
+      || direction == 0)
    {
       ObjectDelete(0, name);
       return;
    }
-   int extremum = signal + 1;
-   int last = signal + length;
+   int extremum = signal + patternOffset;
    for(int i = extremum + 1; i <= last; ++i)
       if(direction > 0 ? low[i] < low[extremum] : high[i] > high[extremum])
          extremum = i;
@@ -3588,6 +3624,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    int previousDirection = LatestSignalDirection;
    string previousName = LatestSignalName;
    int previousPatternLength = LatestPatternLength;
+   int previousPatternOffset = LatestPatternOffset;
    double previousEntry = LatestEntry1Price;
    double previousRisk = LatestEntry1Risk;
    double previousStop = LatestStopPrice;
@@ -3642,6 +3679,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    LatestSignalDirection = 0;
    LatestSignalName = "";
    LatestPatternLength = 0;
+   LatestPatternOffset = 1;
    LatestStopPrice = EMPTY_VALUE;
    LatestTakeProfit1 = EMPTY_VALUE;
    LatestTakeProfitAmount = EMPTY_VALUE;
@@ -3793,6 +3831,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       LatestSignalDirection = direction;
       LatestSignalName = patternName;
       LatestPatternLength = patternLength;
+      LatestPatternOffset = patternIndex - i;
       LatestStopPrice = stopPrice;
    }
 
@@ -3804,6 +3843,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       LatestSignalDirection = 0;
       LatestSignalName = "";
       LatestPatternLength = 0;
+      LatestPatternOffset = 1;
       LatestEntry1Price = 0.0;
       LatestEntry1Risk = EMPTY_VALUE;
       LatestStopPrice = EMPTY_VALUE;
@@ -3825,6 +3865,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       LatestSignalDirection = previousDirection;
       LatestSignalName = previousName;
       LatestPatternLength = previousPatternLength;
+      LatestPatternOffset = previousPatternOffset;
       LatestEntry1Price = previousEntry;
       LatestEntry1Risk = previousRisk;
       LatestStopPrice = previousStop;
@@ -3896,8 +3937,8 @@ int OnCalculate(const int rates_total, const int prev_calculated,
 
    if(!InpInternalBufferOnly)
    {
-      UpdatePatternArrow(latestSignalIndex, LatestPatternLength, LatestSignalDirection,
-                         rates_total, time, high, low);
+      UpdatePatternArrow(latestSignalIndex, LatestPatternOffset, LatestPatternLength,
+                         LatestSignalDirection, rates_total, time, high, low);
       UpdateDelayedStructuralMarker();
       UpdateSignalTable();
    }

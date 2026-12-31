@@ -67,6 +67,7 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     time: Array.from({ length: 20 }, (_, i) => 100 - i),
     open: [], high: [], low: [], close: Array(20).fill(100),
     rates_total: 20, oldestSignalIndex, previousShift, previousPatternLength: 1,
+    previousPatternOffset: 1,
     previousTime: previousShift < 0 ? 0 : 100 - previousShift,
     previousDirection: 1, previousName: "ancien",
     previousEntry: 100, previousRisk: 1, previousStop: 90,
@@ -102,18 +103,20 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     let LatestEntry1Price = 0, LatestEntry1Risk = EMPTY_VALUE, LatestStopPrice = EMPTY_VALUE;
     let LatestTakeProfit1 = target1;
     let previousTakeProfit1 = target1;
-    let LatestSignalName = "", LatestPatternLength = 0;
+    let LatestSignalName = "", LatestPatternLength = 0, LatestPatternOffset = 1;
     let LatestSignalStatus = "--";
     let CandidateRejection = 0, CandidatePatternFound = false, fullRecalculation = false;
     let scanOldestIndex = searchOldestIndex;
     ${selection}
     result = { index: latestSignalIndex, time: LatestSignalTime,
                direction: LatestSignalDirection, status: LatestSignalStatus,
+               patternOffset: LatestPatternOffset,
                latestActiveDirection, unknownInitialStatus };
   `, context);
   const result = JSON.parse(JSON.stringify(context.result));
   if (!options.inspectState) delete result.unknownInitialStatus;
   if (!options.inspectState) delete result.latestActiveDirection;
+  if (!options.inspectState) delete result.patternOffset;
   return result;
 }
 
@@ -282,33 +285,46 @@ for (const path of paths) {
   // gain qui l'ignorait, et le rapport valait moins de 1 pour 2.
   // Le spread arrive en paramètre, en points, pris sur la bougie de
   // confirmation. Il n'est plus lu dans l'environnement.
-  assert.equal(context.SwRiskDistance(100, 98, 0), 2, "sans l'option, le spread est ignoré");
-  assert.equal(context.SwRiskDistance(100, 98, 50000), 2,
+  assert.equal(context.SwRiskDistance(100, 98, 1, 0), 2, "sans l'option, le spread est ignoré");
+  assert.equal(context.SwRiskDistance(100, 98, 1, 50000), 2,
     "sans l'option, un spread non nul reste ignoré");
   context.InpIncludeSpreadInRisk = true;
-  assert.equal(context.SwRiskDistance(100, 98, 50000), 2.5,
-    "l'option activée, le spread s'ajoute"); // 50000 * 0.00001 = 0.5
+  assert.equal(context.SwRiskDistance(100, 98, 1, 50000), 2.5,
+    "à l'achat, l'option activée, le spread s'ajoute"); // 50000 * 0.00001 = 0.5
+
+  // LE SPREAD NE S'AJOUTE QU'À L'ACHAT. À la vente, CalculateStopPrice l'a
+  // déjà mis dans le stop (patternHigh + tampon + spread, un niveau Ask) :
+  // l'ajouter ici le comptait deux fois, surévaluait le RISQUE MIN vendeur et
+  // éloignait son TP plus que l'acheteur pour la même géométrie.
+  assert.equal(context.SwRiskDistance(100, 102, -1, 50000), 2,
+    "à la vente, le spread est déjà dans le stop et n'est pas recompté");
+  assert.equal(context.SwRiskDistance(100, 102, 0, 50000), 2,
+    "une direction nulle n'ajoute rien non plus");
   assert.equal(target(100, 98, 1, 50000), 105, "le TP suit : 2 x 2.5 au-dessus de l'entrée");
-  assert.equal(target(100, 102, -1, 50000), 95, "symétrique à la vente");
+  assert.equal(target(100, 102, -1, 50000), 96,
+    "le TP vendeur reste à 2 x 2, la même distance qu'avec un spread nul");
   assert.equal(target(100, 98, 1, 0), 104, "un spread nul redonne le TP à 2R de prix");
-  assert.equal(context.SwRiskDistance(100, 98, -3), 2, "un spread négatif est ignoré");
+  assert.equal(context.SwRiskDistance(100, 98, 1, -3), 2, "un spread négatif est ignoré");
 
   // Plafond : la contribution du spread ne peut pas dépasser la distance
   // entrée-stop, donc le risque ne peut pas plus que doubler et le TP ne peut
   // pas s'éloigner plus du double de sa valeur sans spread.
-  assert.equal(Number(context.SwRiskDistance(100, 98, 199999).toFixed(5)), 3.99999,
+  assert.equal(Number(context.SwRiskDistance(100, 98, 1, 199999).toFixed(5)), 3.99999,
     "sous le plafond, le spread s'ajoute intégralement");
-  assert.equal(context.SwRiskDistance(100, 98, 200000), 4,
+  assert.equal(context.SwRiskDistance(100, 98, 1, 200000), 4,
     "un spread égal à la distance est encore accepté en entier");
-  assert.equal(context.SwRiskDistance(100, 98, 500000), 4,
+  assert.equal(context.SwRiskDistance(100, 98, 1, 500000), 4,
     "au-delà, la contribution est écrêtée à la distance");
   assert.equal(target(100, 98, 1, 500000), 108,
     "le TP écrêté reste à 2 x 4, au lieu de 2 x 7 sans plafond");
-  assert.equal(target(100, 102, -1, 500000), 92, "symétrique à la vente");
-  assert.equal(context.SwRiskDistance(100, 98, 2000000000), 4,
+  assert.equal(context.SwRiskDistance(100, 98, 1, 2000000000), 4,
     "un spread absurde ne peut pas faire plus que doubler le risque");
+  assert.equal(context.SwRiskDistance(100, 102, -1, 2000000000), 2,
+    "à la vente, même un spread absurde ne touche plus au risque");
+  assert.equal(target(100, 102, -1, 500000), 96,
+    "le TP vendeur ne dépend plus du spread, plafonné ou non");
   // Le plafond s'échelonne avec la distance, il n'est pas un seuil absolu.
-  assert.equal(context.SwRiskDistance(100, 90, 500000), 15,
+  assert.equal(context.SwRiskDistance(100, 90, 1, 500000), 15,
     "sur un stop plus large, le même spread passe sous le plafond");
   context.InpIncludeSpreadInRisk = false;
 
@@ -435,6 +451,65 @@ for (const path of paths) {
     { index: -1, time: 0, direction: 0, status: "--" });
   assert.deepEqual(runSelection(source, { 1: recent }, { 1: "ACTIF" }, -1, {}, false),
     { index: 1, time: 99, direction: -1, status: "ACTIF" });
+
+  // LE DÉCALAGE DE LA FIGURE EST PUBLIÉ, plus déduit. Il vaut 1 pour la forme
+  // 1, dont la figure précède sa bougie de confirmation, et 0 pour le
+  // marubozu, qui est sa propre confirmation. FindConfirmedSignal le résolvait
+  // déjà — signalPatternIndex — mais la boucle jetait la valeur.
+  const marubozuCandidate = [1, 1, 1, "Marubozu", 90];
+  const offsetOf = candidate => runSelection(source, { 1: candidate }, { 1: "ACTIF" },
+    -1, {}, true, 4, { inspectState: true }).patternOffset;
+  assert.equal(offsetOf(marubozuCandidate), 0,
+    "le marubozu est sa propre figure : décalage nul");
+  assert.equal(offsetOf(recent), 1,
+    "la forme 1 place sa figure une bougie avant la confirmation");
+
+  // LA FLÈCHE SE POSE SUR LA FIGURE. UpdatePatternArrow supposait toujours
+  // signal + 1 : la flèche d'un marubozu tombait donc sur la bougie d'AVANT
+  // lui, qui n'appartient pas au signal, alors que le README et la recherche
+  // de signal disent tous deux que la figure est le marubozu lui-même.
+  const arrow = {
+    moved: null, deleted: false, AdaptiveArrowOffset: () => 0,
+    ObjectDelete: () => { arrow.deleted = true; return true; },
+    ObjectFind: () => 0, ObjectCreate: () => true,
+    ObjectMove: (chart, name, point, when, price) => {
+      arrow.moved = [when, price];
+      return true;
+    },
+    ObjectSetInteger: () => true, Print: () => {}, GetLastError: () => 0,
+    OBJ_ARROW: 0, OBJPROP_ARROWCODE: 1, OBJPROP_COLOR: 2,
+    OBJPROP_SELECTABLE: 3, OBJPROP_HIDDEN: 4, clrLimeGreen: 5, clrTomato: 6,
+  };
+  vm.createContext(arrow);
+  vm.runInContext(translate(extract(source, "UpdatePatternArrow")), arrow);
+  const arrowTime = Array.from({ length: 6 }, (_, i) => 100 - i);
+  const arrowHigh = [50, 51, 55, 53, 54, 56];
+  const arrowLow = [40, 41, 45, 43, 44, 46];
+  const place = (signal, offset, length, direction, ratesTotal = 6) => {
+    arrow.moved = null;
+    arrow.deleted = false;
+    arrow.UpdatePatternArrow(signal, offset, length, direction, ratesTotal,
+      arrowTime, arrowHigh, arrowLow);
+    return arrow.moved;
+  };
+  assert.deepEqual(place(1, 0, 1, 1), [99, 41],
+    "marubozu : la flèche marque la bougie du signal elle-même");
+  assert.deepEqual(place(1, 1, 1, 1), [98, 45],
+    "forme 1 : la flèche marque la figure, une bougie avant la confirmation");
+  assert.deepEqual(place(1, 1, 2, 1), [97, 43],
+    "figure fusionnée : le plus bas des deux bougies à l'achat");
+  assert.deepEqual(place(1, 1, 2, -1), [98, 55],
+    "figure fusionnée : le plus haut des deux bougies à la vente");
+  // La borne porte sur la DERNIÈRE bougie de la figure, pas sur signal +
+  // length : un marubozu sur l'avant-dernière bougie disponible reste
+  // traçable, là où l'ancienne borne l'effaçait.
+  assert.deepEqual(place(1, 0, 1, 1, 2), [99, 41],
+    "un marubozu en limite d'historique garde sa flèche");
+  assert.equal(place(1, 1, 2, 1, 3), null, "une figure hors historique efface la flèche");
+  assert.equal(arrow.deleted, true);
+  assert.equal(place(1, -1, 1, 1), null, "un décalage négatif efface la flèche");
+  assert.equal(place(0, 0, 1, 1), null, "la bougie courante ne porte pas de flèche");
+  assert.equal(place(1, 0, 1, 0), null, "sans direction, pas de flèche");
   // La rubrique VWAP (champ 11) suit TENDANCE EMA : les lignes suivantes sont
   // decalees d'un rang.
   assert.deepEqual(Array.from({ length: 15 }, (_, i) => context.TableFieldForRow(i + 1)),
