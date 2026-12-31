@@ -404,7 +404,14 @@ function splitRuntime(store) {
 const store = {queue: [], times: [], locked: false};
 const a = splitRuntime(store), b = splitRuntime(store);
 assert.equal(a.MultiAlertOldQueuedMessage("ENTRÉE achat : TEST, clôture 2026.12.16 07:20", 2000), true);
-assert.equal(a.MultiAlertOldQueuedMessage("EMA : TEST, clôture 2026.12.16 07:20", 2000), true);
+// Le préfixe testé est celui que SwReadEmaAlertSignal écrit réellement.
+// « EMA : » ne correspondait à aucun message, si bien que les alertes EMA
+// échappaient au filtre de péremption. L'assertion de source plus bas
+// interdit aux deux de diverger à nouveau.
+assert.equal(a.MultiAlertOldQueuedMessage(
+  "EMA alignées + marubozu : TEST, clôture 2026.12.16 07:20", 2000), true);
+assert.equal(a.MultiAlertOldQueuedMessage("EMA : TEST, clôture 2026.12.16 07:20", 2000), false,
+  "un préfixe qui n'existe pas ne doit pas être reconnu");
 assert.equal(a.MultiAlertOldQueuedMessage("ENTRÉE achat : TEST, clôture 2026.12.17 09:45", 2000), false);
 assert.equal(a.MultiAlertOldQueuedMessage("ENTRÉE achat : TEST, clôture 2026.12.16 07:20", 0), false);
 const distinctStore = {queue: [], times: [], locked: false};
@@ -701,3 +708,17 @@ for (const code of [0, 5004, 5018]) {
 assert.equal(storageRuntime({"0": "2", "1": "bad"}).MultiAlertLoad(), false);
 assert.equal(storageRuntime({"0": "4", "1": "1"}).MultiAlertLoad(), false, "nonconsecutive snapshots block");
 assert.match(source, /if\(!MultiAlertSave\(\)\)[\s\S]*?SendNotification\(item\.message\)/);
+
+// LE FILTRE DE PÉREMPTION ET LE MESSAGE D'ALERTE EMA DOIVENT PARLER DU MÊME
+// PRÉFIXE. Le filtre testait « EMA : », qui n'existe dans aucun message : les
+// alertes EMA échappaient donc à la péremption de quinze minutes, et une
+// alerte restée dans la file pouvait être envoyée pour une bougie close depuis
+// longtemps. Les deux fichiers sont relus ici pour qu'ils ne puissent plus
+// diverger en silence.
+const emaSource = fs.readFileSync("MQL5/Include/SilentWolf/SilentWolfEmaAlerts.mqh", "utf8");
+const emaPrefix = /SwEmaAlertPendingMessage = StringFormat\("([^%"]+)/.exec(emaSource);
+assert(emaPrefix, "le message d'alerte EMA doit être construit par StringFormat");
+const stalePrefix = /StringFind\(message, "(EMA[^"]*)"\) != 0/.exec(source);
+assert(stalePrefix, "le filtre de péremption doit tester un préfixe EMA");
+assert(emaPrefix[1].startsWith(stalePrefix[1]),
+  `le filtre teste "${stalePrefix[1]}" alors que le message commence par "${emaPrefix[1]}"`);

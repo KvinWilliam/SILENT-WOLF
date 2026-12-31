@@ -47,10 +47,19 @@ for (const path of [
     MathMax: Math.max, MathMin: Math.min, MathIsValidNumber: Number.isFinite,
     ArrayResize: (a, n) => { a.length = n; return n; },
     ArrayInitialize: (a, value) => a.fill(value),
-    ArraySize: a => a.length, Print: () => {},
+    ArraySize: a => a.length, Print: () => {}, PrintFormat: () => {},
+    TimeLocal: () => 0, SwHistoryWarningAt: 0, SwHistoryWarned: false,
+    TimeToString: value => String(value), DoubleToString: value => String(value),
+    _Digits: 2, TIME_DATE: 1, TIME_MINUTES: 2,
     ReportDataIssue: m => ctx.issues.push(m), issues: [],
   };
   vm.createContext(ctx);
+  // SwUsableHistoryLimit renvoie un int : sa signature n'est pas traduite par
+  // translate(), qui ne connaît que les fonctions bool.
+  vm.runInContext(extract(source, "SwUsableHistoryLimit")
+    .replace(/int SwUsableHistoryLimit\([\s\S]*?\)\n\{/,
+      "function SwUsableHistoryLimit(rates_total, time, high, low, close)\n{")
+    .replace(/\b(?:int|double|datetime|bool)\s+/g, "let "), ctx);
   vm.runInContext(translate(extract(source, "BuildStructuralSwings")) + "\n" +
     translate(direction), ctx);
   return ctx;
@@ -231,15 +240,39 @@ for (const path of [
   assert.equal(run(walk).ok, false, "un dégroupement au moins égal à la fenêtre est refusé");
   ctx.InpZigZagBackstep = 3;
 
-  // Données incohérentes : refus, et 0.0 servant de sentinelle « pas d'extrême »,
-  // un prix nul est refusé lui aussi.
+  // Données incohérentes : UNE bougie aberrante BORNE l'historique exploitable,
+  // elle ne supprime plus toute la structure. La partie plus récente qu'elle
+  // est reconstruite normalement ; la partie plus ancienne est perdue. Avant,
+  // une seule bougie corrompue n'importe où faisait renvoyer false
+  // indéfiniment, donc AUCUN signal de forme 1 sur l'unité de temps.
+  //
+  // Référence : la même série privée de sa partie ancienne. La troncature doit
+  // donner exactement ce que donnerait l'historique tronqué, sans effet de
+  // bord sur la fenêtre Lowest/Highest ni sur le dégroupement.
+  const truncated = run(walk.slice(61)).events
+    .map(([bar, dir, extreme]) => [bar + 61, dir, extreme + 61]);
   const broken = walk.map(b => [...b]);
   broken[60] = [walk[60][1] - 1, walk[60][1], walk[60][1]];
-  assert.equal(run(broken).ok, false, "un high inférieur au low est refusé");
-  assert.deepEqual(ctx.issues, ["données de structure invalides"]);
+  const brokenRun = run(broken);
+  assert.equal(brokenRun.ok, true,
+    "un high inférieur au low borne l'historique au lieu de tout refuser");
+  assert.deepEqual(ctx.issues, [], "une troncature n'est pas une attente de données");
+  assert.deepEqual(brokenRun.events, truncated,
+    "la structure tronquée est celle de l'historique exploitable seul");
+  assert(brokenRun.events.every(([bar, , extreme]) => bar > 60 && extreme > 60),
+    "aucune libération ne peut s'appuyer sur la bougie aberrante ou plus ancienne");
+  // 0.0 sert de sentinelle « pas d'extrême » au port ZigZag : un prix nul borne
+  // donc l'historique de la même façon.
   const zero = walk.map(b => [...b]);
   zero[60] = [0, 0, 0];
-  assert.equal(run(zero).ok, false, "un prix nul est refusé");
+  assert.deepEqual(run(zero).events, truncated, "un prix nul borne aussi l'historique");
+
+  // Seule une bougie CLOSE LA PLUS RÉCENTE aberrante rend la série inutilisable :
+  // il ne reste alors rien à reconstruire, et l'attente de données reste signalée.
+  const brokenLast = walk.map(b => [...b]);
+  brokenLast[walk.length - 1] = [walk.at(-1)[1] - 1, walk.at(-1)[1], walk.at(-1)[1]];
+  assert.equal(run(brokenLast).ok, false,
+    "une dernière bougie close aberrante ne laisse aucun historique exploitable");
   assert.deepEqual(ctx.issues, ["données de structure invalides"]);
 
   // Cache : réutilisation sans recalcul complet, reconstruction avec.

@@ -195,7 +195,14 @@ for (const path of paths) {
     SymbolInfoDouble: (_, property) => property === context.SYMBOL_VOLUME_MIN ? context.minimumVolume
       : property === context.SYMBOL_TRADE_TICK_VALUE_PROFIT ? context.tickValueProfit
       : property === context.SYMBOL_TRADE_TICK_VALUE ? context.tickValue : context.tickSize,
+    // Le pas de cotation passe par un cache rafraîchi une fois par bougie :
+    // les huit lectures par bougie examinée n'avaient pas lieu d'être.
+    SwTickSize: () => context.tickSize,
     ReportContextIssue: () => { context.dataIssue = true; },
+    // Un spread aberrant n'est plus tu : il est consigné une fois par minute.
+    spreadWarnings: [],
+    SwWarnSpreadAnomaly: detail => context.spreadWarnings.push(detail),
+    StringFormat: (...args) => JSON.stringify(args),
     MathCeil: Math.ceil,
     MathFloor: Math.floor,
     NormalizeDouble: (value, digits) => Number(value.toFixed(digits)),
@@ -242,6 +249,8 @@ for (const path of paths) {
     maxAge: 6,
     target1: 110,
     exits: {},
+    OppositeExitSignalTime: 0, OppositeExitSignalDirection: 0,
+    OppositeExitScannedBar: 0, OppositeExitFound: false,
   };
   vm.createContext(context);
   vm.runInContext(bodies.map(translate).join("\n"), context);
@@ -340,8 +349,18 @@ for (const path of paths) {
     "rates_total borne la lecture même si le tableau est plus long");
   assert.equal(context.SwBarSpreadPoints([11, 22], 3, 9), 0,
     "un tableau plus court que rates_total ne déborde pas");
+  context.spreadWarnings = [];
   assert.equal(context.SwBarSpreadPoints([0, -5], 0, 2), 0, "un spread nul vaut zéro");
+  assert.deepEqual(context.spreadWarnings, [],
+    "un spread nul est une lecture légitime, pas une anomalie");
   assert.equal(context.SwBarSpreadPoints([0, -5], 1, 2), 0, "un spread négatif vaut zéro");
+  assert.equal(context.spreadWarnings.length, 1, "un spread négatif est signalé");
+  // Un indice hors bornes l'est aussi : il était ramené à zéro sans un mot,
+  // donc un risque sous-estimé sans aucune trace.
+  context.spreadWarnings = [];
+  assert.equal(context.SwBarSpreadPoints(bars, 4, 4), 0);
+  assert.equal(context.SwBarSpreadPoints(bars, -1, 4), 0);
+  assert.equal(context.spreadWarnings.length, 2, "les deux débordements sont signalés");
 
   // Sans ce ArraySetAsSeries, spread[] serait indexé en chronologique et
   // SwBarSpreadPoints lirait silencieusement une autre bougie que high[] et
@@ -401,11 +420,37 @@ for (const path of paths) {
   assert.equal(context.SignalStatus(1, -1, 100, 110, 90, [110], [70]), "n/d (ASK)");
   assert.equal(context.SignalStatus(1, -1, 100, 110, 90, [105], [95]), "n/d (ASK)");
 
+  // SORTIE CONTRAIRE : le balayage est MÉMORISÉ, sur la clé (heure du signal,
+  // sens) et non sur son indice, qui glisse d'un cran à chaque bougie. Sans
+  // cette mémoire, tout l'intervalle qui suit le signal affiché était
+  // rebalayé à chaque bougie, et chacune de ses bougies relançait une
+  // recherche de figure complète.
+  const resetExitCache = () => Object.assign(context, {
+    OppositeExitSignalTime: 0, OppositeExitSignalDirection: 0,
+    OppositeExitScannedBar: 0, OppositeExitFound: false,
+  });
+  resetExitCache();
   context.exits = { 2: 1 };
-  assert.equal(context.HasOppositeExit(4, 1), false);
+  assert.equal(context.HasOppositeExit(4, 5000, 1), false,
+    "une figure de même sens n'est pas une sortie");
   context.exits = { 2: -1 };
-  assert.equal(context.HasOppositeExit(4, 1), true);
-  assert.equal(context.HasOppositeExit(2, 1), false);
+  assert.equal(context.HasOppositeExit(4, 5001, 1), true);
+  assert.equal(context.HasOppositeExit(2, 5002, 1), false,
+    "la fenêtre s'arrête avant la bougie du signal");
+  context.exits = { 2: -1 };
+  assert.equal(context.HasOppositeExit(4, 5003, 1), true);
+  context.exits = {};
+  assert.equal(context.HasOppositeExit(4, 5003, 1), true,
+    "une sortie déjà trouvée n'est pas re-cherchée");
+  assert.equal(context.HasOppositeExit(4, 5004, 1), false,
+    "un autre signal repart d'un balayage neuf");
+  context.exits = { 2: -1 };
+  assert.equal(context.HasOppositeExit(4, 5005, 1), true);
+  context.exits = {};
+  assert.equal(context.HasOppositeExit(4, 5005, -1), false,
+    "le sens fait aussi partie de la clé : la mémoire du sens inverse est jetée");
+  resetExitCache();
+  context.exits = {};
 
   // Keep the previous signal past the rescan window, but replace it when a new one appears.
   assert.equal(context.DisplayedSignalIndex(-1, 20001, 20000), 20001);
@@ -481,7 +526,28 @@ for (const path of paths) {
     OBJPROP_SELECTABLE: 3, OBJPROP_HIDDEN: 4, clrLimeGreen: 5, clrTomato: 6,
   };
   vm.createContext(arrow);
-  vm.runInContext(translate(extract(source, "UpdatePatternArrow")), arrow);
+  arrow.EMPTY_VALUE = Infinity;
+  // L'objet graphique et le tampon caché partagent désormais un seul calcul
+  // d'ancrage : ils ne peuvent plus désigner des bougies différentes. Les
+  // paramètres de sortie MQL n'existent pas en JavaScript : l'ancrage est
+  // transposé en objet retourné, et l'appel dans UpdatePatternArrow suit.
+  const anchorCode = translate(extract(source, "SwPatternArrowAnchor"))
+    .replace("arrowIndex = -1;", "let out = { index: -1, price: EMPTY_VALUE };")
+    .replace("arrowPrice = EMPTY_VALUE;", "")
+    .replace("arrowIndex = extremum;", "out.index = extremum;")
+    .replace("arrowPrice = direction > 0 ? low[extremum] - offset : high[extremum] + offset;",
+      "out.price = direction > 0 ? low[extremum] - offset : high[extremum] + offset;")
+    .replace("return false;", "return null;")
+    .replace("return true;", "return out;");
+  assert(anchorCode.includes("return out;") && anchorCode.includes("return null;"),
+    "la transposition de l'ancrage doit couvrir les deux sorties");
+  const arrowCode = translate(extract(source, "UpdatePatternArrow"))
+    .replace(/if\(!SwPatternArrowAnchor\(signal, patternOffset, length, direction, rates_total,\s*high, low, extremum, price\)\)/,
+      "let anchored = SwPatternArrowAnchor(signal, patternOffset, length, direction, "
+      + "rates_total, high, low);\n   extremum = anchored ? anchored.index : -1;\n"
+      + "   price = anchored ? anchored.price : EMPTY_VALUE;\n   if(!anchored)");
+  assert(arrowCode.includes("let anchored ="), "l'appel d'ancrage doit être transposé");
+  vm.runInContext(anchorCode + "\n" + arrowCode, arrow);
   const arrowTime = Array.from({ length: 6 }, (_, i) => 100 - i);
   const arrowHigh = [50, 51, 55, 53, 54, 56];
   const arrowLow = [40, 41, 45, 43, 44, 46];
@@ -510,6 +576,22 @@ for (const path of paths) {
   assert.equal(place(1, -1, 1, 1), null, "un décalage négatif efface la flèche");
   assert.equal(place(0, 0, 1, 1), null, "la bougie courante ne porte pas de flèche");
   assert.equal(place(1, 0, 1, 0), null, "sans direction, pas de flèche");
+  // Le tampon caché lit le MÊME ancrage que la flèche : même bougie, même prix.
+  // C'est la seule garantie que les deux ne décrivent plus des bougies
+  // différentes, le tampon se posant jusqu'ici sur la bougie de confirmation.
+  // L'objet vient du contexte vm : il est recopié dans le realm courant, sinon
+  // deepEqual achoppe sur un prototype étranger plutôt que sur les valeurs.
+  const anchorOf = (signal, offset, length, direction, ratesTotal = 6) => {
+    const result = arrow.SwPatternArrowAnchor(signal, offset, length, direction,
+      ratesTotal, arrowHigh, arrowLow);
+    return result === null ? null : { index: result.index, price: result.price };
+  };
+  assert.deepEqual(anchorOf(1, 1, 2, 1), { index: 3, price: 43 },
+    "l'ancrage d'une figure fusionnée est le plus bas des deux bougies");
+  assert.deepEqual(place(1, 1, 2, 1), [arrowTime[3], 43],
+    "la flèche se pose exactement sur cet ancrage");
+  assert.deepEqual(anchorOf(1, 1, 2, -1), { index: 2, price: 55 });
+  assert.equal(anchorOf(1, -1, 1, 1), null, "un décalage négatif n'en fournit aucun");
   // La rubrique VWAP (champ 11) suit TENDANCE EMA : les lignes suivantes sont
   // decalees d'un rang.
   assert.deepEqual(Array.from({ length: 15 }, (_, i) => context.TableFieldForRow(i + 1)),
@@ -596,8 +678,14 @@ for (const path of paths) {
   assert.match(source, /if\(direction \* \(vwapClose - vwap\) <= 0\.0\)/);
   assert.doesNotMatch(source, /SetIndexBuffer\([0-9], SwVwap/,
     "the session VWAP stays an internal filter, it is not plotted");
-  assert.equal((source.match(/BullishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
-  assert.equal((source.match(/BearishBuffer\[latestSignalIndex\] =/g) || []).length, 1);
+  // Le tampon est écrit à l'indice de la FLÈCHE, pas à celui du signal : les
+  // deux divergeaient dès que la figure n'était pas la bougie de confirmation.
+  assert.doesNotMatch(source, /BullishBuffer\[latestSignalIndex\] =/,
+    "le tampon ne doit plus être écrit sur la bougie de confirmation");
+  assert.equal((source.match(/BullishBuffer\[arrowIndex\] = arrowPrice;/g) || []).length, 1);
+  assert.equal((source.match(/BearishBuffer\[arrowIndex\] = arrowPrice;/g) || []).length, 1);
+  assert.equal((source.match(/SwPatternArrowAnchor\(/g) || []).length, 3,
+    "un seul calcul d'ancrage : sa définition, la flèche et le tampon");
   assert(source.includes("#property indicator_buffers 5"));
   assert(source.includes("#property indicator_plots   5"));
   assert.equal((source.match(/SetIndexBuffer\([0-9],/g) || []).length, 5);

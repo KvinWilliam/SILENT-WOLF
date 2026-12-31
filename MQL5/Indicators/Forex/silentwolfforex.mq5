@@ -399,9 +399,20 @@ bool SwRead2(const int handle, const int shift, double &current, double &previou
       return false;
    double data[];
    ArraySetAsSeries(data, true);
+   // SwRead, lui, refuse d'avance un décalage au-dela de BarsCalculated. Ici la
+   // garde utile est différente : BarsCalculated vaut rates_total dès qu'une
+   // moyenne mobile est calculée, bougies de chauffe comprises, et ne les
+   // distingue donc pas. Ce qui les distingue est la VALEUR : un tampon non
+   // calcule se lit 0.0, et SwEmaAlignment comme SwElderDirection s'en
+   // remettaient jusqu'ici à ce que 0.0 produise « non aligné » - une pente
+   // nulle - et à ce que SwElderDirection refuse ema <= 0. Un garde-fou
+   // indirect, qui tombait dès qu'un de ces tests changeait. Les deux seuls
+   // appelants lisent des moyennes mobiles de PRIX, strictement positives :
+   // une valeur non positive y est une donnée absente, pas une mesure.
    if(CopyBuffer(handle, 0, shift, 2, data) != 2
       || data[0] == EMPTY_VALUE || data[1] == EMPTY_VALUE
-      || !MathIsValidNumber(data[0]) || !MathIsValidNumber(data[1]))
+      || !MathIsValidNumber(data[0]) || !MathIsValidNumber(data[1])
+      || data[0] <= 0.0 || data[1] <= 0.0)
       return false;
    current = data[0];
    previous = data[1];
@@ -719,6 +730,11 @@ string SwDivergenceFor(const int handle, const MqlRates &bars[], const int first
    // Seules les valeurs reellement utilisees sont validees, comme avec les
    // lectures unitaires : un RSI aberrant ailleurs dans le bloc ne doit pas
    // invalider une divergence correcte.
+   // La valeur de la bougie de référence n'entre dans AUCUNE comparaison : elle
+   // sert uniquement de CONTRÔLE DE VALIDITE. Si le RSI n'est pas lisible sur la
+   // bougie de confirmation elle-même, le bloc copie n'est pas exploitable et la
+   // divergence est declaree inconnue plutôt que deduite de pivots isoles. La
+   // variable est donc volontairement sans autre usage.
    double currentRsi = EMPTY_VALUE;
    if(!SwRsiAt(rsi, 0, currentRsi))
       return "n/d";
@@ -768,20 +784,40 @@ string SwDivergenceAt(const datetime at, string &rsi7, string &rsi14)
 // trois éléments.
 double SwVwapValue[];
 double SwVwapClose[];
+datetime SwHistoryWarningAt = 0;
+bool SwHistoryWarned = false;
 int SwVwapCachedRates = 0;
 datetime SwVwapCachedBarTime = 0;
 int SwVwapCachedAnchor = -1;
 
+// La série VWAP est indexee en SÉRIE : chaque nouvelle bougie decale tous ses
+// indices. Or elle n'est reconstruite que par BuildSessionVwap, appelé depuis
+// OnCalculate seulement, alors que SwVwapText, SwRefreshSignalTrendStatus et
+// surtout SwReadEmaAlertSignal - qui ÉMET des alertes - la lisent depuis
+// OnTimer, avec des bougies fraîchement relues par CopyRates. Quand
+// OnCalculate n'a pas pu rebâtir la série sur la bougie courante (structure
+// introuvable, ou SwHandleDataRetry rafraîchissant le panneau avant
+// BuildSessionVwap), l'indice 1 decrivait encore la bougie PRÉCÉDENTE pendant
+// qu'on lui comparait la clôture de la nouvelle : un filtre obligatoire évalué
+// sur la mauvaise bougie, sans trace nulle part. Ce contrôle d'identite fait
+// échouer la lecture dans ce cas ; EMPTY_VALUE est déjà traité comme « donnée
+// absente, on retente » par tous les appelants.
+bool SwVwapSeriesCurrent()
+{
+   return SwVwapCachedBarTime > 0
+          && iTime(_Symbol, _Period, 1) == SwVwapCachedBarTime;
+}
+
 double SwSessionVwapAt(const int shift)
 {
-   if(shift < 1 || shift >= ArraySize(SwVwapValue))
+   if(shift < 1 || shift >= ArraySize(SwVwapValue) || !SwVwapSeriesCurrent())
       return EMPTY_VALUE;
    return SwVwapValue[shift];
 }
 
 double SwSessionVwapCloseAt(const int shift)
 {
-   if(shift < 1 || shift >= ArraySize(SwVwapClose))
+   if(shift < 1 || shift >= ArraySize(SwVwapClose) || !SwVwapSeriesCurrent())
       return EMPTY_VALUE;
    return SwVwapClose[shift];
 }
@@ -923,6 +959,20 @@ bool SwEntryConvergence(const int direction, const int confirmationIndex,
    ArraySetAsSeries(bars, true);
    if(CopyRates(_Symbol, _Period, confirmationIndex, count, bars) != count)
    {
+      // HISTORIQUE TROP COURT contre DONNÉE PAS ENCORE PRETE. Les 104 bougies
+      // de divergence n'existent pas pour une bougie trop proche du début de
+      // l'historique : aucune relance n'y changera rien. Le signaler comme une
+      // donnée manquante posait un trou d'historique permanent à chaque passe,
+      // ce qui, avec InpMaxSignalAgeBars = 0 - expiration désactivée, donc
+      // fenêtre d'initialisation sans borne -, laissait unknownInitialStatus
+      // vrai pour toujours : PositionStateInitialized ne devenait jamais vrai,
+      // et chaque nouvelle bougie declenchait un recalcul complet de tout
+      // l'historique. C'est un refus, pas une attente.
+      if(Bars(_Symbol, _Period) < confirmationIndex + count)
+      {
+         CandidateRejection = REJECT_DATA;
+         return false;
+      }
       SwConvergenceDataFailure("historique divergence RSI", confirmationIndex, contextOnly);
       CandidateRejection = REJECT_DATA;
       return false;
@@ -1178,11 +1228,35 @@ bool PassesWickGeometry(const double dominant, const double opposite,
           && opposite / range <= InpMaxOppositeWickRatio;
 }
 
+// Pas de cotation, lu une fois par bougie au lieu d'une fois par bougie
+// EXAMINEE. SymbolInfoDouble était appelé dans huit fonctions, dont
+// EffectiveBody, évaluée pour chaque bougie de chaque figure candidate de tout
+// l'historique à chaque recalcul complet, et IsConfirmedPinBar, appelée par
+// candidat. La valeur ne bouge qu'avec les spécifications du contrat, pas en
+// cours de séance : un rafraichissement par bougie suffit, et laisse au plus
+// une bougie de retard si le courtier la modifie. Une valeur nulle ou négative
+// n'est jamais mémorisée, pour que chaque appelant garde son repli sur _Point
+// et que la lecture soit retentée.
+double SwCachedTickSize = 0.0;
+
+void SwRefreshTickSize()
+{
+   double reported = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   SwCachedTickSize = reported > 0.0 ? reported : 0.0;
+}
+
+double SwTickSize()
+{
+   if(SwCachedTickSize <= 0.0)
+      SwRefreshTickSize();
+   return SwCachedTickSize;
+}
+
 double EffectiveBody(const double body)
 {
    if(body > 0.0)
       return body;
-   double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tickSize = SwTickSize();
    return tickSize > 0.0 ? tickSize : _Point;
 }
 
@@ -1297,7 +1371,7 @@ bool FindTweezers(const int i, const double &open[], const double &high[],
                   const double &low[], const double &close[], int &direction)
 {
    direction = 0;
-   double tick = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tick = SwTickSize();
    if(tick <= 0.0)
       tick = _Point;
    if(tick <= 0.0 || high[i] <= low[i] || high[i + 1] <= low[i + 1])
@@ -1392,6 +1466,54 @@ bool FindPattern(const int i, const int rates_total,
    return false;
 }
 
+// Indice de la bougie close INVALIDE la plus récente, ou rates_total quand
+// tout l'historique chargé est sain. Les bougies d'indice strictement
+// inférieur sont donc exploitables.
+//
+// BuildSessionVwap et BuildStructuralSwings parcouraient chacun tout
+// l'historique et renvoyaient false dès la PREMIÈRE bougie aberrante
+// rencontrée. UNE bougie corrompue n'importe où dans l'historique chargé
+// supprimait donc tous les signaux de l'unite de temps, indefiniment, avec
+// pour seule trace une ligne de journal par minute : rien ne distinguait cette
+// panne définitive d'une attente de données passagère. Or les bougies plus
+// RÉCENTES que la bougie fautive sont parfaitement exploitables ; seule la
+// partie plus ancienne est perdue. Les deux séries sont désormais reconstruites
+// sur [1 ; limite - 1] au lieu d'échouer en bloc.
+//
+// Le test low <= 0 est CONSERVE : la valeur 0.0 est la sentinelle « pas
+// d'extrême » du port ZigZag, donc un instrument capable de coter zéro ou un
+// prix négatif n'est pas pris en charge par cette structure, et une lecture à
+// 0.0 reste par ailleurs le garde-fou contre un tampon non calcule.
+int SwUsableHistoryLimit(const int rates_total, const datetime &time[],
+                         const double &high[], const double &low[], const double &close[])
+{
+   for(int bar = 1; bar < rates_total; ++bar)
+      if(time[bar] <= 0 || !MathIsValidNumber(high[bar]) || !MathIsValidNumber(low[bar])
+         || !MathIsValidNumber(close[bar]) || high[bar] == EMPTY_VALUE
+         || low[bar] == EMPTY_VALUE || close[bar] == EMPTY_VALUE
+         || low[bar] <= 0.0 || high[bar] < low[bar]
+         || close[bar] < low[bar] || close[bar] > high[bar])
+      {
+         // Nommer la bougie fautive : sans elle le message ne permettait pas de
+         // distinguer une corruption d'historique d'une attente de données.
+         // Une fois par minute au plus, le balayage ayant lieu à chaque
+         // recalcul complet.
+         datetime now = TimeLocal();
+         if(!SwHistoryWarned || now - SwHistoryWarningAt >= 60 || now < SwHistoryWarningAt)
+         {
+            SwHistoryWarned = true;
+            SwHistoryWarningAt = now;
+            PrintFormat("SilentWolf : bougie %d invalide (%s) : O/H/L/C %s / %s / %s ; "
+                        + "historique exploitable limité aux %d bougies plus récentes.",
+                        bar, TimeToString(time[bar], TIME_DATE | TIME_MINUTES),
+                        DoubleToString(high[bar], _Digits), DoubleToString(low[bar], _Digits),
+                        DoubleToString(close[bar], _Digits), bar - 1);
+         }
+         return bar;
+      }
+   return rates_total;
+}
+
 // Un seul passage chronologique ; le cumul repart au début de chaque séance
 // d'ancrage, jour, semaine ou mois selon SwVwapAnchorMode. Seules les bougies
 // closes sont renseignées.
@@ -1421,16 +1543,17 @@ bool BuildSessionVwap(const int rates_total, const datetime &time[], const doubl
    long anchor = 0;
    bool anchorKnown = false;
    double priceVolume = 0.0, volume = 0.0;
-   for(int bar = rates_total - 1; bar >= 1; --bar)
+   // Seule la bougie de confirmation elle-même rend la série inutilisable : au
+   // delà, la partie récente de l'historique garde son VWAP et les bougies
+   // perdues restent à EMPTY_VALUE, donc sans signal.
+   int usableLimit = SwUsableHistoryLimit(rates_total, time, high, low, close);
+   if(usableLimit < 2)
    {
-      if(time[bar] <= 0 || !MathIsValidNumber(high[bar]) || !MathIsValidNumber(low[bar])
-         || !MathIsValidNumber(close[bar]) || high[bar] == EMPTY_VALUE
-         || low[bar] == EMPTY_VALUE || close[bar] == EMPTY_VALUE
-         || high[bar] < low[bar] || close[bar] < low[bar] || close[bar] > high[bar])
-      {
-         ReportDataIssue("données VWAP invalides");
-         return false;
-      }
+      ReportDataIssue("données VWAP invalides");
+      return false;
+   }
+   for(int bar = usableLimit - 1; bar >= 1; --bar)
+   {
       long barAnchor = SwVwapAnchorKey(time[bar], anchorMode);
       if(barAnchor < 0)
       {
@@ -1545,19 +1668,21 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
    double deviation = InpZigZagDeviation * _Point;
    double lastLowFound = 0.0, lastHighFound = 0.0;
 
-   // Phase 1 : extrêmes candidats. Seules les bougies closes participent.
-   for(int bar = rates_total - 1; bar >= 1; --bar)
+   // Une bougie corrompue borne l'historique exploitable au lieu de supprimer
+   // toute la structure : les pivots et les libérations sont reconstruits sur
+   // la partie récente, les indices perdus gardent 0 / -1, donc « pas de
+   // pivot » et « pas de libération ».
+   int usableLimit = SwUsableHistoryLimit(rates_total, time, high, low, close);
+   if(usableLimit < 2)
    {
-      if(time[bar] <= 0 || !MathIsValidNumber(high[bar]) || !MathIsValidNumber(low[bar])
-         || !MathIsValidNumber(close[bar]) || high[bar] == EMPTY_VALUE
-         || low[bar] == EMPTY_VALUE || close[bar] == EMPTY_VALUE
-         || low[bar] <= 0.0 || high[bar] < low[bar]
-         || close[bar] < low[bar] || close[bar] > high[bar])
-      {
-         ReportDataIssue("données de structure invalides");
-         return false;
-      }
-      int windowEnd = MathMin(rates_total - 1, bar + InpZigZagDepth - 1);
+      ReportDataIssue("données de structure invalides");
+      return false;
+   }
+
+   // Phase 1 : extrêmes candidats. Seules les bougies closes participent.
+   for(int bar = usableLimit - 1; bar >= 1; --bar)
+   {
+      int windowEnd = MathMin(usableLimit - 1, bar + InpZigZagDepth - 1);
       double lowest = low[bar], highest = high[bar];
       for(int w = bar + 1; w <= windowEnd; ++w)
       {
@@ -1576,7 +1701,7 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
             for(int back = 1; back <= InpZigZagBackstep; ++back)
             {
                int pos = bar + back;
-               if(pos >= rates_total)
+               if(pos >= usableLimit)
                   break;
                if(pivotLow[pos] != 0.0 && pivotLow[pos] > extremum)
                   pivotLow[pos] = 0.0;
@@ -1595,7 +1720,7 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
             for(int back = 1; back <= InpZigZagBackstep; ++back)
             {
                int pos = bar + back;
-               if(pos >= rates_total)
+               if(pos >= usableLimit)
                   break;
                if(pivotHigh[pos] != 0.0 && pivotHigh[pos] < extremum)
                   pivotHigh[pos] = 0.0;
@@ -1609,7 +1734,7 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
    int lastLowPos = -1, lastHighPos = -1;
    double lowValue = 0.0, highValue = 0.0;
    int stopBar = 1 + InpZigZagBackstep;
-   for(int bar = rates_total - 1; bar >= stopBar; --bar)
+   for(int bar = usableLimit - 1; bar >= stopBar; --bar)
    {
       switch(lookFor)
       {
@@ -1707,7 +1832,7 @@ bool FindSinglePinBar(const int i, const int rates_total,
    double range = CandleRange(i, high, low);
    if(range <= 0.0)
       return false;
-   double tick = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tick = SwTickSize();
    if(tick <= 0.0)
       tick = _Point;
    double ratioBody = EffectiveBody(body);
@@ -1822,7 +1947,7 @@ bool IsConfirmedPinBar(const int i, const int patternLength,
    double range = fusedHigh - fusedLow;
    if(range <= 0.0)
       return false;
-   double tick = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tick = SwTickSize();
    if(tick <= 0.0)
       tick = _Point;
    double ratioBody = EffectiveBody(body);
@@ -2049,6 +2174,22 @@ bool PassesMinRangeFilter(const int patternIndex, const int patternLength,
    return true;
 }
 
+// Avertissement de spread, limité à une ligne par minute : le balayage appelle
+// SwBarSpreadPoints une fois par bougie candidate.
+datetime SwSpreadWarningAt = 0;
+bool SwSpreadWarned = false;
+
+void SwWarnSpreadAnomaly(const string detail)
+{
+   datetime now = TimeLocal();
+   if(!SwSpreadWarned || now - SwSpreadWarningAt >= 60 || now < SwSpreadWarningAt)
+   {
+      SwSpreadWarned = true;
+      SwSpreadWarningAt = now;
+      Print("SilentWolf : ", detail, " ; risque calculé sans spread pour cette bougie.");
+   }
+}
+
 // Spread ENREGISTRE POUR UNE BOUGIE, en points, lu dans le tableau spread[]
 // que MT5 fournit a OnCalculate. Gratuit : aucun appel d'API, contrairement au
 // CopySpread de CalculateStopPrice.
@@ -2057,12 +2198,28 @@ bool PassesMinRangeFilter(const int patternIndex, const int patternLength,
 // spread[index] est bien la bougie index. Sans ce ArraySetAsSeries le tableau
 // serait indexe en chronologique, 0 etant la plus ancienne, et la valeur lue
 // viendrait silencieusement d'une autre bougie.
+//
+// Un spread NUL est une lecture légitime : des flux et des indices synthétiques
+// le rapportent ainsi. Un indice hors bornes ou une valeur négative, non : les
+// deux étaient ramenés à zéro sans un mot, donc un risque sous-estimé sans
+// aucune trace. Ils sont désormais signalés, une fois par minute au plus,
+// cette fonction etant appelée par bougie candidate.
 long SwBarSpreadPoints(const int &spread[], const int index, const int ratesTotal)
 {
    if(index < 0 || index >= ratesTotal || index >= ArraySize(spread))
+   {
+      SwWarnSpreadAnomaly(StringFormat("indice de spread hors bornes : %d (bougies %d, tableau %d)",
+                                       index, ratesTotal, ArraySize(spread)));
       return 0;
+   }
    int value = spread[index];
-   return value > 0 ? (long)value : 0;
+   if(value < 0)
+   {
+      SwWarnSpreadAnomaly(StringFormat("spread négatif sur la bougie %d : %d points",
+                                       index, value));
+      return 0;
+   }
+   return (long)value;
 }
 
 // Distance de risque en prix : entree-stop, plus le spread de la bougie de
@@ -2149,7 +2306,7 @@ double ContextTargetPrice(const double entry, const double stop, const int direc
       || direction * (entry - stop) <= 0.0)
       return EMPTY_VALUE;
 
-   double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tickSize = SwTickSize();
    if(!MathIsValidNumber(tickSize) || tickSize <= 0.0 || tickSize == EMPTY_VALUE)
       return EMPTY_VALUE;
 
@@ -2276,14 +2433,17 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
    // C3 : le stop est calculé ici, avant le tracé de la flèche. P1 : le
    // calcul a lieu même quand applyStopCheck est faux (panneau, RISQUE).
    double spreadPrice;
-   if(!CalculateStopPrice(confirmationIndex, patternIndex, patternLength, direction, ratesTotal,
-                          high, low, stopPrice, spreadPrice))
+   bool stopReady = CalculateStopPrice(confirmationIndex, patternIndex, patternLength,
+                                       direction, ratesTotal,
+                                       high, low, stopPrice, spreadPrice);
+   if(!stopReady)
    {
       stopPrice = EMPTY_VALUE;
-      if(!applyStopCheck)
-         return true;
-      CandidateRejection = REJECT_DATA;
-      return false;
+      if(applyStopCheck)
+      {
+         CandidateRejection = REJECT_DATA;
+         return false;
+      }
    }
 
    // C3 : contact strict compte comme invalidation. P1 : ENTRÉES uniquement.
@@ -2292,7 +2452,7 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
    // l'entrée, et le test serait degenere : le stop valant l'extrême de la
    // figure moins le tampon, low[i] <= low[i] - tampon se reduit a
    // tampon <= 0, donc tout marubozu serait rejete des que le tampon est nul.
-   if(applyStopCheck && InpRejectIfStopTouched && !marubozu)
+   if(stopReady && applyStopCheck && InpRejectIfStopTouched && !marubozu)
    {
       if(direction > 0 && low[confirmationIndex] <= stopPrice)
       {
@@ -2310,8 +2470,16 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
    // confirmation. Pour un marubozu ce serait le MÊME appel que celui déjà
    // fait plus haut sur sa propre bougie, donc une évaluation de convergence
    // entière pour rien.
-   if(applyStopCheck && !marubozu
-      && !SwEntryConvergence(direction, confirmationIndex, high, low))
+   //
+   // CE CONTRÔLE VAUT AUSSI POUR LA RECHERCHE DE SORTIE (applyStopCheck faux).
+   // Il était conditionné par applyStopCheck, qui ne concerne pourtant que le
+   // contrôle « stop déjà touché » : une SORTIE CONTRAIRE ne passait donc
+   // AUCUN filtre d'entrée - ni VWAP, ni Force Index, ni alignement EMA, ni
+   // Elder Ray, ni divergence RSI. Une simple pin bar geometrique posee sur un
+   // swing, que l'indicateur ne publierait jamais comme signal, suffisait a
+   // basculer le panneau en SORTIE CONTRAIRE et à vider ActiveSignalDirection.
+   // Une figure contraire qui n'est pas un signal ne doit pas clore un signal.
+   if(!marubozu && !SwEntryConvergence(direction, confirmationIndex, high, low))
       return false;
 
    return true;
@@ -2527,6 +2695,24 @@ bool FindDelayedStructuralSignal(const int releaseIndex, const int rates_total,
                                        high, low, close, true, true,
                                        direction, patternIndex, patternLength,
                                        patternName, unusedStop);
+      // LA FORME 2 N'EXIGE AUCUNE STRUCTURE. L'étape marubozu de
+      // FindConfirmedSignal ne tourne que lorsque les étapes 1 à 3 ont échoué,
+      // c'est-à-dire précisément quand il n'y a PAS de figure structurelle à
+      // libérer ; elle prend en plus sa direction dans le corps de la bougie,
+      // pas dans le côté libéré. Un marubozu trouvé ici ne devait donc rien a
+      // cette libération tardive : il a déjà été publié comme signal normal sur
+      // sa propre bougie, et le marqueur bleu était posé sur l'extrême
+      // structurel - donc une marque haussière sous un SOMMET des que les deux
+      // sens divergeaient. Cette recherche ne doit decrire que la forme 1,
+      // seule à dépendre du swing.
+      if(found && patternName == "Marubozu")
+      {
+         found = false;
+         direction = 0;
+         patternIndex = -1;
+         patternLength = 0;
+         patternName = "";
+      }
       HistoricalSignalGapIndex = savedGap;
       SignalReadFailureSerial = savedReadFailures;
       IndicatorDataPending = savedPending;
@@ -2620,7 +2806,7 @@ double EstimateLoss(const double entryPrice, const double stopPrice,
                     const int direction, const long spreadPoints)
 {
    double minimumVolume = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
-   double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tickSize = SwTickSize();
    double tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
    if(tickValue <= 0.0)
       tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
@@ -2641,7 +2827,7 @@ double EstimateProfit(const double entryPrice, const double targetPrice,
                       const int direction)
 {
    double minimumVolume = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
-   double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tickSize = SwTickSize();
    double tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_PROFIT);
    if(tickValue <= 0.0)
       tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
@@ -2809,7 +2995,7 @@ const string AutoLiquidityPrefix = "SilentWolfAutoLiquidityForex_";
 
 double AdaptiveArrowOffset(const double candleRange)
 {
-   double tick = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tick = SwTickSize();
    if(tick <= 0.0)
       tick = _Point;
    return MathMax(tick, MathMax(0.0, candleRange) * InpArrowOffsetRangeRatio);
@@ -2822,25 +3008,49 @@ double AdaptiveArrowOffset(const double candleRange)
 // sur la bougie d'AVANT lui, qui n'appartient pas au signal, alors que le
 // README et la recherche de signal disent l'un et l'autre que la figure est
 // le marubozu lui-meme. L'indice est desormais transmis, plus devine.
-void UpdatePatternArrow(const int signal, const int patternOffset, const int length,
-                        const int direction, const int rates_total,
-                        const datetime &time[], const double &high[], const double &low[])
+//
+// Point d'ancrage de la flèche : l'extrême de la FIGURE, et le prix decale d'un
+// cran adaptatif. Les DEUX ecritures en dependent - l'objet graphique et le
+// tampon cache -, et elles divergeaient : l'objet se posait sur l'extrême de la
+// figure, le tampon sur la bougie de CONFIRMATION, avec son propre décalage
+// calcule sur l'amplitude de cette bougie-la. Pour toute forme 1, et plus
+// encore pour une figure fusionnée de deux bougies, les deux ne designaient
+// donc ni la même bougie ni le même prix : un lecteur du tampon lisait autre
+// chose que ce que le graphique montrait. Source unique désormais.
+bool SwPatternArrowAnchor(const int signal, const int patternOffset, const int length,
+                          const int direction, const int rates_total,
+                          const double &high[], const double &low[],
+                          int &arrowIndex, double &arrowPrice)
 {
-   string name = "SilentWolfPatternArrowForex";
+   arrowIndex = -1;
+   arrowPrice = EMPTY_VALUE;
    int last = signal + patternOffset + length - 1;
    if(signal < 1 || patternOffset < 0 || length < 1 || last >= rates_total
       || direction == 0)
-   {
-      ObjectDelete(0, name);
-      return;
-   }
+      return false;
    int extremum = signal + patternOffset;
    for(int i = extremum + 1; i <= last; ++i)
       if(direction > 0 ? low[i] < low[extremum] : high[i] > high[extremum])
          extremum = i;
    double offset = AdaptiveArrowOffset(high[extremum] - low[extremum]);
-   double price = direction > 0 ? low[extremum] - offset
-                                : high[extremum] + offset;
+   arrowIndex = extremum;
+   arrowPrice = direction > 0 ? low[extremum] - offset : high[extremum] + offset;
+   return true;
+}
+
+void UpdatePatternArrow(const int signal, const int patternOffset, const int length,
+                        const int direction, const int rates_total,
+                        const datetime &time[], const double &high[], const double &low[])
+{
+   string name = "SilentWolfPatternArrowForex";
+   int extremum;
+   double price;
+   if(!SwPatternArrowAnchor(signal, patternOffset, length, direction, rates_total,
+                            high, low, extremum, price))
+   {
+      ObjectDelete(0, name);
+      return;
+   }
    if(ObjectFind(0, name) < 0 && !ObjectCreate(0, name, OBJ_ARROW, 0, time[extremum], price))
    {
       Print("SilentWolf : impossible de créer la flèche du pattern : ", GetLastError());
@@ -2940,11 +3150,24 @@ string SignalStatus(const int signalIndex, const int direction, const double ent
    if(stop == EMPTY_VALUE || !MathIsValidNumber(stop)
       || !MathIsValidNumber(entry) || direction * (entry - stop) <= 0.0)
       return "n/d (STOP)";
-   // Bid OHLC and candle spread cannot reconstruct the intrabar Ask path.
-   if(direction < 0) return "n/d (ASK)";
+   int maxSignalAgeBars = EffectiveMaxSignalAgeBars();
+   // Bid OHLC and candle spread cannot reconstruct the intrabar Ask path : ni
+   // le stop ni le TP d'une VENTE ne sont décidables à partir d'un graphique
+   // Bid. L'EXPIRATION PAR AGE, elle, ne depend que d'un compte de bougies :
+   // elle vaut pour les deux sens. Sans elle, une vente ne quittait jamais
+   // « n/d (ASK) », statut que SignalCanBeTracked tient pour suivable :
+   // InpMaxSignalAgeBars ne l'expirait donc jamais, aucune vente n'affichait
+   // PERIME, et HasOppositeExit rebalayait à chaque bougie un intervalle qui
+   // grandissait sans fin. Le seuil est celui de la boucle acheteuse, dont
+   // l'age maximal atteint vaut signalIndex - 1.
+   if(direction < 0)
+   {
+      if(maxSignalAgeBars > 0 && signalIndex - 1 > maxSignalAgeBars)
+         return "PÉRIMÉ";
+      return "n/d (ASK)";
+   }
    bool hasTp1 = tp1 != EMPTY_VALUE && MathIsValidNumber(tp1)
                  && direction * (tp1 - entry) > 0.0;
-   int maxSignalAgeBars = EffectiveMaxSignalAgeBars();
    for(int bar = signalIndex - 1; bar >= 0; --bar)
    {
       int age = signalIndex - bar - (bar == 0 ? 1 : 0);
@@ -2972,11 +3195,51 @@ bool SignalCanBeTracked(const string status)
    return SignalIsActive(status) || status == "n/d (ASK)";
 }
 
-bool HasOppositeExit(const int signalIndex, const int direction, const int ratesTotal,
+// Mémoire de la dernière recherche de sortie contraire. Sans elle, cette
+// fonction rebalayait A CHAQUE BOUGIE tout l'intervalle qui suit le signal
+// affiche, et relancait pour chacune de ses bougies une recherche de figure
+// complète - filtres d'entrée compris depuis la correction du chemin de
+// sortie - alors que seules les bougies nouvellement closes peuvent changer le
+// résultat, et qu'une sortie déjà trouvee ne disparaît pas. La clé est l'HEURE
+// du signal, pas son indice, qui glisse d'un cran à chaque bougie.
+datetime OppositeExitSignalTime = 0;
+int OppositeExitSignalDirection = 0;
+datetime OppositeExitScannedBar = 0;
+bool OppositeExitFound = false;
+
+void ResetOppositeExitCache()
+{
+   OppositeExitSignalTime = 0;
+   OppositeExitSignalDirection = 0;
+   OppositeExitScannedBar = 0;
+   OppositeExitFound = false;
+}
+
+bool HasOppositeExit(const int signalIndex, const datetime signalTime,
+                     const int direction, const int ratesTotal,
                      const datetime &time[], const double &open[], const double &high[],
                      const double &low[], const double &close[])
 {
-   for(int bar = signalIndex - 1; bar >= 1; --bar)
+   if(signalTime != OppositeExitSignalTime || direction != OppositeExitSignalDirection)
+   {
+      OppositeExitSignalTime = signalTime;
+      OppositeExitSignalDirection = direction;
+      OppositeExitScannedBar = 0;
+      OppositeExitFound = false;
+   }
+   if(OppositeExitFound)
+      return true;
+   int oldestToScan = signalIndex - 1;
+   if(OppositeExitScannedBar > 0)
+   {
+      // Reprendre juste après la bougie la plus récente déjà examinee. Une
+      // bougie disparue de l'historique rend iBarShift négatif : on rebalaie
+      // alors tout, ce qui est le choix prudent.
+      int alreadyScanned = iBarShift(_Symbol, _Period, OppositeExitScannedBar, true);
+      if(alreadyScanned >= 1 && alreadyScanned - 1 < oldestToScan)
+         oldestToScan = alreadyScanned - 1;
+   }
+   for(int bar = oldestToScan; bar >= 1; --bar)
    {
       int exitDirection, patternIndex, patternLength;
       string patternName;
@@ -2985,8 +3248,15 @@ bool HasOppositeExit(const int signalIndex, const int direction, const int rates
                              false, false,
                              exitDirection, patternIndex, patternLength, patternName, stop)
          && exitDirection != direction)
+      {
+         OppositeExitFound = true;
          return true;
+      }
    }
+   // Rien trouvé : retenir jusqu'ou le balayage est alle, pour que la passe
+   // suivante n'examine que les bougies closes depuis.
+   if(ratesTotal > 1)
+      OppositeExitScannedBar = time[1];
    return false;
 }
 
@@ -3400,8 +3670,28 @@ int OnInit()
       || InpMarubozuBodyRatio <= 0.0 || InpMarubozuBodyRatio > 1.0
       || InpMarubozuWickRatio < 0.0 || InpMarubozuWickRatio > 1.0
       // A1 : validation des nouveaux inputs, même mécanisme que les autres.
-       || InpInsideBarMaxRatio <= 0.0)
+      // La borne haute manquait : au-dela de 1 le rapport ne contraint plus
+      // rien, puisque IsInsideBar exige déjà une inclusion stricte.
+       || InpInsideBarMaxRatio <= 0.0 || InpInsideBarMaxRatio > 1.0)
       return INIT_PARAMETERS_INCORRECT;
+
+   // Les trois réglages ZigZag n'étaient contrôlés QUE dans
+   // BuildStructuralSwings, qui se borne à renvoyer false. Une combinaison
+   // invalide - dégroupement >= profondeur est la plus facile à produire,
+   // c'est le reglage qu'on augmente - ne faisait donc pas échouer
+   // l'initialisation : la structure restait introuvable pour toujours, donc
+   // AUCUN signal de forme 1, avec pour seule trace une ligne de journal par
+   // minute. Tous les autres réglages de géométrie refusent l'initialisation ;
+   // ceux-la le font désormais aussi. Le contrôle d'execution reste en place.
+   if(InpZigZagDepth < 2 || InpZigZagDeviation < 0 || InpZigZagBackstep < 0
+      || InpZigZagBackstep >= InpZigZagDepth)
+   {
+      Print("Paramètres ZigZag invalides : profondeur=", InpZigZagDepth,
+            ", déviation=", InpZigZagDeviation,
+            ", dégroupement=", InpZigZagBackstep,
+            " : profondeur >= 2, déviation >= 0, et dégroupement entre 0 et profondeur - 1.");
+      return INIT_PARAMETERS_INCORRECT;
+   }
 
    if(InpElderEmaPeriod < 1 || InpElderEmaPeriod > 10000)
    {
@@ -3581,6 +3871,10 @@ int OnCalculate(const int rates_total, const int prev_calculated,
 
    bool firstCalculation = LastBarTime == 0;
    bool newBar = !firstCalculation && time[0] != LastBarTime;
+   // Pas de cotation relu une fois par bougie, et non une fois par bougie
+   // examinee : la valeur ne bouge qu'avec les spécifications du contrat.
+   if(firstCalculation || newBar)
+      SwRefreshTickSize();
    bool missedBars = false;
    // L'alerte reste armée si des données manquent.
    if(newBar)
@@ -3668,10 +3962,20 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    else
    {
       // Effacer aussi la flèche précédente si elle est hors de la plage rescannée.
+      // Elle se pose sur l'extrême de la FIGURE et non sur la bougie du signal :
+      // toute la plage de la figure précédente est effacée, sinon une valeur
+      // périmée subsistait dans le tampon à l'ancien emplacement.
       if(!InpInternalBufferOnly && previousShift >= 0 && previousShift < rates_total)
       {
-         BullishBuffer[previousShift] = EMPTY_VALUE;
-         BearishBuffer[previousShift] = EMPTY_VALUE;
+         int previousFigureLength = previousPatternLength > 0 ? previousPatternLength : 1;
+         int previousLast = MathMin(rates_total - 1,
+                                    previousShift + previousPatternOffset
+                                    + previousFigureLength - 1);
+         for(int index = previousShift; index <= previousLast; ++index)
+         {
+            BullishBuffer[index] = EMPTY_VALUE;
+            BearishBuffer[index] = EMPTY_VALUE;
+         }
       }
       // Seul le dernier signal est publié ; le nouvel emplacement et sa
       // barre précédente suffisent en plus de previousShift ci-dessus.
@@ -3711,6 +4015,9 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    int latestSignalIndex = -1;
    if(fullRecalculation)
    {
+      // L'historique a pu être révisé : la mémoire de sortie contraire, qui
+      // suppose un historique stable, est jetee.
+      ResetOppositeExitCache();
       ArrayInitialize(RejectedByReason, 0);
       FoundPatternCount = 0;
       AcceptedSignalCount = 0;
@@ -3835,7 +4142,8 @@ int OnCalculate(const int rates_total, const int prev_calculated,
          }
          bool oppositeExit = false;
          if(initializeCandidate && SignalCanBeTracked(candidateStatus))
-            oppositeExit = HasOppositeExit(i, direction, rates_total, time, open, high, low, close);
+            oppositeExit = HasOppositeExit(i, time[i], direction, rates_total,
+                                           time, open, high, low, close);
          bool unknownExit = HistoricalSignalGapIndex > 0 && HistoricalSignalGapIndex < i;
          bool unknownStatus = StringFind(candidateStatus, "n/d (") == 0
                               && candidateStatus != "n/d (ASK)";
@@ -3914,7 +4222,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
                            : "n/d (HISTORIQUE)";
       if(SignalCanBeTracked(LatestSignalStatus))
       {
-         if(HasOppositeExit(latestSignalIndex, LatestSignalDirection, rates_total,
+         if(HasOppositeExit(latestSignalIndex, LatestSignalTime, LatestSignalDirection, rates_total,
                             time, open, high, low, close))
             LatestSignalStatus = "SORTIE CONTRAIRE";
          else if(HistoricalSignalGapIndex > 0 && HistoricalSignalGapIndex < latestSignalIndex)
@@ -4062,14 +4370,21 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       }
    }
 
+   // Le tampon caché est écrit LÀ OÙ LA FLÈCHE EST TRACÉE, par le même calcul :
+   // il décrivait jusqu'ici la bougie de confirmation, pas la figure.
    if(latestSignalIndex >= 1 && !InpInternalBufferOnly)
    {
-      if(LatestSignalDirection > 0)
-         BullishBuffer[latestSignalIndex] = low[latestSignalIndex]
-                                            - AdaptiveArrowOffset(high[latestSignalIndex] - low[latestSignalIndex]);
-      else
-         BearishBuffer[latestSignalIndex] = high[latestSignalIndex]
-                                            + AdaptiveArrowOffset(high[latestSignalIndex] - low[latestSignalIndex]);
+      int arrowIndex;
+      double arrowPrice;
+      if(SwPatternArrowAnchor(latestSignalIndex, LatestPatternOffset, LatestPatternLength,
+                              LatestSignalDirection, rates_total, high, low,
+                              arrowIndex, arrowPrice))
+      {
+         if(LatestSignalDirection > 0)
+            BullishBuffer[arrowIndex] = arrowPrice;
+         else
+            BearishBuffer[arrowIndex] = arrowPrice;
+      }
    }
 
    // C-R1 : consommation de l'armement quand la passe s'achève sans alerte

@@ -406,10 +406,16 @@ bool EnqueueMultiAlert(const string message)
    return true;
 }
 
+// Le préfixe testé doit être CELUI QUE LE MESSAGE PORTE. « EMA : » ne
+// correspondait à aucun message : SwReadEmaAlertSignal produit
+// « EMA alignées + marubozu : … ». Les alertes EMA échappaient donc au filtre
+// de péremption, et une alerte restée quinze minutes dans la file - terminal
+// fermé, verrou indisponible - était tout de même envoyée, pour une bougie
+// close depuis longtemps.
 bool MultiAlertOldQueuedMessage(const string message, const datetime serverNow)
 {
    if(serverNow <= 0 || (StringFind(message, "ENTRÉE ") != 0 && StringFind(message, "SORTIE ") != 0
-                         && StringFind(message, "EMA : ") != 0))
+                         && StringFind(message, "EMA alignées") != 0))
       return false;
    string marker = ", clôture ";
    int position = StringFind(message, marker);
@@ -611,22 +617,117 @@ string MultiAlertResumeLegacyKey(const ENUM_TIMEFRAMES period, const string fiel
                        (int)period, field);
 }
 
+bool MultiAlertRestoreSentMarkers();
+
+// Clé du magasin COMMUN des marqueurs d'envoi, distincte de celle du
+// checkpoint : sans un nom propre, la reprise d'un graphique dont les curseurs
+// n'existent pas encore aurait pris ce marqueur pour le sien et cherché sous la
+// clé partagée des champs qui ne s'y trouvent pas.
+//
+// Le préfixe est « ack » et non « sent » : l'ancien checkpoint partagé nommait
+// déjà deux de ses cinq champs « sententry » et « sentexit », si bien qu'un
+// préfixe « sent » aurait désigné EXACTEMENT les mêmes variables globales que
+// lui. Les deux magasins choisissent leur copie avec des marqueurs différents ;
+// ils se seraient écrit l'un sur l'autre pendant toute la migration.
+string MultiAlertSentKey(const ENUM_TIMEFRAMES period, const string field)
+{
+   return MultiAlertResumeKey(period, "ack" + field);
+}
+
+bool MultiAlertValidCursor(const double value)
+{
+   return MathIsValidNumber(value) && value >= 0 && value <= 32503680000.0
+          && MathFloor(value) == value;
+}
+
+// Choisit la copie à écrire - l'inverse de celle que le marqueur désigne - et
+// rend le suffixe de la copie ACTIVE, pour la relire avant de fusionner.
+bool MultiAlertCheckpointSlot(const string marker, int &writeSlot, string &activeSuffix)
+{
+   writeSlot = 0;
+   activeSuffix = "";
+   if(!GlobalVariableCheck(marker))
+      return true;
+   double activeSlot;
+   if(!GlobalVariableGet(marker, activeSlot) || !MathIsValidNumber(activeSlot)
+      || (activeSlot != 0.0 && activeSlot != 1.0))
+   {
+      Print("SilentWolf : marqueur de checkpoint invalide : ", GetLastError());
+      return false;
+   }
+   writeSlot = activeSlot == 0.0 ? 1 : 0;
+   activeSuffix = IntegerToString((int)activeSlot);
+   return true;
+}
+
+// LE CHECKPOINT APPARTIENT AU GRAPHIQUE, LES MARQUEURS D'ENVOI SONT COMMUNS.
+//
+// Les cinq valeurs étaient écrites sous une clé volontairement indépendante du
+// graphique, pour qu'une bougie déjà alertée le reste après un redémarrage.
+// Mais chaque instance y écrivait SES valeurs par-dessus celles de l'autre :
+// avec deux graphiques du même symbole, la reprise repartait de l'état d'un
+// graphique arbitraire, et celui dont le curseur était le moins avancé perdait
+// ses bougies en attente - des alertes simplement jamais émises, sans aucune
+// trace.
+//
+// Un curseur décrit la progression d'UNE instance, et il n'est pas fusionnable
+// par valeur : la même instance se relit elle-même à chaque sauvegarde, si bien
+// que prendre « la plus ancienne » ressusciterait indéfiniment son état
+// précédent. Les curseurs passent donc sous la clé qui porte _Period, stable
+// d'un redémarrage à l'autre au contraire d'un identifiant de graphique. Deux
+// graphiques du MÊME symbole ET de la MÊME unité de temps les partagent encore :
+// c'est le seul cas restant, et il n'est pas pire qu'avant.
+//
+// Les marqueurs d'envoi, eux, ne font que croître : le maximum est à la fois
+// commun à tous les graphiques et compatible avec une réécriture par la même
+// instance. Ils restent donc partagés, dans un magasin à part, et la fusion les
+// reporte dans l'état en mémoire - ce qui étouffe aussi le doublon entre deux
+// graphiques ouverts en même temps, pas seulement après un redémarrage.
 bool SaveMultiAlertsCheckpoint()
 {
    if(ArraySize(MultiAlertStates) == 0)
       return true;
-   string marker = MultiAlertResumeKey(PERIOD_CURRENT, "checkpoint");
+   string marker = MultiAlertResumePeriodKey(PERIOD_CURRENT, "checkpoint");
    int slot = 0;
-   if(GlobalVariableCheck(marker))
+   string unusedActive = "";
+   if(!MultiAlertCheckpointSlot(marker, slot, unusedActive))
+      return false;
+   string sentMarker = MultiAlertResumeKey(PERIOD_CURRENT, "sentcheckpoint");
+   int sentSlot = 0;
+   string sentActive = "";
+   if(!MultiAlertCheckpointSlot(sentMarker, sentSlot, sentActive))
+      return false;
+   string sentSuffix = IntegerToString(sentSlot);
+   // Fusion des marqueurs d'envoi avant l'écriture du checkpoint, pour que les
+   // deux décrivent le même état.
+   string sentFields[] = {"entry", "exit"};
+   for(int i = 0; i < ArraySize(MultiAlertStates); ++i)
    {
-      double activeSlot;
-      if(!GlobalVariableGet(marker, activeSlot) || !MathIsValidNumber(activeSlot)
-         || (activeSlot != 0.0 && activeSlot != 1.0))
+      double sent[2];
+      sent[0] = (double)MultiAlertStates[i].lastEntryAlertBar;
+      sent[1] = (double)MultiAlertStates[i].lastExitAlertBar;
+      for(int j = 0; j < 2; ++j)
       {
-         Print("SilentWolf : marqueur de checkpoint invalide : ", GetLastError());
-         return false;
+         double stored;
+         if(sentActive != ""
+            && GlobalVariableGet(MultiAlertSentKey(MultiAlertStates[i].timeframe,
+                                                   sentFields[j] + sentActive), stored)
+            && MultiAlertValidCursor(stored) && stored > sent[j])
+            sent[j] = stored;
+         if(GlobalVariableSet(MultiAlertSentKey(MultiAlertStates[i].timeframe,
+                                                sentFields[j] + sentSuffix), sent[j]) == 0)
+         {
+            Print("SilentWolf : sauvegarde des alertes impossible : ", GetLastError());
+            return false;
+         }
       }
-      slot = activeSlot == 0.0 ? 1 : 0;
+      MultiAlertStates[i].lastEntryAlertBar = (datetime)sent[0];
+      MultiAlertStates[i].lastExitAlertBar = (datetime)sent[1];
+   }
+   if(GlobalVariableSet(sentMarker, (double)sentSlot) == 0)
+   {
+      Print("SilentWolf : validation de la sauvegarde des alertes impossible : ", GetLastError());
+      return false;
    }
    string fields[] = {"observed", "entry", "exit", "sententry", "sentexit"};
    string suffix = IntegerToString(slot);
@@ -639,7 +740,8 @@ bool SaveMultiAlertsCheckpoint()
       values[3] = (double)MultiAlertStates[i].lastEntryAlertBar;
       values[4] = (double)MultiAlertStates[i].lastExitAlertBar;
       for(int j = 0; j < 5; ++j)
-         if(GlobalVariableSet(MultiAlertResumeKey(MultiAlertStates[i].timeframe, fields[j] + suffix),
+         if(GlobalVariableSet(MultiAlertResumePeriodKey(MultiAlertStates[i].timeframe,
+                                                        fields[j] + suffix),
                               values[j]) == 0)
          {
             Print("SilentWolf : sauvegarde des alertes impossible : ", GetLastError());
@@ -658,9 +760,6 @@ bool SaveMultiAlertsCheckpoint()
    legacyMarker = MultiAlertResumePeriodKey(PERIOD_CURRENT, "saved");
    if(GlobalVariableCheck(legacyMarker))
       GlobalVariableDel(legacyMarker);
-   legacyMarker = MultiAlertResumePeriodKey(PERIOD_CURRENT, "checkpoint");
-   if(GlobalVariableCheck(legacyMarker))
-      GlobalVariableDel(legacyMarker);
    legacyMarker = MultiAlertResumeLegacyKey(PERIOD_CURRENT, "saved");
    if(GlobalVariableCheck(legacyMarker))
       GlobalVariableDel(legacyMarker);
@@ -672,16 +771,20 @@ bool SaveMultiAlertsCheckpoint()
 
 bool RestoreMultiAlertsCheckpoint()
 {
-   string marker = MultiAlertResumeKey(PERIOD_CURRENT, "checkpoint");
+   // La clé par graphique d'abord ; la clé partagée et la clé historique
+   // ensuite, pour qu'une installation existante reprenne ses curseurs au lieu
+   // de repartir de zéro. Le marqueur partagé « checkpoint » n'est plus écrit,
+   // il n'est plus que lu, le temps de la migration.
+   string marker = MultiAlertResumePeriodKey(PERIOD_CURRENT, "checkpoint");
    string suffix = "";
    bool useLegacyKey = false;
-   bool usePeriodKey = false;
+   bool useSharedKey = false;
    bool hasCheckpoint = GlobalVariableCheck(marker);
    if(!hasCheckpoint)
    {
-      marker = MultiAlertResumePeriodKey(PERIOD_CURRENT, "checkpoint");
+      marker = MultiAlertResumeKey(PERIOD_CURRENT, "checkpoint");
       hasCheckpoint = GlobalVariableCheck(marker);
-      usePeriodKey = hasCheckpoint;
+      useSharedKey = hasCheckpoint;
    }
    if(!hasCheckpoint)
    {
@@ -702,18 +805,19 @@ bool RestoreMultiAlertsCheckpoint()
    }
    else
    {
-      marker = MultiAlertResumeKey(PERIOD_CURRENT, "saved");
+      marker = MultiAlertResumePeriodKey(PERIOD_CURRENT, "saved");
       if(!GlobalVariableCheck(marker))
       {
-         marker = MultiAlertResumePeriodKey(PERIOD_CURRENT, "saved");
-         usePeriodKey = GlobalVariableCheck(marker);
+         marker = MultiAlertResumeKey(PERIOD_CURRENT, "saved");
+         useSharedKey = GlobalVariableCheck(marker);
       }
       if(!GlobalVariableCheck(marker))
       {
          marker = MultiAlertResumeLegacyKey(PERIOD_CURRENT, "saved");
          if(!GlobalVariableCheck(marker))
-            return true;
+            return MultiAlertRestoreSentMarkers();
          useLegacyKey = true;
+         useSharedKey = false;
       }
       double saved;
       if(!GlobalVariableGet(marker, saved) || !MathIsValidNumber(saved) || saved <= 0)
@@ -731,14 +835,12 @@ bool RestoreMultiAlertsCheckpoint()
          string stateKey = useLegacyKey
                            ? MultiAlertResumeLegacyKey(MultiAlertStates[i].timeframe,
                                                        fields[j] + suffix)
-                           : usePeriodKey
-                           ? MultiAlertResumePeriodKey(MultiAlertStates[i].timeframe,
-                                                       fields[j] + suffix)
-                           : MultiAlertResumeKey(MultiAlertStates[i].timeframe,
-                                                 fields[j] + suffix);
-         if(!GlobalVariableGet(stateKey, values[j])
-            || !MathIsValidNumber(values[j]) || values[j] < 0
-            || values[j] > 32503680000.0 || MathFloor(values[j]) != values[j])
+                           : useSharedKey
+                           ? MultiAlertResumeKey(MultiAlertStates[i].timeframe,
+                                                 fields[j] + suffix)
+                           : MultiAlertResumePeriodKey(MultiAlertStates[i].timeframe,
+                                                       fields[j] + suffix);
+         if(!GlobalVariableGet(stateKey, values[j]) || !MultiAlertValidCursor(values[j]))
          {
             Print("SilentWolf : checkpoint incomplet ou invalide : ", GetLastError());
             return false;
@@ -749,6 +851,43 @@ bool RestoreMultiAlertsCheckpoint()
       MultiAlertStates[i].pendingExitBar = (datetime)values[2];
       MultiAlertStates[i].lastEntryAlertBar = (datetime)values[3];
       MultiAlertStates[i].lastExitAlertBar = (datetime)values[4];
+   }
+   return MultiAlertRestoreSentMarkers();
+}
+
+// Relève les marqueurs d'envoi depuis le magasin COMMUN : une bougie alertée
+// par un autre graphique du même symbole ne doit pas l'être à nouveau. Ne fait
+// que monter, jamais descendre : un marqueur absent ou plus ancien ne retire
+// rien à ce que ce graphique sait déjà.
+bool MultiAlertRestoreSentMarkers()
+{
+   string marker = MultiAlertResumeKey(PERIOD_CURRENT, "sentcheckpoint");
+   if(!GlobalVariableCheck(marker))
+      return true;
+   double activeSlot;
+   if(!GlobalVariableGet(marker, activeSlot) || !MathIsValidNumber(activeSlot)
+      || (activeSlot != 0.0 && activeSlot != 1.0))
+   {
+      Print("SilentWolf : lecture des marqueurs d'envoi impossible : ", GetLastError());
+      return false;
+   }
+   string suffix = IntegerToString((int)activeSlot);
+   string sentFields[] = {"entry", "exit"};
+   for(int i = 0; i < ArraySize(MultiAlertStates); ++i)
+   {
+      double stored[2];
+      for(int j = 0; j < 2; ++j)
+         if(!GlobalVariableGet(MultiAlertSentKey(MultiAlertStates[i].timeframe,
+                                                 sentFields[j] + suffix), stored[j])
+            || !MultiAlertValidCursor(stored[j]))
+         {
+            Print("SilentWolf : marqueurs d'envoi incomplets ou invalides : ", GetLastError());
+            return false;
+         }
+      if((datetime)stored[0] > MultiAlertStates[i].lastEntryAlertBar)
+         MultiAlertStates[i].lastEntryAlertBar = (datetime)stored[0];
+      if((datetime)stored[1] > MultiAlertStates[i].lastExitAlertBar)
+         MultiAlertStates[i].lastExitAlertBar = (datetime)stored[1];
    }
    return true;
 }

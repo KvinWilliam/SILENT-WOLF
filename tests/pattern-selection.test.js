@@ -131,8 +131,13 @@ for (const path of [
   assert.match(source,
     /if\(!marubozu\s*\n\s*&& \(!IsFollowThroughCandle\(confirmationIndex, direction, open, high, low, close\)\s*\n\s*\|\| !IsHaramiConfirmationBreakout\(/,
     "follow-through et cassure ne s'appliquent pas au marubozu");
-  assert.match(source, /if\(applyStopCheck && InpRejectIfStopTouched && !marubozu\)/,
+  assert.match(source, /if\(stopReady && applyStopCheck && InpRejectIfStopTouched && !marubozu\)/,
     "le contrôle du stop touché ne s'applique pas au marubozu");
+  // Le stop est désormais calculé sans faire échouer la recherche de SORTIE :
+  // applyStopCheck faux garde stopPrice à EMPTY_VALUE et poursuit jusqu'aux
+  // filtres d'entrée, au lieu de renvoyer true sans rien vérifier.
+  assert.match(source, /if\(!stopReady\)\n   \{\n      stopPrice = EMPTY_VALUE;\n      if\(applyStopCheck\)/,
+    "un stop incalculable ne clôt la recherche que pour une ENTRÉE");
 
   let patternCode = extract(source, "FindPattern")
     .replace(/bool FindPattern\([\s\S]*?\)\n\{/,
@@ -159,6 +164,7 @@ for (const path of [
     InpHaramiCrossMaxBodyRatio: 0.1,
     MathAbs: Math.abs, MathMin: Math.min, MathMax: Math.max,
     SymbolInfoDouble: () => 0.1, SYMBOL_TRADE_TICK_SIZE: 1, _Symbol: "X", _Point: 0.1,
+    SwTickSize: () => 0.1,
     PassesWickGeometry: () => true,
   });
   vm.runInContext(pinCode, context);
@@ -216,7 +222,8 @@ for (const path of [
       "function FindTweezers(i, open, high, low, close)\n{ let direction;")
     .replace("return direction != 0;", "return direction;")
     .replace(/\b(?:bool|int|string|double)\s+/g, "let ");
-  Object.assign(context, { SymbolInfoDouble: () => 0.1, SYMBOL_TRADE_TICK_SIZE: 1, _Symbol: "X", _Point: 0.1 });
+  Object.assign(context, { SymbolInfoDouble: () => 0.1, SYMBOL_TRADE_TICK_SIZE: 1, _Symbol: "X", _Point: 0.1,
+    SwTickSize: () => 0.1 });
   vm.runInContext(tweezerCode, context);
   assert.equal(context.FindTweezers(1, [0, 2, 4], [0, 5, 5], [0, 1, 1.05], [0, 4, 2]), 1);
   assert.equal(context.FindTweezers(1, [0, 4, 2], [0, 5, 5.05], [0, 1, 1], [0, 2, 4]), -1);
@@ -281,8 +288,10 @@ for (const path of [
   // qu'aux autres formes.
   assert.match(candidateCode,
     /if\(!SwEntryConvergence\(direction, patternIndex, high, low\)\)/);
+  // Le second passage ne dépend QUE de !marubozu : il s'applique aussi à la
+  // recherche de sortie contraire, qui sinon ne passait aucun filtre d'entrée.
   assert.match(candidateCode,
-    /if\(applyStopCheck && !marubozu\s*\n\s*&& !SwEntryConvergence\(direction, confirmationIndex, high, low\)\)/);
+    /if\(!marubozu && !SwEntryConvergence\(direction, confirmationIndex, high, low\)\)/);
   // La deuxième forme ne passe par aucun contrôle de swing structurel.
   const findCode = extract(source, "FindConfirmedSignal");
   const marubozuBranch = findCode.slice(findCode.indexOf("int marubozuDirection = 0;"));

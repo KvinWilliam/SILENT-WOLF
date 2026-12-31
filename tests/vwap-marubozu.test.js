@@ -49,8 +49,11 @@ function vwapContext(source) {
   const code = [
     extract(source, "SwVwapAnchorMode"),
     extract(source, "SwVwapAnchorKey"),
+    extract(source, "SwUsableHistoryLimit"),
     extract(source, "BuildSessionVwap"),
   ].join("\n")
+    .replace(/int SwUsableHistoryLimit\([\s\S]*?\)\n\{/,
+      "function SwUsableHistoryLimit(rates_total, time, high, low, close)\n{")
     .replace("int SwVwapAnchorMode()", "function SwVwapAnchorMode()")
     .replace(/long SwVwapAnchorKey\([^)]*\)/, "function SwVwapAnchorKey(barTime, mode)")
     .replace(/bool BuildSessionVwap\([\s\S]*?\)\n\{/,
@@ -82,7 +85,12 @@ function vwapContext(source) {
       return true;
     },
     issues: [],
+    prints: [],
     ReportDataIssue: context => c.issues.push(context),
+    PrintFormat: (...args) => c.prints.push(args),
+    TimeLocal: () => 0, SwHistoryWarningAt: 0, SwHistoryWarned: false,
+    TimeToString: value => String(value), DoubleToString: value => String(value),
+    _Digits: 2, TIME_DATE: 1, TIME_MINUTES: 2,
     ArraySize: value => value.length,
     ArrayResize: (value, size) => { value.length = size; return size; },
     ArrayInitialize: (value, fill) => { value.fill(fill); return value.length; },
@@ -142,20 +150,54 @@ for (const path of [
     assert.equal(c.BuildSessionVwap(5, time, high, low, close, noVolume, false), true);
     assert.notEqual(c.SwVwapValue[2], -1, "a new closed candle also rebuilds the series");
 
-    // Données incohérentes : échec signalé, pas de VWAP inventé.
+    // Données incohérentes : UNE bougie aberrante BORNE l'historique exploitable
+    // au lieu de supprimer tout le VWAP de l'unité de temps. La bougie fautive
+    // et tout ce qui est plus ancien restent à EMPTY_VALUE, donc sans signal ;
+    // les bougies plus récentes gardent leur VWAP. Avant, une seule bougie
+    // corrompue n'importe où faisait renvoyer false indéfiniment, et le filtre
+    // VWAP étant obligatoire, plus aucun signal n'était publié.
     for (const broken of [
       { field: "high", value: 7 },
       { field: "close", value: 50 },
       { field: "time", value: 0 },
+      { field: "low", value: 0 },
     ]) {
       const series = { time: [...time], high: [...high], low: [...low], close: [...close] };
       series[broken.field][2] = broken.value;
       c.SwVwapCachedBarTime = 0;
       c.issues = [];
+      c.prints = [];
+      c.SwHistoryWarned = false;
       assert.equal(c.BuildSessionVwap(5, series.time, series.high, series.low,
-        series.close, volume, true), false, `invalid ${broken.field} must not produce a VWAP`);
-      assert.deepEqual(c.issues, ["données VWAP invalides"]);
+        series.close, volume, true), true,
+      `invalid ${broken.field} must only bound the usable history`);
+      assert.deepEqual(c.issues, [], "une troncature n'est pas une attente de données");
+      assert.equal(c.prints.length, 1, "la bougie fautive est nommée dans le journal");
+      assert.deepEqual(c.SwVwapValue.slice(2), [EMPTY, EMPTY, EMPTY],
+        "la bougie aberrante et les plus anciennes n'ont pas de VWAP");
+      // Les deux bougies récentes gardent exactement le VWAP de leur séance,
+      // calculé sur elles seules.
+      assert.deepEqual(c.SwVwapValue.slice(0, 2),
+        referenceVwap(time.slice(0, 2), high.slice(0, 2), low.slice(0, 2),
+          close.slice(0, 2), volume.slice(0, 2)));
     }
+    // Le journal est limité à une ligne par minute : un recalcul complet
+    // rebalaie l'historique, et la bougie fautive y reste.
+    c.prints = [];
+    c.SwVwapCachedBarTime = 0;
+    const stillBroken = [...high];
+    stillBroken[2] = 7;
+    assert.equal(c.BuildSessionVwap(5, time, stillBroken, low, close, volume, true), true);
+    assert.deepEqual(c.prints, [], "la même minute ne répète pas l'avertissement");
+
+    // Seule la bougie close la plus récente rend la série inutilisable.
+    const brokenLast = [...high];
+    brokenLast[1] = low[1] - 1;
+    c.SwVwapCachedBarTime = 0;
+    c.issues = [];
+    assert.equal(c.BuildSessionVwap(5, time, brokenLast, low, close, volume, true), false,
+      "a broken last closed candle leaves no usable history");
+    assert.deepEqual(c.issues, ["données VWAP invalides"]);
     c.SwVwapCachedBarTime = 0;
     assert.equal(c.BuildSessionVwap(1, time, high, low, close, volume, true), false,
       "a single candle cannot carry a session VWAP");

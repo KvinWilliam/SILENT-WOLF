@@ -73,6 +73,10 @@ for (const path of [
       reads: [], SwElderDirection: () => c.direction,
       ArraySetAsSeries: () => {}, CopyRates: () => c.ratesReady ? 104 : 0,
       ratesReady: true,
+      // Un historique trop court pour 104 bougies est un REFUS définitif, pas
+      // une attente : la relance n'y changerait rien. Par défaut l'historique
+      // est suffisant, pour que l'échec de CopyRates reste transitoire.
+      historyBars: 100000, Bars: () => c.historyBars,
       SwDivergenceFor: handle => c.divergences[handle - 7],
       StringFind: (text, part) => text.indexOf(part),
     };
@@ -144,9 +148,29 @@ for (const path of [
     c.missing = undefined;
     c.ratesReady = false;
     assert.equal(run(-1), false, "missing historical candles do not mean no divergence");
+    assert.deepEqual(c.failures.at(-1), ["historique divergence RSI", 4],
+      "un historique momentanément indisponible reste une attente de données");
+    // Historique DÉFINITIVEMENT trop court : plus aucune attente signalée.
+    // Le trou permanent qu'elle posait laissait unknownInitialStatus vrai pour
+    // toujours quand l'expiration est désactivée, et chaque nouvelle bougie
+    // recalculait alors tout l'historique.
+    c.failures = [];
+    c.historyBars = 50;
+    assert.equal(run(-1), false, "un historique trop court refuse le signal");
+    assert.deepEqual(c.failures, [],
+      "un historique trop court n'est pas une attente de données");
+    c.historyBars = 100000;
     // Second passage des filtres sur la bougie de confirmation, hors marubozu :
     // pour un marubozu ce serait le même appel que sur sa propre bougie.
-    assert.match(source, /if\(applyStopCheck && !marubozu\s*\n\s*&& !SwEntryConvergence\(direction, confirmationIndex, high, low\)\)/);
+    //
+    // LE CONTRÔLE NE DOIT PAS DÉPENDRE DE applyStopCheck. Ce drapeau ne décide
+    // que du contrôle « stop déjà touché » ; tant qu'il conditionnait aussi la
+    // convergence, la recherche de SORTIE CONTRAIRE (applyStopCheck faux) ne
+    // passait aucun filtre d'entrée, et une pin bar purement géométrique
+    // suffisait à clore le suivi d'un signal.
+    assert.match(source, /\n   if\(!marubozu && !SwEntryConvergence\(direction, confirmationIndex, high, low\)\)\n      return false;/);
+    assert.doesNotMatch(source, /applyStopCheck[^\n]*\n?[^\n]*SwEntryConvergence/,
+      "la convergence ne doit plus être conditionnée par applyStopCheck");
     assert.match(source, /SwInitHandles\(\);[\s\S]*?if\(InpInternalBufferOnly\)\s*return INIT_SUCCEEDED;/);
     assert.doesNotMatch(source, /\b(?:IsPatternInAnyZone|InpZoneHistoryKey|TOOL_RECTANGLE_BULL)\b/);
     assert.match(source, /OBJ_RECTANGLE_LABEL/, "panel backgrounds remain");
