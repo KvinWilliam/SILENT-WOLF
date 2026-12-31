@@ -29,9 +29,9 @@ for (const path of [
     [/FindPatternSwingDirection\(patternIndex, patternLength, rates_total,\s*high, low, patternSwingDirection\)/, "((patternSwingDirection = 1), cfg.swingOk)"],
     [/FindSinglePinBar\(patternIndex, rates_total, open, high, low, close,\s*direction, patternName\)/, '((direction = 1, patternName = "single"), cfg.single)'],
     [/FindPatternSwingDirection\(patternIndex, 2, rates_total, high, low,\s*fusionDirection\)/, "((fusionDirection = 1), cfg.swingOk)"],
-    [/FindSingleMarubozu\(patternIndex, open, high, low, close, marubozuDirection\)/,
+    [/FindSingleMarubozu\(marubozuIndex, open, high, low, close, marubozuDirection\)/,
       "((marubozuDirection = 1), cfg.marubozu)"],
-    [/IsConfirmedSignalCandidate\(confirmationIndex, rates_total, time,\s*open, high, low, close,\s*applyStopCheck, patternIndex,\s*patternLength,\s*direction, patternName,\s*(?:fusedShape|pinShape|unclassifiedShape|unusedShape|marubozuShape), stopPrice\)/g, "candidate(patternName, patternLength)"],
+    [/IsConfirmedSignalCandidate\(confirmationIndex, rates_total, time,\s*open, high, low, close,\s*applyStopCheck, (?:patternIndex|marubozuIndex),\s*patternLength,\s*direction, patternName,\s*(?:fusedShape|pinShape|unclassifiedShape|unusedShape|marubozuShape), stopPrice\)/g, "candidate(patternName, patternLength)"],
   ];
   for (const [pattern, replacement] of substitutions) {
     assert(pattern.test(code), `substitution missing: ${pattern}`);
@@ -112,6 +112,27 @@ for (const path of [
   // Les continuations nommées ont été retirées : plus aucune trace dans la
   // recherche ni dans la validation des candidats.
   assert.doesNotMatch(source, /Continuation|FindOtherContinuation|IsContinuationName|HasContinuationTrend/);
+
+  // LE MARUBOZU EST SA PROPRE CONFIRMATION. Il est cherché sur la bougie de
+  // confirmation elle-même, et non sur confirmationIndex + 1 comme toutes les
+  // autres formes : l'entrée, SignalEntryPrice(confirmationIndex), vaut donc
+  // la clôture du marubozu, et la flèche se pose sur cette bougie.
+  assert.match(source, /int marubozuIndex = confirmationIndex;/,
+    "le marubozu est cherché sur la bougie de confirmation elle-même");
+  assert.match(source, /signalPatternIndex = marubozuIndex;/,
+    "la figure publiée est le marubozu lui-même");
+  assert.match(source, /int patternIndex = confirmationIndex \+ 1;/,
+    "les autres formes gardent leur bougie de confirmation distincte");
+
+  // Les trois contrôles qui décrivent une bougie de confirmation DISTINCTE
+  // sont sautés pour le marubozu. Sans la première exclusion, la cassure
+  // exigerait close[i] > high[i] à l'achat et aucun marubozu ne passerait ;
+  // sans la seconde, le contrôle du stop se réduirait à « tampon > 0 ».
+  assert.match(source,
+    /if\(!marubozu\s*\n\s*&& \(!IsFollowThroughCandle\(confirmationIndex, direction, open, high, low, close\)\s*\n\s*\|\| !IsHaramiConfirmationBreakout\(/,
+    "follow-through et cassure ne s'appliquent pas au marubozu");
+  assert.match(source, /if\(applyStopCheck && InpRejectIfStopTouched && !marubozu\)/,
+    "le contrôle du stop touché ne s'applique pas au marubozu");
 
   let patternCode = extract(source, "FindPattern")
     .replace(/bool FindPattern\([\s\S]*?\)\n\{/,
@@ -254,12 +275,14 @@ for (const path of [
     /int alignedBefore = SwEmaAlignment\(direction, patternIndex \+ 1\);/);
   assert.match(candidateCode, /if\(alignedNow == 0 \|\| alignedBefore == 1\)/,
     "un alignement déjà en place ne redonne pas de signal");
-  // Les filtres d'entrée sont exigés sur la bougie du marubozu elle-même, en
-  // plus de la bougie de confirmation que tout signal repasse.
+  // Les filtres d'entrée sont exigés sur la bougie du marubozu elle-même.
+  // Pour cette forme c'est la SEULE évaluation de convergence : la bougie du
+  // marubozu est aussi celle de l'entrée, le second passage ne s'applique
+  // qu'aux autres formes.
   assert.match(candidateCode,
     /if\(!SwEntryConvergence\(direction, patternIndex, high, low\)\)/);
   assert.match(candidateCode,
-    /if\(applyStopCheck && !SwEntryConvergence\(direction, confirmationIndex, high, low\)\)/);
+    /if\(applyStopCheck && !marubozu\s*\n\s*&& !SwEntryConvergence\(direction, confirmationIndex, high, low\)\)/);
   // La deuxième forme ne passe par aucun contrôle de swing structurel.
   const findCode = extract(source, "FindConfirmedSignal");
   const marubozuBranch = findCode.slice(findCode.indexOf("int marubozuDirection = 0;"));

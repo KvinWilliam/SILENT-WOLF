@@ -144,7 +144,9 @@ for (const path of [
     c.missing = undefined;
     c.ratesReady = false;
     assert.equal(run(-1), false, "missing historical candles do not mean no divergence");
-    assert.match(source, /if\(applyStopCheck && !SwEntryConvergence\(direction, confirmationIndex, high, low\)\)/);
+    // Second passage des filtres sur la bougie de confirmation, hors marubozu :
+    // pour un marubozu ce serait le même appel que sur sa propre bougie.
+    assert.match(source, /if\(applyStopCheck && !marubozu\s*\n\s*&& !SwEntryConvergence\(direction, confirmationIndex, high, low\)\)/);
     assert.match(source, /SwInitHandles\(\);[\s\S]*?if\(InpInternalBufferOnly\)\s*return INIT_SUCCEEDED;/);
     assert.doesNotMatch(source, /\b(?:IsPatternInAnyZone|InpZoneHistoryKey|TOOL_RECTANGLE_BULL)\b/);
     assert.match(source, /OBJ_RECTANGLE_LABEL/, "panel backgrounds remain");

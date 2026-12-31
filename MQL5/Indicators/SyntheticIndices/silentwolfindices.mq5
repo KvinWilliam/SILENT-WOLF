@@ -2141,6 +2141,13 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
    // des 3 EMA. Géométrie sans mèche dominante, et aucune exigence de sommet
    // ni de creux structurel, contrairement à la première forme. Il est refusé
    // en détection de sortie (applyStopCheck faux).
+   //
+   // LE MARUBOZU EST SA PROPRE CONFIRMATION. L'appelant lui passe
+   // patternIndex == confirmationIndex : la figure et la bougie d'entrée sont
+   // la même, l'entrée vaut donc la clôture du marubozu lui-même et aucune
+   // bougie supplémentaire n'est attendue. Les trois contrôles qui portent sur
+   // une bougie de confirmation DISTINCTE sont donc sautés plus bas, et le
+   // commentaire de chacun dit pourquoi.
    bool marubozu = patternName == "Marubozu";
    if(marubozu)
    {
@@ -2167,10 +2174,10 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
          CandidateRejection = REJECT_GEOMETRY;
          return false;
       }
-      // Tous les filtres d'entrée doivent déjà concorder SUR LA BOUGIE DU
-      // MARUBOZU, et pas seulement sur la confirmation : VWAP, Force Index,
-      // EMA, Elder Ray et divergence RSI dans le sens du signal. La bougie de
-      // confirmation les repasse ensuite, comme pour la première forme.
+      // Tous les filtres d'entrée doivent concorder SUR LA BOUGIE DU
+      // MARUBOZU : VWAP, Force Index, EMA, Elder Ray et divergence RSI dans le
+      // sens du signal. C'est la seule évaluation de convergence de cette
+      // forme, puisque la bougie du marubozu est aussi celle de l'entrée.
       if(!SwEntryConvergence(direction, patternIndex, high, low))
          return false;
       pinShape = "Marubozu";
@@ -2192,10 +2199,17 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
       return false;
    }
 
-   if(!IsFollowThroughCandle(confirmationIndex, direction, open, high, low, close)
-      || !IsHaramiConfirmationBreakout(confirmationIndex, patternIndex,
-                                       patternLength, direction, patternName,
-                                       high, low, close))
+   // Ces deux contrôles décrivent une bougie de confirmation DISTINCTE de la
+   // figure : un corps qui prolonge le mouvement, et une clôture au-delà de
+   // l'extrême de la figure. Un marubozu étant sa propre confirmation, ils
+   // n'ont pas d'objet pour lui, et la cassure serait même impossible à
+   // satisfaire : avec InpRequireCloseBeyondPattern actif, valeur par défaut,
+   // elle exigerait close[i] > high[i] à l'achat.
+   if(!marubozu
+      && (!IsFollowThroughCandle(confirmationIndex, direction, open, high, low, close)
+          || !IsHaramiConfirmationBreakout(confirmationIndex, patternIndex,
+                                           patternLength, direction, patternName,
+                                           high, low, close)))
    {
       CandidateRejection = REJECT_CONFIRMATION;
       return false;
@@ -2214,7 +2228,12 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
    }
 
    // C3 : contact strict compte comme invalidation. P1 : ENTRÉES uniquement.
-   if(applyStopCheck && InpRejectIfStopTouched)
+   // Hors marubozu : ce contrôle demande si la bougie de confirmation a viole
+   // le stop AVANT l'entrée. Pour un marubozu il n'y a rien entre le signal et
+   // l'entrée, et le test serait degenere : le stop valant l'extrême de la
+   // figure moins le tampon, low[i] <= low[i] - tampon se reduit a
+   // tampon <= 0, donc tout marubozu serait rejete des que le tampon est nul.
+   if(applyStopCheck && InpRejectIfStopTouched && !marubozu)
    {
       if(direction > 0 && low[confirmationIndex] <= stopPrice)
       {
@@ -2228,7 +2247,12 @@ bool IsConfirmedSignalCandidate(const int confirmationIndex,
       }
    }
 
-   if(applyStopCheck && !SwEntryConvergence(direction, confirmationIndex, high, low))
+   // Hors marubozu : second passage des filtres sur la bougie de
+   // confirmation. Pour un marubozu ce serait le MÊME appel que celui déjà
+   // fait plus haut sur sa propre bougie, donc une évaluation de convergence
+   // entière pour rien.
+   if(applyStopCheck && !marubozu
+      && !SwEntryConvergence(direction, confirmationIndex, high, low))
       return false;
 
    return true;
@@ -2376,9 +2400,18 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
    // toutes les recherches ci-dessus. Placée en dernier pour ne pré-empter
    // aucun pattern existant : elle n'ajoute des signaux que là où la première
    // forme n'en produit aucun.
+   // Le marubozu est cherché SUR la bougie de confirmation elle-même, et non
+   // sur la précédente comme toutes les formes ci-dessus : il est sa propre
+   // confirmation. L'entrée, SignalEntryPrice(confirmationIndex), vaut donc la
+   // clôture du marubozu, et la flèche se pose sur cette bougie.
+   //
+   // L'alignement neuf reste évalué sur la bougie du marubozu et celle d'avant,
+   // soit confirmationIndex et confirmationIndex + 1 : le garde-fou
+   // patternIndex >= rates_total plus haut assure que cette dernière existe.
+   int marubozuIndex = confirmationIndex;
    int marubozuDirection = 0;
    if(applyStopCheck
-      && FindSingleMarubozu(patternIndex, open, high, low, close, marubozuDirection))
+      && FindSingleMarubozu(marubozuIndex, open, high, low, close, marubozuDirection))
    {
       CandidatePatternFound = true;
       direction = marubozuDirection;
@@ -2386,10 +2419,10 @@ bool FindConfirmedSignal(const int confirmationIndex, const int rates_total,
       patternName = "Marubozu";
       string marubozuShape;
       if(IsConfirmedSignalCandidate(confirmationIndex, rates_total, time, open, high, low, close,
-                                    applyStopCheck, patternIndex, patternLength,
+                                    applyStopCheck, marubozuIndex, patternLength,
                                     direction, patternName, marubozuShape, stopPrice))
       {
-         signalPatternIndex = patternIndex;
+         signalPatternIndex = marubozuIndex;
          return true;
       }
    }
