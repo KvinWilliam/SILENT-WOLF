@@ -616,32 +616,57 @@ int OnInit()
       return INIT_FAILED;
    }
 
+   // Repli d'une variante d'indicateur sur l'autre. Ce n'est pas une supposition :
+   // les 42 positions de parametres transmises par SwBuildReaderParameters sont
+   // IDENTIQUES dans les deux indicateurs - la premiere divergence est en
+   // position 43, et c'est un simple intitule de groupe - et leur logique de
+   // signal l'est aussi. Ils ne different que par les prefixes de leurs objets
+   // graphiques et, cote Forex, le dessin des sessions de marche, qui ne touche
+   // aucun buffer. Une variante absente ou non compilee ne doit donc pas
+   // empecher de lire les signaux. L'invariant des 42 positions est verrouille
+   // par tests/risk.test.js : y toucher fait echouer la suite.
    for(int i = 0; i < ArraySize(Feeds); ++i)
    {
       ResetLastError();
-      Feeds[i].handle = Feeds[i].indices
-                        ? IndicatorCreate(Feeds[i].symbol, Feeds[i].timeframe, IND_CUSTOM,
-                                          SW_READER_PARAM_COUNT, indicesParameters)
-                        : IndicatorCreate(Feeds[i].symbol, Feeds[i].timeframe, IND_CUSTOM,
-                                          SW_READER_PARAM_COUNT, forexParameters);
-      if(Feeds[i].handle == INVALID_HANDLE)
+      if(Feeds[i].indices)
+         Feeds[i].handle = IndicatorCreate(Feeds[i].symbol, Feeds[i].timeframe, IND_CUSTOM,
+                                           SW_READER_PARAM_COUNT, indicesParameters);
+      else
+         Feeds[i].handle = IndicatorCreate(Feeds[i].symbol, Feeds[i].timeframe, IND_CUSTOM,
+                                           SW_READER_PARAM_COUNT, forexParameters);
+      if(Feeds[i].handle != INVALID_HANDLE)
+         continue;
+
+      int firstError = GetLastError();
+      string asked = Feeds[i].indices ? InpIndicesIndicator : InpForexIndicator;
+      string other = Feeds[i].indices ? InpForexIndicator : InpIndicesIndicator;
+      ResetLastError();
+      int fallback = INVALID_HANDLE;
+      if(Feeds[i].indices)
+         fallback = IndicatorCreate(Feeds[i].symbol, Feeds[i].timeframe, IND_CUSTOM,
+                                    SW_READER_PARAM_COUNT, forexParameters);
+      else
+         fallback = IndicatorCreate(Feeds[i].symbol, Feeds[i].timeframe, IND_CUSTOM,
+                                    SW_READER_PARAM_COUNT, indicesParameters);
+      if(fallback != INVALID_HANDLE)
       {
-         // Cause la plus frequente a la premiere installation : le graphique
-         // porte un indice synthetique alors que les reglages par defaut
-         // envoient la variante Forex sur le symbole du graphique.
-         string hint = Feeds[i].indices
-                       ? ""
-                       : "  Si ce graphique est un indice synthetique, videz"
-                         " InpForexSymbols et mettez InpIndicesSymbols a CHART.";
-         SwFatal(StringFormat("source %s %s indisponible (erreur %d) : verifiez le chemin"
-                              " « %s » sous MQL5\\Indicators et que l'indicateur est"
-                              " compile.%s",
-                              Feeds[i].symbol, SwTimeframeLabel(Feeds[i].timeframe),
-                              GetLastError(),
-                              Feeds[i].indices ? InpIndicesIndicator : InpForexIndicator,
-                              hint));
-         return INIT_FAILED;
+         SwLog(StringFormat("source %s %s : « %s » indisponible (erreur %d), repli sur"
+                            " « %s ». Les signaux sont les memes ; seuls les objets"
+                            " graphiques de l'indicateur different.",
+                            Feeds[i].symbol, SwTimeframeLabel(Feeds[i].timeframe),
+                            asked, firstError, other));
+         Feeds[i].indices = !Feeds[i].indices;
+         Feeds[i].handle = fallback;
+         continue;
       }
+
+      SwFatal(StringFormat("source %s %s indisponible : ni « %s » (erreur %d) ni « %s »"
+                           " (erreur %d) n'ont pu etre creees. Verifiez qu'au moins un des"
+                           " deux indicateurs est compile sous MQL5\\Indicators, au chemin"
+                           " indique.",
+                           Feeds[i].symbol, SwTimeframeLabel(Feeds[i].timeframe),
+                           asked, firstError, other, GetLastError()));
+      return INIT_FAILED;
    }
 
    Trade.SetExpertMagicNumber((ulong)InpMagicNumber);

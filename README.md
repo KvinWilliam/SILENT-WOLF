@@ -99,7 +99,9 @@ Tous les prix envoyés au serveur — stop du signal, point mort, stop suiveur, 
 
 ### Multi-symboles et multi-unités de temps
 
-**Les réglages par défaut visent le Forex** : `InpForexSymbols = CHART` et `InpIndicesSymbols` vide. Sur un graphique d'**indice synthétique**, l'EA cherche donc `Forex\silentwolfforex.ex5` et refuse de démarrer si cette variante n'est pas installée. Dans ce cas, videz `InpForexSymbols` et mettez `InpIndicesSymbols` à `CHART`. Aucune détection automatique n'est faite : rien ne permet à un programme de savoir si un symbole est un indice synthétique, et deviner serait pire qu'échouer.
+**L'EA fonctionne sur le Forex comme sur les indices, avec une seule des deux variantes installée.** Les réglages par défaut visent le Forex (`InpForexSymbols = CHART`, `InpIndicesSymbols` vide) ; si la variante demandée ne peut pas être créée, l'EA **se replie sur l'autre** et le signale dans le journal. Ce repli n'est pas une supposition : les **42 positions de paramètres** transmises sont identiques dans les deux fichiers — la première divergence est en position 43, un simple intitulé de groupe — et la logique de signal l'est aussi. Les deux indicateurs ne diffèrent que par les préfixes de leurs objets graphiques et, côté Forex, par le dessin des sessions de marché, qui n'occupe aucun buffer. L'initialisation n'échoue donc que si **aucune** des deux variantes n'est compilée.
+
+Cet invariant des 42 positions est verrouillé par `tests/risk.test.js`. `IndicatorCreate` associe ses paramètres **par position**, dans l'ordre de déclaration des `input`, intitulés de groupe compris : ajouter un `input` à une seule des deux variantes, dans ces 42 positions, décalerait silencieusement tous les réglages suivants — y compris pour les lecteurs d'alertes multi-TF existants. Le test échoue dans ce cas.
 
 Un échec d'initialisation s'affiche **dans une fenêtre** et dans l'onglet **Experts**. L'onglet **Journal** ne contient que `initializing of SilentWolfTrader ... failed with code N`, sans la cause : `Print` n'écrit que dans le journal des Expert Advisors, qui est un fichier distinct (`MQL5\Logs\`) de celui du terminal (`Logs\`).
 

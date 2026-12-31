@@ -307,6 +307,44 @@ test("les enumerations relayees par l'EA gardent les valeurs des indicateurs", (
   }
 });
 
+// IndicatorCreate mappe ses parametres par POSITION dans l'ordre de declaration
+// des input de l'indicateur, intitules de groupe compris. L'EA envoie la meme
+// liste de 43 valeurs aux deux variantes et se replie de l'une sur l'autre quand
+// l'une n'est pas installee : les 42 positions qui suivent le chemin doivent donc
+// rester identiques dans les deux fichiers. Ajouter un input a une seule des deux
+// variantes, dans ces 42 positions, decalerait silencieusement tous les reglages
+// suivants - y compris pour les lecteurs d'alertes multi-TF existants.
+test("les deux indicateurs declarent les memes 42 premieres positions d'input", () => {
+  const positions = (source) => {
+    const out = [];
+    for (const line of source.split("\n")) {
+      const group = line.match(/^\s*input\s+group\s+"([^"]*)"/);
+      if (group) { out.push("GROUP " + group[1]); continue; }
+      const value = line.match(/^\s*input\s+.*?(\w+)\s*=/);
+      if (value) out.push(value[1]);
+    }
+    return out;
+  };
+
+  const [forex, indices] = INDICATORS.map((path) => positions(read(path)));
+  const transmitted = 42; // SW_READER_PARAM_COUNT moins le chemin en position 0
+
+  assert(forex.length >= transmitted && indices.length >= transmitted,
+    "chaque indicateur doit declarer au moins 42 positions d'input");
+  for (let i = 0; i < transmitted; ++i)
+    assert.equal(forex[i], indices[i],
+      "position " + (i + 1) + " : « " + forex[i] + " » cote Forex contre « " +
+      indices[i] + " » cote indices ; le repli de variante et les lecteurs" +
+      " multi-TF transmettraient les reglages au mauvais parametre");
+
+  // Le repli lui-meme doit rester en place dans l'EA.
+  const expert = stripComments(read(EXPERT));
+  assert.match(expert, /repli = |fallback = INVALID_HANDLE;/,
+    "l'EA doit tenter l'autre variante quand la premiere est indisponible");
+  assert.match(expert, /Feeds\[i\]\.indices = !Feeds\[i\]\.indices;/,
+    "le repli doit enregistrer la variante reellement utilisee");
+});
+
 test("les prix sont ramenes sur le pas de cotation, en s'ecartant de la reference", () => {
   // Indice synthetique au pas de 0.25 : NormalizeDouble(x, 2) laisserait 1234.13,
   // qui n'est pas sur la grille et serait refuse par le serveur.
