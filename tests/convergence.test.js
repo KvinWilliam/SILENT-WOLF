@@ -40,8 +40,7 @@ for (const path of [
           "function SwEmaAlignment(direction, shift)\n{ let temp, temp2;"),
       extract(source, "SwEntryConvergence")
         .replace(/bool SwEntryConvergence\([\s\S]*?\)\n\{/,
-          "function SwEntryConvergence(direction, confirmationIndex, high, low, contextOnly = false)\n{ let temp, temp2;")
-        .replace("MqlRates bars[];", "let bars = [];"),
+          "function SwEntryConvergence(direction, confirmationIndex, high, low, contextOnly = false)\n{ let temp, temp2;"),
     ].join("\n")
       .replace(/\bconst int\b/g, "let")
       .replace(/\b(?:int|double|string)\s+/g, "let ");
@@ -71,18 +70,21 @@ for (const path of [
         return shift === 4 ? 101 : 100;
       },
       reads: [], SwElderDirection: () => c.direction,
-      ArraySetAsSeries: () => {}, CopyRates: () => c.ratesReady ? 104 : 0,
-      ratesReady: true,
-      // Un historique trop court pour 104 bougies est un REFUS définitif, pas
-      // une attente : la relance n'y changerait rien. Par défaut l'historique
-      // est suffisant, pour que l'échec de CopyRates reste transitoire.
-      historyBars: 100000, Bars: () => c.historyBars,
+      ArraySetAsSeries: () => {}, ArraySize: a => a.length,
+      // SwEntryConvergence ne copie plus rien : la borne des 104 bougies de
+      // divergence porte sur les séries reçues. Un historique trop court reste
+      // un REFUS définitif, pas une attente, la relance n'y changeant rien.
+      Bars: () => 100000,
       SwDivergenceFor: handle => c.divergences[handle - 7],
       StringFind: (text, part) => text.indexOf(part),
     };
     vm.createContext(c);
     vm.runInContext(code, c);
-    const run = direction => c.SwEntryConvergence(direction, 4, [], []);
+    // 4 + 104 = 108 : l'indice de confirmation plus les 104 bougies de la
+    // divergence. C'est exactement la borne que SwEntryConvergence exige.
+    const series = n => Array.from({ length: n }, (_, i) => 100 + (i % 3));
+    const longHigh = series(108), longLow = series(108);
+    const run = direction => c.SwEntryConvergence(direction, 4, longHigh, longLow);
     assert.equal(run(1), true, "no RSI divergence is neutral");
     assert.deepEqual(c.reads.slice(0, 2), [[1, 4], [2, 4]]);
     assert(c.reads.some(([handle, shift]) => handle === 5 && shift === 5),
@@ -143,23 +145,34 @@ for (const path of [
     c.missing = 4;
     assert.equal(run(-1), false, "missing EMA blocks the signal");
     assert.deepEqual(c.failures.at(-1), ["EMA de confirmation", 4]);
-    assert.equal(c.SwEntryConvergence(-1, 4, [], [], true), false);
+    assert.equal(c.SwEntryConvergence(-1, 4, longHigh, longLow, true), false);
     assert.deepEqual(c.failures.at(-1), ["EMA de confirmation", 4, "context"]);
     c.missing = undefined;
-    c.ratesReady = false;
-    assert.equal(run(-1), false, "missing historical candles do not mean no divergence");
-    assert.deepEqual(c.failures.at(-1), ["historique divergence RSI", 4],
-      "un historique momentanément indisponible reste une attente de données");
-    // Historique DÉFINITIVEMENT trop court : plus aucune attente signalée.
-    // Le trou permanent qu'elle posait laissait unknownInitialStatus vrai pour
-    // toujours quand l'expiration est désactivée, et chaque nouvelle bougie
-    // recalculait alors tout l'historique.
+    // Séries trop courtes pour les 104 bougies de divergence : REFUS, et
+    // toujours aucune attente signalée. Le trou permanent que cette attente
+    // posait laissait unknownInitialStatus vrai pour toujours quand
+    // l'expiration est désactivée, et chaque nouvelle bougie recalculait alors
+    // tout l'historique.
     c.failures = [];
-    c.historyBars = 50;
-    assert.equal(run(-1), false, "un historique trop court refuse le signal");
+    const shortSeries = series(107);
+    assert.equal(c.SwEntryConvergence(-1, 4, shortSeries, shortSeries), false,
+      "une série trop courte refuse le signal");
+    assert.equal(c.CandidateRejection, c.REJECT_DATA);
     assert.deepEqual(c.failures, [],
-      "un historique trop court n'est pas une attente de données");
-    c.historyBars = 100000;
+      "une série trop courte n'est pas une attente de données");
+    // Une bougie de moins suffit à repasser : la borne est bien 4 + 104.
+    assert.equal(run(-1), true, "108 bougies suffisent");
+    // La divergence n'est plus lue par un CopyRates : SwEntryConvergence ne
+    // copie plus rien, et la borne porte sur les séries, pas sur Bars().
+    // Commentaires retirés : ils citent le CopyRates supprimé pour expliquer
+    // pourquoi il l'a été.
+    const body = extract(source, "SwEntryConvergence").replace(/\/\/[^\n]*/g, "");
+    assert.doesNotMatch(body, /CopyRates|MqlRates/,
+      "SwEntryConvergence ne copie plus 104 bougies par candidat");
+    assert.match(body,
+      /if\(ArraySize\(high\) < confirmationIndex \+ count\n\s*\|\| ArraySize\(low\) < confirmationIndex \+ count\)/);
+    assert.match(body,
+      /SwDivergenceFor\(SwRsi7\[0\], high, low, confirmationIndex,\n\s*confirmationIndex, count\)/);
     // Second passage des filtres sur la bougie de confirmation, hors marubozu :
     // pour un marubozu ce serait le même appel que sur sa propre bougie.
     //
@@ -324,10 +337,11 @@ for (const path of [
     let code = [
       extract(source, "SwDivergencePivot")
         .replace(/bool SwDivergencePivot\([\s\S]*?\)\n\{/,
-          "function SwDivergencePivot(bars, index, high)\n{"),
+          "function SwDivergencePivot(high, low, shift, isHigh)\n{"),
       extract(source, "SwDivergenceFor")
         .replace(/string SwDivergenceFor\([\s\S]*?\)\n\{/,
-          "function SwDivergenceFor(handle, bars, firstShift)\n{ let temp, temp2;"),
+          "function SwDivergenceFor(handle, high, low, priceOffset, rsiShift, count)"
+          + "\n{ let temp, temp2;"),
     ].join("\n").replace(/\b(?:int|double|bool)\s+/g, "let ")
       // double rsi[];  ->  let rsi = [];
       .replace(/let (\w+)\[\];/g, "let $1 = [];")
@@ -355,36 +369,69 @@ for (const path of [
     };
     vm.createContext(c);
     vm.runInContext(code, c);
-    const bars = Array.from({ length: 104 }, () => ({ high: 10, low: 5 }));
+    // Les prix arrivent maintenant en deux séries. priceOffset = 0 : le bloc
+    // commence à la bougie de référence, comme pour la rubrique du panneau ;
+    // rsiShift reste 1, le décalage de cette bougie sur le graphique.
+    const COUNT = 104;
+    const high = Array.from({ length: COUNT }, () => 10);
+    const low = Array.from({ length: COUNT }, () => 5);
+    const div = (handle = 7, shift = 1, offset = 0, h = high, l = low) =>
+      c.SwDivergenceFor(handle, h, l, offset, shift, COUNT);
     c.values[1] = 50;
-    assert.equal(c.SwDivergenceFor(7, bars, 1), "AUCUN", "no pivot pair means no divergence");
+    assert.equal(div(), "AUCUN", "no pivot pair means no divergence");
     delete c.values[1];
-    assert.equal(c.SwDivergenceFor(7, bars, 1), "n/d", "missing RSI is not neutral");
+    assert.equal(div(), "n/d", "missing RSI is not neutral");
     c.values[1] = 50;
-    bars[10].high = 12;
-    bars[30].high = 11;
+    high[10] = 12;
+    high[30] = 11;
     c.values[11] = 40;
     c.values[31] = 50;
-    assert.equal(c.SwDivergenceFor(7, bars, 1), "BAISSIER");
-    bars[15].low = 3;
-    bars[35].low = 4;
+    assert.equal(div(), "BAISSIER");
+    low[15] = 3;
+    low[35] = 4;
     c.values[16] = 40;
     c.values[36] = 30;
-    assert.equal(c.SwDivergenceFor(7, bars, 1), "INDECIS");
+    assert.equal(div(), "INDECIS");
     delete c.values[36];
-    assert.equal(c.SwDivergenceFor(7, bars, 1), "n/d");
+    assert.equal(div(), "n/d");
     c.values[36] = 30;
-    assert.equal(c.SwDivergenceFor(7, bars, 1), "INDECIS", "bloc complet, lecture rétablie");
+    assert.equal(div(), "INDECIS", "bloc complet, lecture rétablie");
     // Un bloc plus court que demandé est une donnée manquante, pas une
     // absence de divergence.
     c.unavailable = true;
-    assert.equal(c.SwDivergenceFor(7, bars, 1), "n/d", "un bloc incomplet n'est pas neutre");
+    assert.equal(div(), "n/d", "un bloc incomplet n'est pas neutre");
     c.unavailable = false;
     // Une valeur aberrante HORS des pivots utilisés ne doit rien invalider.
     c.values[50] = Number.NaN;
-    assert.equal(c.SwDivergenceFor(7, bars, 1), "INDECIS",
+    assert.equal(div(), "INDECIS",
       "un RSI aberrant ailleurs dans le bloc n'invalide pas la divergence");
-    assert.equal(c.SwDivergenceFor(-1, bars, 1), "n/d", "un handle invalide est refusé");
-    assert.equal(c.SwDivergenceFor(7, bars, -1), "n/d", "un décalage négatif est refusé");
+    assert.equal(div(-1), "n/d", "un handle invalide est refusé");
+    assert.equal(div(7, -1), "n/d", "un décalage négatif est refusé");
+
+    // priceOffset > 0 : c'est le cas du calcul de signal, où les séries sont
+    // celles du graphique entier. Les mêmes prix décalés de `offset`, avec les
+    // mêmes RSI, doivent rendre le même verdict : c'est l'arithmétique
+    // priceOffset + i qui est éprouvée ici, pas la détection elle-même.
+    for (const offset of [1, 4, 37]) {
+      const shiftedHigh = [...Array.from({ length: offset }, () => 10), ...high];
+      const shiftedLow = [...Array.from({ length: offset }, () => 5), ...low];
+      assert.equal(div(7, 1, offset, shiftedHigh, shiftedLow), "INDECIS",
+        `offset ${offset} : même verdict que sans décalage`);
+      // Une série d'un élément trop courte est refusée, jamais lue hors bornes.
+      assert.equal(
+        div(7, 1, offset, shiftedHigh.slice(0, offset + COUNT - 1), shiftedLow),
+        "n/d", `offset ${offset} : série trop courte refusée`);
+    }
+    assert.equal(div(7, 1, -1), "n/d", "un priceOffset négatif est refusé");
+    assert.equal(c.SwDivergenceFor(7, high, low, 0, 1, 4), "n/d",
+      "un bloc de moins de cinq bougies ne peut pas porter de pivot");
+
+    // La rubrique du panneau et le calcul de signal lisent les mêmes prix, mais
+    // la première copie son propre bloc : elle doit le faire en deux séries.
+    const at = extract(source, "SwDivergenceAt").replace(/\/\/[^\n]*/g, "");
+    assert.doesNotMatch(at, /CopyRates|MqlRates/,
+      "la rubrique de divergence ne copie plus de MqlRates");
+    assert.match(at, /CopyHigh\(_Symbol, _Period, shift, count, high\) != count/);
+    assert.match(at, /SwDivergenceFor\(SwRsi7\[0\], high, low, 0, shift, count\)/);
   });
 }

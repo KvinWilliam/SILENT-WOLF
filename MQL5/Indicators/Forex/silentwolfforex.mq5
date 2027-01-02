@@ -674,15 +674,22 @@ string SwRsiAt(const datetime at, double &rsi7, double &rsi14)
    return StringFormat("%s (%.1f / %.1f)", state, rsi7, rsi14);
 }
 
-bool SwDivergencePivot(const MqlRates &bars[], const int index, const bool high)
+// Pivot de divergence lu directement dans les series de prix, en indexation
+// SERIE : `shift` croit vers le passe, donc shift - offset designe la bougie
+// plus RECENTE et shift + offset la plus ancienne. La divergence n'a jamais lu
+// autre chose que les hauts et les bas ; le MqlRates[] qu'elle recevait
+// imposait un CopyRates de 104 structures de 60 octets, meme aux appelants qui
+// tenaient deja les series d'OnCalculate.
+bool SwDivergencePivot(const double &high[], const double &low[],
+                       const int shift, const bool isHigh)
 {
    for(int offset = 1; offset <= 2; ++offset)
    {
-      if(high && (bars[index].high <= bars[index - offset].high
-                  || bars[index].high <= bars[index + offset].high))
+      if(isHigh && (high[shift] <= high[shift - offset]
+                    || high[shift] <= high[shift + offset]))
          return false;
-      if(!high && (bars[index].low >= bars[index - offset].low
-                   || bars[index].low >= bars[index + offset].low))
+      if(!isHigh && (low[shift] >= low[shift - offset]
+                     || low[shift] >= low[shift + offset]))
          return false;
    }
    return true;
@@ -700,17 +707,30 @@ bool SwRsiAt(const double &rsi[], const int index, double &value)
    return true;
 }
 
-string SwDivergenceFor(const int handle, const MqlRates &bars[], const int firstShift)
+// priceOffset est l'indice, dans high[] et low[], de la bougie de reference ;
+// rsiShift est le decalage de cette meme bougie sur le graphique, pour la
+// lecture du buffer RSI. Les deux coincident quand les series sont celles du
+// graphique (calcul des signaux, alerte EMA) et priceOffset vaut zero quand le
+// bloc de prix commence a la bougie de reference (rubrique du panneau).
+string SwDivergenceFor(const int handle, const double &high[], const double &low[],
+                       const int priceOffset, const int rsiShift, const int count)
 {
+   // Bornes d'abord : la boucle ci-dessous lit jusqu'a priceOffset + count - 1,
+   // et un handle mort rend toute la recherche inutile. Ce controle de handle
+   // se faisait auparavant APRES le balayage, pour le meme resultat.
+   if(handle == INVALID_HANDLE || rsiShift < 0 || priceOffset < 0 || count < 5
+      || ArraySize(high) < priceOffset + count
+      || ArraySize(low) < priceOffset + count)
+      return "n/d";
    int highRecent = -1, highOlder = -1, lowRecent = -1, lowOlder = -1;
-   for(int i = 2; i < ArraySize(bars) - 2; ++i)
+   for(int i = 2; i < count - 2; ++i)
    {
-      if(highOlder < 0 && SwDivergencePivot(bars, i, true))
+      if(highOlder < 0 && SwDivergencePivot(high, low, priceOffset + i, true))
       {
          if(highRecent < 0) highRecent = i;
          else highOlder = i;
       }
-      if(lowOlder < 0 && SwDivergencePivot(bars, i, false))
+      if(lowOlder < 0 && SwDivergencePivot(high, low, priceOffset + i, false))
       {
          if(lowRecent < 0) lowRecent = i;
          else lowOlder = i;
@@ -724,14 +744,12 @@ string SwDivergenceFor(const int handle, const MqlRates &bars[], const int first
    // appelee deux fois par evaluation de convergence, elle-meme evaluee une
    // fois par candidat et deux fois pour un marubozu. Meme idiome
    // d'indexation que SwRead2, dont le commentaire porte la source.
-   if(handle == INVALID_HANDLE || firstShift < 0)
-      return "n/d";
    int span = 1;
    if(highOlder + 1 > span) span = highOlder + 1;
    if(lowOlder + 1 > span) span = lowOlder + 1;
    double rsi[];
    ArraySetAsSeries(rsi, true);
-   if(CopyBuffer(handle, 0, firstShift, span, rsi) != span)
+   if(CopyBuffer(handle, 0, rsiShift, span, rsi) != span)
       return "n/d";
    // Seules les valeurs reellement utilisees sont validees, comme avec les
    // lectures unitaires : un RSI aberrant ailleurs dans le bloc ne doit pas
@@ -750,8 +768,10 @@ string SwDivergenceFor(const int handle, const MqlRates &bars[], const int first
       || (lowOlder >= 0
           && (!SwRsiAt(rsi, lowRecent, rl1) || !SwRsiAt(rsi, lowOlder, rl2))))
       return "n/d";
-   bool bullish = lowOlder >= 0 && bars[lowRecent].low < bars[lowOlder].low && rl1 > rl2;
-   bool bearish = highOlder >= 0 && bars[highRecent].high > bars[highOlder].high && rh1 < rh2;
+   bool bullish = lowOlder >= 0
+                  && low[priceOffset + lowRecent] < low[priceOffset + lowOlder] && rl1 > rl2;
+   bool bearish = highOlder >= 0
+                  && high[priceOffset + highRecent] > high[priceOffset + highOlder] && rh1 < rh2;
    if(bullish && bearish) return "INDECIS";
    if(bullish) return "HAUSSIER";
    if(bearish) return "BAISSIER";
@@ -766,15 +786,21 @@ string SwDivergenceAt(const datetime at, string &rsi7, string &rsi14)
    const int count = 104;
    if(shift < 0 || Bars(_Symbol, _Period) < shift + count)
       return "7:n/d 14:n/d";
-   MqlRates bars[];
-   ArraySetAsSeries(bars, true);
-   if(CopyRates(_Symbol, _Period, shift, count, bars) != count)
+   // Deux blocs de prix au lieu d'un bloc de MqlRates : 104 doubles chacun au
+   // lieu de 104 structures de 60 octets dont deux champs servaient. Le bloc
+   // commence a `shift`, donc son indice 0 decrit la bougie de reference et
+   // priceOffset est nul, alors que la lecture du RSI garde `shift`.
+   double high[], low[];
+   ArraySetAsSeries(high, true);
+   ArraySetAsSeries(low, true);
+   if(CopyHigh(_Symbol, _Period, shift, count, high) != count
+      || CopyLow(_Symbol, _Period, shift, count, low) != count)
    {
       if(shift <= 1) ReportContextIssue("historique divergence RSI");
       return "7:n/d 14:n/d";
    }
-   rsi7 = SwDivergenceFor(SwRsi7[0], bars, shift);
-   rsi14 = SwDivergenceFor(SwRsi14[0], bars, shift);
+   rsi7 = SwDivergenceFor(SwRsi7[0], high, low, 0, shift, count);
+   rsi14 = SwDivergenceFor(SwRsi14[0], high, low, 0, shift, count);
    return "7: " + rsi7 + " 14: " + rsi14;
 }
 
@@ -961,32 +987,35 @@ bool SwEntryConvergence(const int direction, const int confirmationIndex,
       return false;
    }
    const int count = 104;
-   MqlRates bars[];
-   ArraySetAsSeries(bars, true);
-   if(CopyRates(_Symbol, _Period, confirmationIndex, count, bars) != count)
+   // PLUS DE CopyRates ICI. La divergence ne lit que les hauts et les bas, que
+   // high[] et low[] portent deja : les deux appelants du calcul de signal
+   // passent les series d'OnCalculate, et l'alerte EMA un bloc copie une fois
+   // par bougie close. Ce CopyRates de 104 MqlRates - 60 octets la structure,
+   // dont seuls high et low servaient - tournait a chaque candidat evalue,
+   // donc sur tout l'historique au rejeu initial.
+   // HISTORIQUE TROP COURT : les 104 bougies de divergence n'existent pas pour
+   // une bougie trop proche du debut des series. C'est un REFUS, pas une
+   // attente : aucune relance n'y changera rien. Le signaler comme une donnee
+   // manquante posait un trou d'historique permanent a chaque passe, ce qui,
+   // avec InpMaxSignalAgeBars = 0 - expiration desactivee, donc fenetre
+   // d'initialisation sans borne -, laissait unknownInitialStatus vrai pour
+   // toujours : PositionStateInitialized ne devenait jamais vrai, et chaque
+   // nouvelle bougie declenchait un recalcul complet de tout l'historique.
+   // La borne porte desormais sur les series recues et non sur Bars() : c'est
+   // elle qui decide ce que la fonction peut lire, et elle evite de melanger
+   // des prix venus d'au-dela de l'historique calcule par l'indicateur.
+   if(ArraySize(high) < confirmationIndex + count
+      || ArraySize(low) < confirmationIndex + count)
    {
-      // HISTORIQUE TROP COURT contre DONNÉE PAS ENCORE PRETE. Les 104 bougies
-      // de divergence n'existent pas pour une bougie trop proche du début de
-      // l'historique : aucune relance n'y changera rien. Le signaler comme une
-      // donnée manquante posait un trou d'historique permanent à chaque passe,
-      // ce qui, avec InpMaxSignalAgeBars = 0 - expiration désactivée, donc
-      // fenêtre d'initialisation sans borne -, laissait unknownInitialStatus
-      // vrai pour toujours : PositionStateInitialized ne devenait jamais vrai,
-      // et chaque nouvelle bougie declenchait un recalcul complet de tout
-      // l'historique. C'est un refus, pas une attente.
-      if(Bars(_Symbol, _Period) < confirmationIndex + count)
-      {
-         CandidateRejection = REJECT_DATA;
-         return false;
-      }
-      SwConvergenceDataFailure("historique divergence RSI", confirmationIndex, contextOnly);
       CandidateRejection = REJECT_DATA;
       return false;
    }
    // SwDivergenceFor ne renvoie que "n/d", "AUCUN", "HAUSSIER", "BAISSIER" ou
    // "INDECIS" : seul "n/d" signale une donnée manquante.
-   string div7 = SwDivergenceFor(SwRsi7[0], bars, confirmationIndex);
-   string div14 = SwDivergenceFor(SwRsi14[0], bars, confirmationIndex);
+   string div7 = SwDivergenceFor(SwRsi7[0], high, low, confirmationIndex,
+                                 confirmationIndex, count);
+   string div14 = SwDivergenceFor(SwRsi14[0], high, low, confirmationIndex,
+                                  confirmationIndex, count);
    if(div7 == "n/d" || div14 == "n/d")
    {
       SwConvergenceDataFailure("divergence RSI de confirmation", confirmationIndex, contextOnly);

@@ -47,9 +47,21 @@ bool SwReadEmaAlertSignal(int &direction)
    // VWAP, Force Index, EMA, Elder Ray et divergence RSI dans le sens de
    // l'alignement. contextOnly évite de marquer une relance de signal, et une
    // donnée manquante fait retenter l'alerte au lieu de la perdre.
-   double high[3], low[3];
-   high[1] = bars[0].high; high[2] = bars[1].high;
-   low[1] = bars[0].low; low[2] = bars[1].low;
+   // SwEntryConvergence lit desormais la divergence RSI directement dans high[]
+   // et low[], sans CopyRates : le bloc doit couvrir les 104 bougies closes a
+   // partir de l'indice 1, donc les indices 0 a 104. Copier depuis l'indice 0
+   // conserve l'indexation du graphique, celle qu'attendent SwEntryConvergence
+   // et PassesMinRangeFilter ; la bougie en cours, indice 0, n'est lue par
+   // aucun des deux. Deux blocs de 105 doubles remplacent le CopyRates de 104
+   // MqlRates que SwEntryConvergence faisait lui-meme : autant d'appels, bien
+   // moins d'octets, une fois par bougie close.
+   const int emaSpan = 105;
+   double high[], low[];
+   ArraySetAsSeries(high, true);
+   ArraySetAsSeries(low, true);
+   if(CopyHigh(_Symbol, _Period, 0, emaSpan, high) != emaSpan
+      || CopyLow(_Symbol, _Period, 0, emaSpan, low) != emaSpan)
+      return false;
    ENUM_REJECTION_REASON savedRejection = CandidateRejection;
    bool aligned = SwEntryConvergence(side, 1, high, low, true);
    bool unavailable = !aligned && CandidateRejection == REJECT_DATA;
