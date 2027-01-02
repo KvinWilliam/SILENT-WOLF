@@ -725,8 +725,8 @@ for (const path of paths) {
   // est affichée MÊME SANS SIGNAL — « n/d » — contrairement aux rubriques qui
   // décrivent le trade, qui rendent « -- ».
   assert.equal(context.TableCellText(4, 1), "n/d");
-  context.SwLatestFragility = "+0.02 ATR (PENTE 200)";
-  assert.equal(context.TableCellText(4, 1), "+0.02 ATR (PENTE 200)");
+  context.SwLatestFragility = "ELEVEE (+0.02 ATR, PENTE 200)";
+  assert.equal(context.TableCellText(4, 1), "ELEVEE (+0.02 ATR, PENTE 200)");
   context.LatestTakeProfitAmount = 3;
   context.RiskText = value => value === Infinity ? "n/d" : value.toFixed(2);
   assert.equal(context.TableCellText(13, 1), "3.00", "the panel displays the estimated TP amount");

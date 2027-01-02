@@ -56,6 +56,13 @@ string SwJournalSlopes = "";
 string SwJournalStage = "";
 string SwJournalDiv7 = "";
 string SwJournalDiv14 = "";
+// Marge la plus serrée du signal et condition concernée. On enregistre le
+// NOMBRE, pas la classe FAIBLE/MOYENNE/ELEVEE : la classe dépend de deux
+// paramètres de lecture que l'utilisateur peut changer, et se redéduit du
+// nombre à tout moment. C'est cette colonne qui permettra de remplacer ces
+// bornes conventionnelles par des seuils mesurés sur les issues réelles.
+double SwJournalFragility = 0.0;
+string SwJournalFragilityName = "";
 // Une seule trace par session en cas d'échec d'écriture : un journal qui
 // n'arrive pas à s'ouvrir le ferait sinon à chaque passage du minuteur.
 bool SwJournalWriteFailed = false;
@@ -160,6 +167,16 @@ bool SwJournalCapture()
    SwJournalStage = SwMarketStage;
    SwJournalDiv7 = SwLatestDiv7;
    SwJournalDiv14 = SwLatestDiv14;
+   // Annexe : son indisponibilité ne doit pas coûter la ligne entière.
+   SwJournalFragility = 0.0;
+   SwJournalFragilityName = "";
+   double fragility;
+   string fragilityName;
+   if(SwSignalFragility(shift, LatestSignalDirection, fragility, fragilityName))
+   {
+      SwJournalFragility = fragility;
+      SwJournalFragilityName = fragilityName;
+   }
    SwJournalHasPending = true;
    return true;
 }
@@ -199,7 +216,8 @@ bool SwJournalWrite(const string outcomeToken, const string motive)
       FileWrite(handle, "heure_signal", "symbole", "periode", "sens", "figure",
                 "entree", "stop", "tp", "atr", "faisceau_ema_atr",
                 "extension_ema50_atr", "ecart_vwap_atr", "ordre_ema", "pentes_ema",
-                "stade_marche", "divergence_rsi7", "divergence_rsi14", "issue",
+                "stade_marche", "divergence_rsi7", "divergence_rsi14",
+                "fragilite_atr", "fragilite_condition", "issue",
                 "prix_sortie", "r_realise", "motif", "age_bougies",
                 "heure_ecriture");
    // Le prix de sortie n'existe QUE pour une issue finale. Un signal
@@ -237,6 +255,9 @@ bool SwJournalWrite(const string outcomeToken, const string motive)
              SwJournalField(SwJournalStage),
              SwJournalField(SwJournalDiv7),
              SwJournalField(SwJournalDiv14),
+             SwJournalFragilityName == ""
+                ? "" : DoubleToString(SwJournalFragility, 4),
+             SwJournalField(SwJournalFragilityName),
              outcomeToken,
              SwJournalPrice(exitPrice),
              realisedR,

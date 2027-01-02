@@ -153,7 +153,21 @@ Un **second panneau** est dessiné juste au-dessus de celui des signaux, même b
 
 ### FRAGILITE
 
-La rubrique **FRAGILITE** du panneau des signaux donne **la plus petite marge, en ATR, des conditions obligatoires exprimables en prix**, mesurée sur la bougie de confirmation, avec le nom de la condition concernée : par exemple `+0.02 ATR (VWAP)`. Elle est placée juste après **SENS**, donc avant les rubriques de contexte, parce que le compactage automatique retire les lignes **par la fin** : une rubrique placée en queue disparaîtrait la première sur un graphique court.
+La rubrique **FRAGILITE** du panneau des signaux donne **la plus petite marge, en ATR, des conditions obligatoires exprimables en prix**, mesurée sur la bougie de confirmation, classée sur une échelle à trois niveaux, avec le nombre et le nom de la condition concernée : par exemple `ELEVEE (+0.02 ATR, VWAP)`.
+
+**L'échelle est inversée par rapport au nombre** : une **petite** marge veut dire une **grande** fragilité. Le signal qui ne tient qu'à 0,01 ATR est le fragile, pas celui qui passe de 2 ATR.
+
+| Classe | Marge |
+| --- | --- |
+| `ELEVEE` | en dessous de `InpFragilityHighAtr` (défaut 0,02 ATR), marges négatives comprises |
+| `MOYENNE` | entre les deux bornes |
+| `FAIBLE` | à partir de `InpFragilityLowAtr` (défaut 0,10 ATR) |
+
+**Les deux bornes sont des paramètres de lecture, pas des seuils mesurés.** Elles ne disent pas « au-dessus de 0,10 ATR le signal gagne plus souvent » : elles découpent l'axe en trois classes lisibles, rien de plus. Les valeurs par défaut sont une **convention**, choisie pour que les trois classes soient effectivement peuplées : les pentes d'EMA dominent la marge minimale et se comptent en centièmes d'ATR, si bien qu'un découpage à 0,25 / 1,00 ATR classerait presque tout en fragilité élevée et ne distinguerait rien. Une configuration où les bornes ne se suivent pas est refusée au chargement.
+
+**Pour les remplacer par des seuils mesurés**, activer `InpJournalSignals` : le journal écrit `fragilite_atr` et `fragilite_condition` à côté de l'issue de chaque signal. Il restera à comparer le taux de réussite des signaux au-dessus et en dessous d'une borne candidate au **seuil de rentabilité de 33,33 %** (TP = 2R). Tant que ce travail n'est pas fait, la classe reste un repère de lecture.
+
+La classe ne masque jamais la mesure : le nombre et la condition restent affichés à côté d'elle. Elle est placée juste après **SENS**, donc avant les rubriques de contexte, parce que le compactage automatique retire les lignes **par la fin** : une rubrique placée en queue disparaîtrait la première sur un graphique court.
 
 **Ce n'est pas une prévision de réussite.** Aucune donnée disponible ne relie une marge à un taux de réussite, et la rubrique ne porte donc aucun qualificatif : ni « fragile », ni « solide ». C'est une mesure de **reproductibilité**. Les filtres d'entrée sont booléens : ils ne gardent que le **signe** d'une grandeur continue et jettent l'amplitude. Un signal dont une condition obligatoire passe de 0,01 ATR est un signal qu'un autre flux de données, une révision d'historique du courtier ou un spread différent peut faire **disparaître**. La marge dit de combien il s'en faut.
 
@@ -237,7 +251,9 @@ Une ligne est écrite quand le sort du signal est arrêté, pour l'une de trois 
 | `remplace` | Un nouveau signal a pris sa place avant sa résolution. L'indicateur ne suit QUE le dernier signal : sans cette écriture, le précédent disparaîtrait sans trace. |
 | `arret` | L'indicateur a été retiré du graphique alors que le signal courait encore. |
 
-Vingt-trois colonnes : heure du signal, symbole, période, sens, figure, entrée, stop, TP, ATR, les trois écarts, ordre et pentes des EMA, stade de marché, les deux divergences RSI, issue, **prix de sortie**, **R réalisé**, motif, âge en bougies et heure d'écriture.
+Vingt-cinq colonnes : heure du signal, symbole, période, sens, figure, entrée, stop, TP, ATR, les trois écarts, ordre et pentes des EMA, stade de marché, les deux divergences RSI, **`fragilite_atr`** et **`fragilite_condition`**, issue, **prix de sortie**, **R réalisé**, motif, âge en bougies et heure d'écriture.
+
+Le journal enregistre délibérément le **nombre** de la fragilité et jamais sa classe : celle-ci dépend de deux bornes réglables et se redéduit du nombre à tout moment. La fragilité y est **annexe** : si elle est indisponible, ses deux colonnes restent vides mais la ligne est écrite. Les écarts, eux, restent bloquants, puisque ce sont eux qu'on collecte.
 
 ### Prix de sortie et R réalisé
 
@@ -299,4 +315,4 @@ Configurez aussi, pour le Forex, le décalage GMT du serveur du broker dans les 
 
 ## Vérification
 
-Avec Node.js, `node --test tests\*.test.js` vérifie les cas de signal, de sélection de pattern, d'alerte, de structure, de tracé des sessions, de géométrie des deux panneaux et de journalisation (92 cas). Ces simulations ne remplacent ni la compilation dans MetaEditor ni des tests en direct sur MT5.
+Avec Node.js, `node --test tests\*.test.js` vérifie les cas de signal, de sélection de pattern, d'alerte, de structure, de tracé des sessions, de géométrie des deux panneaux et de journalisation (94 cas). Ces simulations ne remplacent ni la compilation dans MetaEditor ni des tests en direct sur MT5.

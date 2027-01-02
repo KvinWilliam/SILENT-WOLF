@@ -228,6 +228,7 @@ for (const path of [
       MathIsValidNumber: Number.isFinite,
       DoubleToString: (value, digits) => value.toFixed(digits),
       SwEma: [10, 11, 12], SwElderEma: 13, AtrHandle: 20,
+      InpFragilityHighAtr: 0.02, InpFragilityLowAtr: 0.10,
       // Valeurs de base : toutes les marges largement positives, sauf celle
       // qu'on resserre dans chaque cas. ATR = 0,01.
       atr: 0.01, vwap: 1.1500, vwapClose: 1.2500,
@@ -258,6 +259,11 @@ for (const path of [
       },
     };
     vm.createContext(c);
+    vm.runInContext(
+      extract(source, "SwFragilityLevel")
+        .replace(/string SwFragilityLevel\([\s\S]*?\)\n\{/,
+          "function SwFragilityLevel(marginAtr)\n{"),
+      c);
     vm.runInContext(
       extract(source, "SwFragilityText")
         .replace(/string SwFragilityText\([\s\S]*?\)\n\{/,
@@ -301,7 +307,7 @@ for (const path of [
     r = c.SwSignalFragility(1, 1);
     assert.equal(Number(r.marginAtr.toFixed(6)), 0.02);
     assert.equal(r.tightest, "VWAP");
-    assert.equal(c.SwFragilityText(r.marginAtr, r.tightest), "+0.02 ATR (VWAP)");
+    assert.equal(c.SwFragilityText(r.marginAtr, r.tightest), "ELEVEE (+0.02 ATR, VWAP)");
 
     // Normalisation : doubler l'ATR divise la marge par deux.
     c.atr = 0.02;
@@ -314,7 +320,8 @@ for (const path of [
     r = c.SwSignalFragility(1, 1);
     assert.equal(Number(r.marginAtr.toFixed(6)), -1);
     assert.equal(r.tightest, "VWAP");
-    assert.equal(c.SwFragilityText(r.marginAtr, r.tightest), "-1.00 ATR (VWAP)");
+    assert.equal(c.SwFragilityText(r.marginAtr, r.tightest), "ELEVEE (-1.00 ATR, VWAP)",
+      "une condition qui ne tient plus est le cas le plus fragile qui soit");
     c.vwapClose = 1.2500;
 
     // VENTE : les marges sont signees par le SENS, pas par la direction du
@@ -360,14 +367,64 @@ for (const path of [
 
     // AUCUN QUALIFICATIF : les seuils ne sont pas mesures, donc la rubrique ne
     // juge pas. Elle rend un nombre et le nom d'une condition.
-    assert.doesNotMatch(c.SwFragilityText(0.02, "VWAP"),
-      /FRAGILE|SOLIDE|FAIBLE|FORT|RISQUE|DANGER/i);
+    assert.match(c.SwFragilityText(0.50, "VWAP"), /^FAIBLE \(\+0\.50 ATR, VWAP\)$/,
+      "la classe ne masque jamais le nombre ni la condition");
 
     // Le Force Index et les divergences RSI n'y figurent pas : le premier est
     // en prix x volume, les secondes sont categorielles. Le code le dit.
     const body = extract(source, "SwSignalFragility");
     assert.doesNotMatch(body.replace(/\/\/[^\n]*/g, ""), /SwForceIndex|SwRsi7|SwRsi14/,
       "aucun filtre non normalisable en ATR n'entre dans la marge");
+  });
+
+  test(`${path}: the fragility scale is inverted, and is a reading scale`, () => {
+    const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+    const c = { InpFragilityHighAtr: 0.02, InpFragilityLowAtr: 0.10,
+      DoubleToString: (value, digits) => value.toFixed(digits) };
+    vm.createContext(c);
+    for (const name of ["SwFragilityLevel", "SwFragilityText"])
+      vm.runInContext(
+        extract(source, name).replace(
+          new RegExp(`string ${name}\\([\\s\\S]*?\\)\\n\\{`),
+          `function ${name}(marginAtr, tightest)\n{`),
+        c);
+
+    // L'INVERSION est le point a ne pas rater : une PETITE marge veut dire une
+    // GRANDE fragilite. Le signal qui ne tient qu'a un tick est le fragile.
+    assert.equal(c.SwFragilityLevel(0.001), "ELEVEE");
+    assert.equal(c.SwFragilityLevel(5.0), "FAIBLE");
+
+    // Bornes exactes : InpFragilityHighAtr appartient deja a MOYENNE, et
+    // InpFragilityLowAtr deja a FAIBLE.
+    assert.equal(c.SwFragilityLevel(0.0199), "ELEVEE");
+    assert.equal(c.SwFragilityLevel(0.02), "MOYENNE");
+    assert.equal(c.SwFragilityLevel(0.0999), "MOYENNE");
+    assert.equal(c.SwFragilityLevel(0.10), "FAIBLE");
+
+    // Une marge negative : la condition ne tient plus du tout.
+    assert.equal(c.SwFragilityLevel(-3.0), "ELEVEE");
+
+    // Les bornes sont des PARAMETRES de lecture, pas des constantes : les
+    // deplacer deplace les classes. C'est ce qui permettra de les remplacer
+    // par des seuils mesures sur le journal.
+    c.InpFragilityHighAtr = 1.0;
+    c.InpFragilityLowAtr = 2.0;
+    assert.equal(c.SwFragilityLevel(0.5), "ELEVEE",
+      "la meme marge change de classe quand les bornes changent");
+    assert.equal(c.SwFragilityLevel(1.5), "MOYENNE");
+    assert.equal(c.SwFragilityLevel(2.5), "FAIBLE");
+
+    // Le code ne contient AUCUNE borne en dur : elle serait invisible et
+    // incalibrable.
+    const body = extract(source, "SwFragilityLevel").replace(/\/\/[^\n]*/g, "");
+    assert.doesNotMatch(body, /[0-9]\.[0-9]/,
+      "les bornes viennent des entrees, jamais du corps de la fonction");
+
+    // Une configuration ou les bornes ne se suivent pas est REFUSEE au
+    // chargement : une classe arbitraire serait lue comme un jugement.
+    const init = extract(source, "OnInit");
+    assert.match(init, /InpFragilityLowAtr > InpFragilityHighAtr/);
+    assert.match(init, /InpFragilityHighAtr > 0\.0/);
   });
 
   test(`${path}: gaps are normalised by the ATR of the same candle`, () => {

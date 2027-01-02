@@ -117,6 +117,26 @@ input group "Journalisation des signaux"
 // le lui demande. Activer pour mesurer si les écarts séparent les signaux
 // gagnants des perdants.
 input bool   InpJournalSignals          = false; // Journaliser chaque signal et son issue (CSV dans MQL5\Files)
+input group "Lecture de la fragilité"
+// PLACÉ APRÈS InpInternalReplayFrom, comme InpJournalSignals : l'ordre de
+// déclaration des `input` est un CONTRAT POSITIONNEL avec MultiAlertParameters.
+//
+// DEUX BORNES D'UNE ÉCHELLE DE LECTURE, PAS DES SEUILS MESURÉS. Aucune donnée
+// disponible ici ne relie une marge à un taux de réussite : ces valeurs ne
+// disent pas « au-dessus de 0,10 ATR le signal gagne plus souvent », elles
+// découpent seulement l'axe en trois classes lisibles. Les valeurs par défaut
+// sont une CONVENTION, choisie pour que les trois classes soient effectivement
+// peuplées : les pentes d'EMA dominent la marge minimale et se comptent en
+// centièmes d'ATR, si bien qu'un découpage à 0,25 / 1,00 ATR classerait
+// presque tout en fragilité élevée et ne distinguerait rien.
+//
+// POUR LES REMPLACER PAR DES SEUILS MESURÉS : activer InpJournalSignals, qui
+// écrit `fragilite_atr` à côté de l'issue de chaque signal, puis comparer le
+// taux de réussite des signaux au-dessus et en dessous d'une borne candidate
+// au seuil de rentabilité de 33,33 % (TP = 2R). Tant que ce travail n'est pas
+// fait, la classe reste un repère de lecture.
+input double InpFragilityHighAtr        = 0.02; // Fragilite ELEVEE en dessous de (ATR)
+input double InpFragilityLowAtr         = 0.10; // Fragilite FAIBLE a partir de (ATR)
 input group "Sessions de marché"
 input int   BrokerGMTOffset = 2;    // Décalage GMT du serveur broker (heures, ex: 2 hiver / 3 été)
 input int   DaysToShow      = 5;    // Nombre de jours affichés
@@ -1261,10 +1281,35 @@ bool SwSignalFragility(const int shift, const int direction,
    return true;
 }
 
+// L'ÉCHELLE EST INVERSÉE PAR RAPPORT AU NOMBRE : une PETITE marge veut dire
+// une GRANDE fragilité. Le signal qui ne tient qu'à 0,01 ATR est le fragile,
+// pas celui qui passe de 2 ATR.
+//
+// Ce que la classe dit : de combien il s'en faut pour que la condition la plus
+// serrée bascule. Ce qu'elle NE dit PAS : la probabilité que le trade gagne.
+// Les bornes sont deux paramètres de lecture, pas des seuils mesurés ; leur
+// commentaire de déclaration explique comment les calibrer sur le journal.
+//
+// Une marge NÉGATIVE signifie que la condition ne tient PLUS à la relecture :
+// c'est le cas le plus fragile qui soit, donc ÉLEVÉE, et le nombre affiché
+// garde son signe pour que le cas se distingue d'une marge simplement petite.
+string SwFragilityLevel(const double marginAtr)
+{
+   if(marginAtr < InpFragilityHighAtr)
+      return "ELEVEE";
+   if(marginAtr < InpFragilityLowAtr)
+      return "MOYENNE";
+   return "FAIBLE";
+}
+
 string SwFragilityText(const double marginAtr, const string tightest)
 {
-   return (marginAtr > 0.0 ? "+" : "") + DoubleToString(marginAtr, 2)
-          + " ATR (" + tightest + ")";
+   // La classe d'abord, parce que c'est elle qu'on lit ; le nombre et la
+   // condition ensuite, JAMAIS masqués : la classe est une convention, la
+   // marge est la mesure.
+   return SwFragilityLevel(marginAtr) + " ("
+          + (marginAtr > 0.0 ? "+" : "") + DoubleToString(marginAtr, 2)
+          + " ATR, " + tightest + ")";
 }
 
 // Toutes les unites de temps standard MT5 peuvent produire un signal : ce sont
@@ -4600,6 +4645,15 @@ int OnInit()
    IndicatorSetString(INDICATOR_SHORTNAME, "silentwolfforex");
    if(InpInternalBufferOnly)
       return INIT_SUCCEEDED;
+   // Deux bornes qui ne se suivent pas ne découpent rien : la classe de
+   // fragilité serait arbitraire. On refuse plutôt que d'afficher un repère
+   // faux, parce qu'une classe affichée est lue comme un jugement.
+   if(!(InpFragilityHighAtr > 0.0) || !(InpFragilityLowAtr > InpFragilityHighAtr))
+   {
+      Print("SilentWolf : bornes de fragilité invalides. Il faut ",
+            "0 < InpFragilityHighAtr < InpFragilityLowAtr.");
+      return INIT_PARAMETERS_INCORRECT;
+   }
    if(InpInternalVisualAlerts)
    {
       Print("SilentWolf : InpInternalVisualAlerts est réservé aux instances internes.");
