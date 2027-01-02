@@ -139,13 +139,23 @@ for (const path of paths) {
     },
     ChartRedraw: () => tableContext.redraws++,
     MeasureTableMetrics: () => tableContext.renders++,
+    // Le panneau de marché est rendu par le même chemin, en PREMIER : il ne
+    // dépend d'aucun signal et doit rester à l'écran quand celui des signaux
+    // disparaît.
+    marketRenders: 0,
+    UpdateMarketTable: () => tableContext.marketRenders++,
   };
   vm.createContext(tableContext);
   vm.runInContext(translate(tableCode.slice(0, tablePrefixEnd) +
     "   MeasureTableMetrics();\n}").replace(/\b(?:long|color)\s+/g, "let ")
     .replace(/\(color\)/g, ""), tableContext);
+  assert.match(tableCode,
+    /\{\n(?:\s*\/\/[^\n]*\n)*\s*UpdateMarketTable\(\);\n\s*if\(!InpShowTable \|\| LatestSignalTime <= 0\)/,
+    "le panneau de marché est rendu AVANT le retrait du panneau des signaux");
   tableContext.UpdateSignalTable();
   assert.equal(tableContext.renders, 0, "no signal must not create the panel");
+  assert.equal(tableContext.marketRenders, 1,
+    "le panneau de marché est mis à jour même sans signal");
   tableContext.LatestSignalTime = 100;
   tableContext.UpdateSignalTable();
   assert.equal(tableContext.renders, 1, "a confirmed signal displays the panel");
@@ -155,6 +165,8 @@ for (const path of paths) {
   tableContext.UpdateSignalTable();
   assert.equal(tableContext.deletions, 1, "signal loss removes the panel even with an invalid cache");
   assert.equal(tableContext.redraws, 1);
+  assert.equal(tableContext.marketRenders, 3,
+    "le retrait du panneau des signaux ne retire pas celui du marché");
   tableContext.UpdateSignalTable();
   assert.equal(tableContext.deletions, 1, "an already hidden panel is not repeatedly deleted");
   tableContext.LatestSignalTime = 100;
@@ -164,6 +176,8 @@ for (const path of paths) {
   tableContext.InpShowTable = true;
   tableContext.UpdateSignalTable();
   assert.equal(tableContext.renders, 2, "the panel can return when enabled");
+  assert.equal(tableContext.marketRenders, 6,
+    "chaque passage met à jour le panneau de marché, panneau masqué compris");
   assert.match(extract(source, "DeleteTableObjects"), /TableObjectsPresent = false;/);
   const bodies = ["SwSupportsSignalTimeframe", "SwSupportsSignals", "SwEmaDirection", "SwTrendAt", "SwBarSpreadPoints", "SwRiskDistance", "ContextTargetPrice", "SignalEntryPrice", "SignalStatus", "SignalIsActive",
     "HasOppositeExit", "DisplayedSignalIndex", "TableFieldForRow", "TakeProfitText", "EstimateProfit",
@@ -223,6 +237,7 @@ for (const path of paths) {
     _Digits: 2,
     SwCurrentTrend: "n/d",
     SwMarketStage: "n/d",
+    SwEmaOrder: "n/d",
     SwRefreshMarketStage: () => {},
     SwLatestRsi: "n/d",
     SwLatestDivergence: "n/d",
@@ -284,6 +299,29 @@ for (const path of paths) {
   context.emaValues = [[null, 2], [2, 2], [null, 2]];
   assert.equal(context.SwTrendAt(1), "50: n/d - 100: INDECIS - 200: n/d");
   assert.equal(context.SwTrendAt(0), "50: n/d - 100: n/d - 200: n/d");
+  // ORDRE EMA : l'autre moitié de l'alignement, celle que les PENTES ne disent
+  // pas. SwEmaAlignment exige les deux à la fois et rend un seul booléen ; le
+  // panneau de marché les affiche séparément, sinon un « non aligné » ne dirait
+  // pas laquelle des deux moitiés manque.
+  const orderBody = translate(extract(source, "SwEmaOrderAt"))
+    .replace("SwRead(SwEma[0], shift, fast)", "(fast = emaValues[0][0], fast !== null)")
+    .replace("SwRead(SwEma[1], shift, medium)", "(medium = emaValues[1][0], medium !== null)")
+    .replace("SwRead(SwEma[2], shift, slow)", "(slow = emaValues[2][0], slow !== null)");
+  vm.runInContext(orderBody, context);
+  context.emaValues = [[3, 0], [2, 0], [1, 0]];
+  assert.equal(context.SwEmaOrderAt(1), "HAUSSIER (50>100>200)");
+  context.emaValues = [[1, 0], [2, 0], [3, 0]];
+  assert.equal(context.SwEmaOrderAt(1), "BAISSIER (50<100<200)");
+  context.emaValues = [[2, 0], [3, 0], [1, 0]];
+  assert.equal(context.SwEmaOrderAt(1), "CROISEES", "un ordre mêlé n'est pas une tendance");
+  context.emaValues = [[2, 0], [2, 0], [1, 0]];
+  assert.equal(context.SwEmaOrderAt(1), "CROISEES",
+    "deux EMA au même niveau ne s'empilent pas : l'ordre doit être strict");
+  context.emaValues = [[3, 0], [null, 0], [1, 0]];
+  assert.equal(context.SwEmaOrderAt(1), "n/d",
+    "une lecture impossible n'invente pas un ordre");
+  assert.equal(context.SwEmaOrderAt(-1), "n/d", "un décalage négatif est refusé");
+
   context.emaValues = [[3, 2], [3, 2], [3, 2]];
   context._Period = 1;
   const target = context.ContextTargetPrice;
@@ -599,7 +637,12 @@ for (const path of paths) {
   assert.equal(context.TableFieldForRow(0), -1, "l'en-tete ne porte aucun champ");
   assert.equal(context.TableFieldForRow(16), -1, "au-dela de la derniere ligne, aucun champ");
   context._Digits = 2;
+  context.emaValues = [[3, 0], [2, 0], [1, 0]];
+  context.SwEmaOrder = "n/d";
   context.SwRefreshInfo();
+  // SwRefreshInfo relit l'ordre des EMA sur la BOUGIE CLOSE, comme les pentes.
+  assert.equal(context.SwEmaOrder, "HAUSSIER (50>100>200)",
+    "l'ordre des EMA est relu sur la dernière bougie close");
   assert.equal(context.TableLabelCellText(context.TableFieldForRow(4)), "STADE DU MARCHE");
   assert.equal(context.TableLabelCellText(context.TableFieldForRow(6)), "VWAP");
   assert.equal(context.TableLabelCellText(context.TableFieldForRow(7)), "LECTURE ELDER RAY");

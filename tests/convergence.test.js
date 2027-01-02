@@ -292,18 +292,32 @@ for (const path of [
     assert.equal(c.issues.at(-1), "bougie du stade de marché");
     c.barTime = 200;
 
-    // Le panneau est la seule destination : sans signal ni panneau, rien n'est
-    // calculé et aucune relance n'est armée.
-    for (const off of [{ LatestSignalTime: 0 }, { InpShowTable: false }]) {
-      Object.assign(c, { LatestSignalTime: 50, InpShowTable: true }, off);
-      c.calls = [];
-      c.issues = [];
-      c.SwRefreshMarketStage();
-      assert.equal(c.SwMarketStage, "n/d");
-      assert.equal(c.SwMarketStageReady, false);
-      assert.deepEqual(c.calls, []);
-      assert.deepEqual(c.issues, []);
-    }
+    // Le stade ne dépend d'AUCUN signal : le panneau de marché l'affiche même
+    // quand il n'y en a jamais eu. L'ancienne borne sur LatestSignalTime ne
+    // tenait qu'à sa seule destination d'alors, le panneau des signaux, lui-même
+    // retiré du graphique dans ce cas.
+    assert.doesNotMatch(code, /LatestSignalTime/,
+      "le stade de marché ne lit plus l'heure du dernier signal");
+    Object.assign(c, { LatestSignalTime: 0, InpShowTable: true });
+    c.barTime++;
+    c.calls = [];
+    c.issues = [];
+    c.SwRefreshMarketStage();
+    assert.equal(c.SwMarketStage, "HAUSSIER", "sans signal, le stade est calculé");
+    assert.equal(c.SwMarketStageReady, true);
+    assert.deepEqual(c.calls, [[1, 1]]);
+    assert.deepEqual(c.issues, []);
+
+    // Panneaux masqués : là, rien n'est calculé et aucune relance n'est armée.
+    c.InpShowTable = false;
+    c.barTime++;
+    c.calls = [];
+    c.issues = [];
+    c.SwRefreshMarketStage();
+    assert.equal(c.SwMarketStage, "n/d");
+    assert.equal(c.SwMarketStageReady, false);
+    assert.deepEqual(c.calls, []);
+    assert.deepEqual(c.issues, []);
   });
 
   test(`${path}: status data failures stay separate from signal failures`, () => {

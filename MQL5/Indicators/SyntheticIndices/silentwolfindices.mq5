@@ -223,6 +223,22 @@ int TableRowHeight = 18;              // B3 : dérivée de TableTextHeight
 int TableLabelColumnWidth = 96;       // B2 : largeur mesurée (repli 96)
 int TableValueColumnWidth = 140;      // B2 : largeur mesurée (repli 140)
 
+// Panneau de MARCHÉ : objets, cache de rendu et nombre de rubriques. Préfixe
+// distinct de celui des signaux, afin que les deux jeux d'objets ne se
+// marchent jamais dessus au nettoyage.
+const int MarketFieldCount = 5;
+string MarketTableCellPrefix = "SilentWolfMarketCellV1_";
+string MarketTablePanelName  = "SilentWolfMarketPanel";
+string MarketTableHandleName = "SilentWolfMarketHandle";
+string MarketTableTitleName  = "SilentWolfMarketTitle";
+string MarketTableRenderCacheKey = "";
+bool MarketTableRenderCacheValid = false;
+bool MarketTableObjectsPresent = false;
+// Ordre relatif des trois EMA sur la dernière bougie close. SwCurrentTrend n'en
+// donne que les PENTES ; le stade de marché exige aussi l'ordre, et c'est lui
+// qui sépare une tendance établie d'un simple rebond dans un range.
+string SwEmaOrder = "n/d";
+
 // C10 : signale une donnée d'indicateur indisponible. Trace limitée à une fois
 // par minute pour ne pas inonder le journal à chaque tick.
 void ReportDataIssue(const string context)
@@ -1024,6 +1040,22 @@ string SwTrendAt(const int shift)
           + " - 200: " + SwEmaDirection(SwEma[2], shift);
 }
 
+// Ordre relatif des trois EMA sur la bougie `shift`, sans leur pente : les deux
+// moitiés de SwEmaAlignment sont affichées séparément dans le panneau de
+// marché, sans quoi un « non aligné » ne dirait pas laquelle des deux manque.
+string SwEmaOrderAt(const int shift)
+{
+   if(shift < 0)
+      return "n/d";
+   double fast, medium, slow;
+   if(!SwRead(SwEma[0], shift, fast) || !SwRead(SwEma[1], shift, medium)
+      || !SwRead(SwEma[2], shift, slow))
+      return "n/d";
+   if(fast > medium && medium > slow) return "HAUSSIER (50>100>200)";
+   if(fast < medium && medium < slow) return "BAISSIER (50<100<200)";
+   return "CROISEES";
+}
+
 // Toutes les unites de temps standard MT5 peuvent produire un signal : ce sont
 // les regles d'entree qui decident, pas la periode. Seule une valeur hors de
 // cette liste est refusee, PERIOD_CURRENT comprise. La liste reprend
@@ -1079,10 +1111,11 @@ bool SwMarketStageReady = false;
 
 void SwRefreshMarketStage()
 {
-   // Le panneau est la seule destination du stade, et il est masqué tant
-   // qu'aucun signal confirmé n'existe : hors de ce cas le calcul ne servirait
-   // personne et ses relances de données seraient gratuites.
-   if(LatestSignalTime <= 0 || !InpShowTable)
+   // Le stade ne dépend d'AUCUN signal : c'est une lecture du régime courant,
+   // et le panneau de marché l'affiche même quand il n'y a jamais eu de signal.
+   // Il était auparavant forcé à « n/d » dans ce cas, parce que sa seule
+   // destination était le panneau des signaux, lui-même retiré du graphique.
+   if(!InpShowTable)
    {
       SwMarketStage = "n/d";
       SwMarketStageReady = false;
@@ -1166,6 +1199,7 @@ bool SwRefreshInfo()
    string oldDiv14 = SwLatestDiv14;
    string oldTrend = SwCurrentTrend;
    string oldStage = SwMarketStage;
+   string oldOrder = SwEmaOrder;
    if(TimeLocal() >= SwNextHandleRetry
       && (SwRsi7[0] == INVALID_HANDLE || SwRsi14[0] == INVALID_HANDLE
           || SwEma[0] == INVALID_HANDLE || SwEma[1] == INVALID_HANDLE
@@ -1175,10 +1209,13 @@ bool SwRefreshInfo()
       SwInitHandles();
       SwInfoContextReady = false;
       SwCurrentTrend = "n/d";
+      SwEmaOrder = "n/d";
    }
 
    if(StringFind(SwCurrentTrend, "n/d") >= 0 || SwInfoForceContext)
       SwCurrentTrend = SwTrendAt(1);
+   if(StringFind(SwEmaOrder, "n/d") >= 0 || SwInfoForceContext)
+      SwEmaOrder = SwEmaOrderAt(1);
 
    SwRefreshMarketStage();
    if(LatestSignalTime <= 0)
@@ -1194,7 +1231,8 @@ bool SwRefreshInfo()
       SwInfoContextReady = false;
       bool changed = oldRsi != SwLatestRsi || oldDivergence != SwLatestDivergence
                      || oldDiv7 != SwLatestDiv7 || oldDiv14 != SwLatestDiv14
-                     || oldTrend != SwCurrentTrend || oldStage != SwMarketStage;
+                     || oldTrend != SwCurrentTrend || oldStage != SwMarketStage
+                     || oldOrder != SwEmaOrder;
       return changed;
    }
 
@@ -1232,7 +1270,8 @@ bool SwRefreshInfo()
 
    bool changed = oldRsi != SwLatestRsi || oldDivergence != SwLatestDivergence
                   || oldDiv7 != SwLatestDiv7 || oldDiv14 != SwLatestDiv14
-                  || oldTrend != SwCurrentTrend || oldStage != SwMarketStage;
+                  || oldTrend != SwCurrentTrend || oldStage != SwMarketStage
+                  || oldOrder != SwEmaOrder;
    if(InpShowTable)
    {
       string elderText = SwElderPowerText();
@@ -3382,6 +3421,113 @@ string TableCellText(const int row, const int column)
    return "";
 }
 
+// ---------------------------------------------------------------------------
+// PANNEAU DE MARCHÉ. Panneau distinct de celui des signaux, dessiné JUSTE AU
+// DESSUS de lui, même largeur et même bord gauche. Il ne décrit QUE la
+// dernière bougie clôturée : aucune de ses rubriques ne dépend d'un signal, et
+// il reste affiché quand il n'y en a aucun — cas où le panneau des signaux est
+// retiré du graphique.
+//
+// Les deux panneaux partagent TableX/TableY, la position du panneau des
+// SIGNAUX : celui du marché s'en déduit (MarketTableY), de sorte qu'un seul
+// état est enregistré et que les deux se déplacent ensemble. Chacun porte sa
+// propre poignée, sans quoi le bloc deviendrait immobile dès que le panneau
+// des signaux disparaît.
+// ---------------------------------------------------------------------------
+
+int MarketTableRowCount()
+{
+   return MarketFieldCount + 1;
+}
+
+string MarketTableLabelText(const int row)
+{
+   switch(row)
+   {
+      case 1: return "STADE DU MARCHE";
+      case 2: return "ORDRE EMA";
+      case 3: return "PENTES EMA";
+      case 4: return "VWAP";
+      case 5: return "BOUGIE LUE";
+   }
+   return "";
+}
+
+// Toutes les valeurs décrivent la bougie de décalage 1, la dernière clôturée.
+// La rubrique BOUGIE LUE en donne l'heure : c'est elle qui permet de voir que
+// le panneau est à jour, là où celui des signaux fige l'instant du signal.
+string MarketTableValueText(const int row)
+{
+   if(row == 1) return SwMarketStage;
+   if(row == 2) return SwEmaOrder;
+   if(row == 3) return SwCurrentTrend;
+   if(row == 4) return SwVwapText();
+   if(row == 5)
+   {
+      datetime bar = iTime(_Symbol, _Period, 1);
+      return bar > 0 ? TimeToString(bar, TIME_DATE | TIME_MINUTES) : "n/d";
+   }
+   return "";
+}
+
+string MarketTableCellText(const int row, const int column)
+{
+   if(row == 0)
+      return column == 0 ? "MARCHE" : "ACTUEL";
+   return column == 0 ? MarketTableLabelText(row) : MarketTableValueText(row);
+}
+
+// Même largeur que le panneau des signaux : MeasureTableMetrics mesure les
+// libellés et les valeurs des DEUX panneaux, et les deux colonnes sont
+// partagées.
+int MarketTableTotalWidth()
+{
+   return TableLabelColumnWidth + TableValueColumnWidth + 16;
+}
+
+int MarketTableTotalHeight()
+{
+   return TableTitleBarHeight + TableHeaderRowHeight
+          + (MarketTableRowCount() - 1) * TableRowHeight + TableBottomMargin;
+}
+
+// Bord supérieur du panneau de marché : juste au-dessus de celui des signaux.
+int MarketTableY()
+{
+   return TableY - MarketTableTotalHeight() - TableSectionGap;
+}
+
+int MarketTableColumnWidth(const int column)
+{
+   return column == 0 ? TableLabelColumnWidth : TableValueColumnWidth;
+}
+
+int MarketTableColumnLeftEdge(const int column)
+{
+   return TableX + 8 + (column == 1 ? TableLabelColumnWidth : 0);
+}
+
+int MarketTableRowTop(const int row)
+{
+   int top = MarketTableY() + TableTitleBarHeight;
+   if(row == 0)
+      return top;
+   return top + TableHeaderRowHeight + (row - 1) * TableRowHeight;
+}
+
+// Seule la valeur du stade est colorée : c'est la seule rubrique qui porte un
+// verdict, les autres décrivent des mesures. Comparaison exacte et non
+// StringFind, pour ne pas colorer « ORDRE EMA » ni un texte qui contiendrait
+// le mot par ailleurs.
+color MarketTableValueColor(const int row, const color defaultColor)
+{
+   if(row != 1)
+      return defaultColor;
+   if(SwMarketStage == "HAUSSIER") return clrLimeGreen;
+   if(SwMarketStage == "BAISSIER") return clrTomato;
+   return defaultColor;
+}
+
 // P6 : suppression des objets d'une section. Bornes maximales volontaires
 // (et non TableColumnCount, qui vaut 0 pour une section masquée).
 void DeleteTableSectionObjects(const int section)
@@ -3438,6 +3584,19 @@ void MeasureTableMetrics()
       if(TextGetSize(TableUppercaseText(TableCellText(row, 1)), width, height)
          && (int)width > valueWidth)
          valueWidth = (int)width;
+   // Les deux panneaux partagent leurs colonnes : sans cette boucle, une
+   // rubrique propre au panneau de marché déborderait de sa cellule, et le
+   // panneau de marché garderait les largeurs de repli quand aucun signal
+   // n'existe, MeasureTableMetrics n'étant alors appelée que par lui.
+   for(int marketRow = 0; marketRow < MarketTableRowCount(); ++marketRow)
+   {
+      if(TextGetSize(TableUppercaseText(MarketTableCellText(marketRow, 0)), width, height)
+         && (int)width > labelWidth)
+         labelWidth = (int)width;
+      if(TextGetSize(TableUppercaseText(MarketTableCellText(marketRow, 1)), width, height)
+         && (int)width > valueWidth)
+         valueWidth = (int)width;
+   }
    if(labelWidth > 0) TableLabelColumnWidth = labelWidth + 2 * TableTextPaddingX;
    if(valueWidth > 0) TableValueColumnWidth = valueWidth + 2 * TableTextPaddingX;
    TableHeaderRowHeight = TableTextHeight + 8;
@@ -3546,8 +3705,224 @@ string SwTableRenderSignature(const int chartWidth, const int chartHeight,
    return signature;
 }
 
+// Borne HAUTE du panneau des signaux : le panneau de marché occupe la bande
+// juste au-dessus et doit y tenir en entier.
+int SwSignalTableMinY()
+{
+   return MarketTableTotalHeight() + TableSectionGap;
+}
+
+// Bornes de position du panneau des signaux, appliquées à l'identique au
+// rendu, au glisser-déposer et au redimensionnement du graphique. Une seule
+// fonction, sinon les trois jeux de bornes divergent : avant le panneau de
+// marché ils se contentaient de TableY >= 0, ce qui laissait désormais le
+// panneau de marché sortir par le haut. `margin` est la marge laissée en bas
+// et à droite : 12 px au redimensionnement, 0 ailleurs, où la position vient
+// déjà d'un panneau à l'écran.
+void SwClampTablePosition(const int margin)
+{
+   long chartWidth = ChartGetInteger(0, CHART_WIDTH_IN_PIXELS);
+   long chartHeight = ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS);
+   if(chartWidth > 0)
+   {
+      int maxX = (int)chartWidth - TableTotalWidth() - margin;
+      if(maxX < 0) maxX = 0;
+      if(TableX < 0) TableX = 0;
+      if(TableX > maxX) TableX = maxX;
+   }
+   if(chartHeight > 0)
+   {
+      int maxY = (int)chartHeight - TableTotalHeight() - margin;
+      if(maxY < 0) maxY = 0;
+      int minY = SwSignalTableMinY();
+      // Graphique trop court pour les deux panneaux : celui des signaux garde
+      // la priorité, celui du marché déborde par le haut et MT5 l'écrête.
+      if(minY > maxY) minY = maxY;
+      if(TableY < minY) TableY = minY;
+      if(TableY > maxY) TableY = maxY;
+   }
+}
+
+void DeleteMarketTableObjects()
+{
+   for(int row = 0; row <= MarketFieldCount; ++row)
+      for(int column = 0; column < 2; ++column)
+      {
+         string cellName = MarketTableCellPrefix + IntegerToString(row) + "_"
+                           + IntegerToString(column);
+         ObjectDelete(0, cellName + "_bg");
+         ObjectDelete(0, cellName + "_text");
+      }
+   ObjectDelete(0, MarketTablePanelName);
+   ObjectDelete(0, MarketTableHandleName);
+   ObjectDelete(0, MarketTableTitleName);
+   MarketTableObjectsPresent = false;
+   MarketTableRenderCacheValid = false;
+}
+
+string SwMarketTableRenderSignature(const int chartWidth, const int chartHeight,
+                                    const color backgroundColor,
+                                    const color foregroundColor)
+{
+   string signature = IntegerToString(TableX) + ";" + IntegerToString(TableY) + ";"
+                      + IntegerToString(chartWidth) + ";"
+                      + IntegerToString(chartHeight) + ";"
+                      + IntegerToString((int)backgroundColor) + ";"
+                      + IntegerToString((int)foregroundColor) + ";"
+                      + EnumToString((ENUM_TIMEFRAMES)_Period) + ";";
+   for(int row = 0; row < MarketTableRowCount(); ++row)
+      for(int column = 0; column < 2; ++column)
+      {
+         string value = MarketTableCellText(row, column);
+         signature += IntegerToString(StringLen(value)) + ":" + value + ";";
+      }
+   return signature;
+}
+
+// Le panneau de marché est redessiné par le même chemin que celui des signaux :
+// UpdateSignalTable l'appelle en PREMIER, avant son propre retrait quand aucun
+// signal n'existe. Aucun appelant ne peut donc l'oublier, et le panneau reste
+// à l'écran sans signal — ce qu'aucun appel ajouté aux sept sites d'appel de
+// UpdateSignalTable n'aurait garanti durablement.
+void UpdateMarketTable()
+{
+   if(!InpShowTable || InpInternalBufferOnly)
+   {
+      if(MarketTableObjectsPresent)
+      {
+         DeleteMarketTableObjects();
+         ChartRedraw(0);
+      }
+      return;
+   }
+   long chartWidth = ChartGetInteger(0, CHART_WIDTH_IN_PIXELS);
+   long chartHeight = ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS);
+   color backgroundColor = (color)ChartGetInteger(0, CHART_COLOR_BACKGROUND);
+   color foregroundColor = (color)ChartGetInteger(0, CHART_COLOR_FOREGROUND);
+   string renderSignature = SwMarketTableRenderSignature((int)chartWidth,
+                                                         (int)chartHeight,
+                                                         backgroundColor,
+                                                         foregroundColor);
+   if(MarketTableRenderCacheValid && renderSignature == MarketTableRenderCacheKey)
+      return;
+   MarketTableObjectsPresent = true;
+   // Métriques et bornes sont appliquées ICI, avant le dessin de l'un ou
+   // l'autre panneau : MarketTableY se déduit de TableY, et une position
+   // corrigée après coup laisserait le panneau de marché décalé d'un rendu.
+   MeasureTableMetrics();
+   SwClampTablePosition(0);
+   renderSignature = SwMarketTableRenderSignature((int)chartWidth, (int)chartHeight,
+                                                  backgroundColor, foregroundColor);
+
+   int panelTop = MarketTableY();
+   int panelWidth = MarketTableTotalWidth();
+
+   if(ObjectFind(0, MarketTablePanelName) < 0)
+      ObjectCreate(0, MarketTablePanelName, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+   ObjectSetInteger(0, MarketTablePanelName, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, MarketTablePanelName, OBJPROP_XDISTANCE, TableX);
+   ObjectSetInteger(0, MarketTablePanelName, OBJPROP_YDISTANCE, panelTop);
+   ObjectSetInteger(0, MarketTablePanelName, OBJPROP_XSIZE, panelWidth);
+   ObjectSetInteger(0, MarketTablePanelName, OBJPROP_YSIZE, MarketTableTotalHeight());
+   ObjectSetInteger(0, MarketTablePanelName, OBJPROP_BGCOLOR, backgroundColor);
+   ObjectSetInteger(0, MarketTablePanelName, OBJPROP_COLOR, foregroundColor);
+   ObjectSetInteger(0, MarketTablePanelName, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+   ObjectSetInteger(0, MarketTablePanelName, OBJPROP_BACK, false);
+   ObjectSetInteger(0, MarketTablePanelName, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, MarketTablePanelName, OBJPROP_HIDDEN, true);
+   ObjectSetInteger(0, MarketTablePanelName, OBJPROP_ZORDER, 0);
+
+   if(ObjectFind(0, MarketTableHandleName) < 0)
+      ObjectCreate(0, MarketTableHandleName, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+   ObjectSetInteger(0, MarketTableHandleName, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, MarketTableHandleName, OBJPROP_XDISTANCE, TableX);
+   ObjectSetInteger(0, MarketTableHandleName, OBJPROP_YDISTANCE, panelTop);
+   ObjectSetInteger(0, MarketTableHandleName, OBJPROP_XSIZE, panelWidth);
+   ObjectSetInteger(0, MarketTableHandleName, OBJPROP_YSIZE, TableTitleBarHeight);
+   ObjectSetInteger(0, MarketTableHandleName, OBJPROP_BGCOLOR, backgroundColor);
+   ObjectSetInteger(0, MarketTableHandleName, OBJPROP_COLOR, foregroundColor);
+   ObjectSetInteger(0, MarketTableHandleName, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+   ObjectSetInteger(0, MarketTableHandleName, OBJPROP_SELECTABLE, true);
+   ObjectSetInteger(0, MarketTableHandleName, OBJPROP_HIDDEN, true);
+   ObjectSetInteger(0, MarketTableHandleName, OBJPROP_ZORDER, 10);
+
+   if(ObjectFind(0, MarketTableTitleName) < 0)
+      ObjectCreate(0, MarketTableTitleName, OBJ_LABEL, 0, 0, 0);
+   ObjectSetInteger(0, MarketTableTitleName, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, MarketTableTitleName, OBJPROP_ANCHOR, ANCHOR_CENTER);
+   ObjectSetInteger(0, MarketTableTitleName, OBJPROP_XDISTANCE, TableX + panelWidth / 2);
+   ObjectSetInteger(0, MarketTableTitleName, OBJPROP_YDISTANCE,
+                    panelTop + TableTitleBarHeight / 2);
+   ObjectSetInteger(0, MarketTableTitleName, OBJPROP_COLOR, foregroundColor);
+   ObjectSetInteger(0, MarketTableTitleName, OBJPROP_FONTSIZE, TableFontSizePoints);
+   ObjectSetInteger(0, MarketTableTitleName, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, MarketTableTitleName, OBJPROP_HIDDEN, true);
+   ObjectSetInteger(0, MarketTableTitleName, OBJPROP_ZORDER, 11);
+   ObjectSetString(0, MarketTableTitleName, OBJPROP_FONT, TableFontName);
+   string marketTimeframe = EnumToString((ENUM_TIMEFRAMES)_Period);
+   StringReplace(marketTimeframe, "PERIOD_", "");
+   ObjectSetString(0, MarketTableTitleName, OBJPROP_TEXT,
+                   StringFormat("MARCHE | %s", marketTimeframe));
+
+   for(int row = 0; row < MarketTableRowCount(); ++row)
+      for(int column = 0; column < 2; ++column)
+      {
+         string cellName = MarketTableCellPrefix + IntegerToString(row) + "_"
+                           + IntegerToString(column);
+         string backName = cellName + "_bg";
+         string textName = cellName + "_text";
+         int leftEdge = MarketTableColumnLeftEdge(column);
+         int rowTop = MarketTableRowTop(row);
+         int rowHeight = row == 0 ? TableHeaderRowHeight : TableRowHeight;
+
+         if(ObjectFind(0, backName) < 0)
+            ObjectCreate(0, backName, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+         ObjectSetInteger(0, backName, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+         ObjectSetInteger(0, backName, OBJPROP_XDISTANCE, leftEdge);
+         ObjectSetInteger(0, backName, OBJPROP_YDISTANCE, rowTop);
+         ObjectSetInteger(0, backName, OBJPROP_XSIZE, MarketTableColumnWidth(column));
+         ObjectSetInteger(0, backName, OBJPROP_YSIZE, rowHeight);
+         ObjectSetInteger(0, backName, OBJPROP_BGCOLOR,
+                          row == 0 ? foregroundColor : backgroundColor);
+         ObjectSetInteger(0, backName, OBJPROP_COLOR, foregroundColor);
+         ObjectSetInteger(0, backName, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+         ObjectSetInteger(0, backName, OBJPROP_BACK, false);
+         ObjectSetInteger(0, backName, OBJPROP_SELECTABLE, false);
+         ObjectSetInteger(0, backName, OBJPROP_HIDDEN, true);
+         ObjectSetInteger(0, backName, OBJPROP_ZORDER, 1);
+
+         // Le texte est créé APRÈS son fond : l'ordre de dessin suit l'ordre de
+         // création des objets, pas le ZORDER (voir la note G4 de SetTableCell).
+         if(ObjectFind(0, textName) < 0)
+            ObjectCreate(0, textName, OBJ_LABEL, 0, 0, 0);
+         ObjectSetInteger(0, textName, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+         ObjectSetInteger(0, textName, OBJPROP_ANCHOR, ANCHOR_LEFT);
+         ObjectSetInteger(0, textName, OBJPROP_XDISTANCE, leftEdge + TableTextPaddingX);
+         ObjectSetInteger(0, textName, OBJPROP_YDISTANCE, rowTop + rowHeight / 2);
+         ObjectSetInteger(0, textName, OBJPROP_COLOR,
+                          row == 0 ? backgroundColor
+                                   : (column == 1
+                                      ? MarketTableValueColor(row, foregroundColor)
+                                      : foregroundColor));
+         ObjectSetInteger(0, textName, OBJPROP_FONTSIZE, TableFontSizePoints);
+         ObjectSetInteger(0, textName, OBJPROP_SELECTABLE, false);
+         ObjectSetInteger(0, textName, OBJPROP_HIDDEN, true);
+         ObjectSetInteger(0, textName, OBJPROP_ZORDER, 2);
+         ObjectSetString(0, textName, OBJPROP_FONT, TableFontName);
+         ObjectSetString(0, textName, OBJPROP_TEXT,
+                         TableUppercaseText(MarketTableCellText(row, column)));
+      }
+
+   ChartRedraw(0);
+   MarketTableRenderCacheKey = renderSignature;
+   MarketTableRenderCacheValid = true;
+}
+
 void UpdateSignalTable()
 {
+   // EN PREMIER, et avant le retrait ci-dessous : le panneau de marché ne
+   // dépend pas des signaux et reste affiché quand celui-ci disparaît.
+   UpdateMarketTable();
    if(!InpShowTable || LatestSignalTime <= 0)
    {
       if(TableObjectsPresent)
@@ -3567,10 +3942,7 @@ void UpdateSignalTable()
       return;
    TableObjectsPresent = true;
    MeasureTableMetrics();
-   if(chartWidth > 0)
-      TableX = (int)MathMax(0, MathMin(TableX, chartWidth - TableTotalWidth()));
-   if(chartHeight > 0)
-      TableY = (int)MathMax(0, MathMin(TableY, chartHeight - TableTotalHeight()));
+   SwClampTablePosition(0);
    renderSignature = SwTableRenderSignature((int)chartWidth, (int)chartHeight,
                                             backgroundColor, foregroundColor);
 
@@ -4504,24 +4876,26 @@ void OnChartEvent(const int id, const long &lparam,
       if(sparam == TablePanelName || sparam == TableHandleName || sparam == TableTitleName
          || StringFind(sparam, TableCellPrefix) == 0)
          TableRenderCacheValid = false;
+      if(sparam == MarketTablePanelName || sparam == MarketTableHandleName
+         || sparam == MarketTableTitleName
+         || StringFind(sparam, MarketTableCellPrefix) == 0)
+         MarketTableRenderCacheValid = false;
    }
-   if(!InpInternalBufferOnly && id == CHARTEVENT_OBJECT_DRAG && sparam == TableHandleName)
+   // Les DEUX poignées écrivent la même position, celle du panneau des
+   // signaux : celle du panneau de marché la déduit de son propre bord
+   // supérieur. Sans cette seconde poignée le bloc serait immobile dès qu'il
+   // n'y a aucun signal, seul cas où le panneau de marché est seul à l'écran.
+   if(!InpInternalBufferOnly && id == CHARTEVENT_OBJECT_DRAG
+      && (sparam == TableHandleName || sparam == MarketTableHandleName))
    {
-      TableX = (int)ObjectGetInteger(0, TableHandleName, OBJPROP_XDISTANCE);
-      TableY = (int)ObjectGetInteger(0, TableHandleName, OBJPROP_YDISTANCE);
+      TableX = (int)ObjectGetInteger(0, sparam, OBJPROP_XDISTANCE);
+      TableY = (int)ObjectGetInteger(0, sparam, OBJPROP_YDISTANCE);
+      if(sparam == MarketTableHandleName)
+         TableY += MarketTableTotalHeight() + TableSectionGap;
 
-      long chartWidth = ChartGetInteger(0, CHART_WIDTH_IN_PIXELS);
-      long chartHeight = ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS);
-      int maxX = (int)chartWidth - TableTotalWidth();
-      int maxY = (int)chartHeight - TableTotalHeight();
-      if(maxX < 0) maxX = 0;
-      if(maxY < 0) maxY = 0;
-      if(TableX < 0) TableX = 0;
-      if(TableY < 0) TableY = 0;
-      if(TableX > maxX) TableX = maxX;
-      if(TableY > maxY) TableY = maxY;
+      SwClampTablePosition(0);
 
-      ObjectSetInteger(0, TableHandleName, OBJPROP_SELECTED, false);
+      ObjectSetInteger(0, sparam, OBJPROP_SELECTED, false);
       TablePositionCustomized = true;
       if(GlobalVariableSet(TablePositionKey("x"), TableX) == 0
          || GlobalVariableSet(TablePositionKey("y"), TableY) == 0)
@@ -4537,16 +4911,14 @@ void OnChartEvent(const int id, const long &lparam,
       int maxY = (int)chartHeight - TableTotalHeight() - 12;
       if(maxX < 0) maxX = 0;
       if(maxY < 0) maxY = 0;
-      if(TablePositionCustomized)
-      {
-         if(TableX > maxX) TableX = maxX;
-         if(TableY > maxY) TableY = maxY;
-      }
-      else
+      if(!TablePositionCustomized)
       {
          TableX = maxX;
          TableY = maxY;
       }
+      // Mêmes bornes que partout ailleurs, position par défaut comprise : le
+      // coin bas-droit doit laisser la place du panneau de marché au-dessus.
+      SwClampTablePosition(12);
       // B4 : le rendu réapplique l'auto-compaction (TableSectionCount lit
       // CHART_HEIGHT_IN_PIXELS à chaque appel).
       UpdateSignalTable();
@@ -4588,6 +4960,7 @@ void OnDeinit(const int reason)
    // le panneau réduit à une section, les cellules de la section PRÉCÉDENT
    // auraient survécu au retrait de l'indicateur.
    DeleteTableObjects();
+   DeleteMarketTableObjects();
 
    for(int row = 0; row < 3; ++row)
       for(int column = 0; column < 10; ++column)
