@@ -3676,7 +3676,7 @@ string MarketTableValueText(const int row)
 string MarketTableCellText(const int row, const int column)
 {
    if(row == 0)
-      return column == 0 ? "MARCHE" : "ACTUEL";
+      return column == 0 ? "MARCHÉ EN COURS" : "ACTUEL";
    return column == 0 ? MarketTableLabelText(row) : MarketTableValueText(row);
 }
 
@@ -4065,7 +4065,7 @@ void UpdateMarketTable()
    string marketTimeframe = EnumToString((ENUM_TIMEFRAMES)_Period);
    StringReplace(marketTimeframe, "PERIOD_", "");
    ObjectSetString(0, MarketTableTitleName, OBJPROP_TEXT,
-                   StringFormat("MARCHE | %s", marketTimeframe));
+                   StringFormat("MARCHÉ EN COURS | %s", marketTimeframe));
 
    for(int row = 0; row < MarketTableRowCount(); ++row)
       for(int column = 0; column < 2; ++column)

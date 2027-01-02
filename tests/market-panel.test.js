@@ -121,7 +121,7 @@ for (const path of [
   test(`${path}: the market panel reads the closed bar, never a signal`, () => {
     const c = panelContext(path);
     assert.equal(c.MarketTableRowCount(), 9, "un en-tête et huit rubriques");
-    assert.equal(c.MarketTableCellText(0, 0), "MARCHE");
+    assert.equal(c.MarketTableCellText(0, 0), "MARCHÉ EN COURS");
     assert.equal(c.MarketTableCellText(0, 1), "ACTUEL");
     // Chaque écart suit immédiatement la rubrique qu'il chiffre : le faisceau
     // après les pentes, l'écart VWAP après le VWAP.
