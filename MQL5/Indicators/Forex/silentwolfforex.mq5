@@ -200,7 +200,7 @@ bool ReplayPreviousSignalKnown = true;
 datetime EntryAlertArmedBarTime = 0;       // C-R1
 
 // C12: field indexes determine panel rows and colorization.
-const int FieldCount     = 14;
+const int FieldCount     = 12;
 // TROIS cibles : 1R, 2R et 3R. Le signal ne se clot qu'au TP3.
 double LatestTakeProfit1 = EMPTY_VALUE;
 double LatestTakeProfit2 = EMPTY_VALUE;
@@ -3209,13 +3209,11 @@ int TableFieldForRow(const int row)
       case 5: return 3;   // ENTREE
       case 6: return 4;   // STOP
       case 7: return 5;   // RISQUE MIN
-      case 8: return 6;   // TP1 (1R)
-      case 9: return 10;  // TP2 (2R)
-      case 10: return 11; // TP3 (3R)
-      case 11: return 7;  // MONTANT TP1 MIN
-      case 12: return 8;  // RSI
-      case 13: return 9;  // DIVERGENCE RSI
-      case 14: return 14; // LECTURE FI (MT5)
+      case 8: return 6;   // TP : les trois cibles sur une ligne
+      case 9: return 7;   // MONTANT TP1 MIN
+      case 10: return 8;  // RSI
+      case 11: return 9;  // DIVERGENCE RSI
+      case 12: return 14; // LECTURE FI (MT5)
    }
    return -1;
 }
@@ -3294,9 +3292,7 @@ string TableLabelCellText(const int field)
    if(field == 3) return "ENTREE";
    if(field == 4) return "STOP";
    if(field == 5) return InpIncludeSpreadInRisk ? "RISQUE MIN (spread)" : "RISQUE MIN";
-   if(field == 6) return "TP1 (1R)";
-   if(field == 10) return "TP2 (2R)";
-   if(field == 11) return "TP3 (3R)";
+   if(field == 6) return "TP";
    if(field == 7) return "MONTANT TP1 MIN";
    if(field == 8) return "RSI " + SwTimeframeName();
    if(field == 9) return "DIVERGENCE RSI";
@@ -3450,6 +3446,21 @@ string TakeProfitText(const double target)
       || LatestSignalDirection * (target - LatestEntry1Price) <= 0)
       return "n/d";
    return DoubleToString(target, _Digits);
+}
+
+// Les trois cibles sur UNE SEULE LIGNE, dans l'ordre TP1 / TP2 / TP3, soit
+// 1R / 2R / 3R. Chaque prix passe par TakeProfitText, donc une cible
+// inutilisable affiche "n/d" a sa place sans faire disparaitre les autres.
+string TargetsText()
+{
+   string tp1 = TakeProfitText(LatestTakeProfit1);
+   string tp2 = TakeProfitText(LatestTakeProfit2);
+   string tp3 = TakeProfitText(LatestTakeProfit3);
+   // Les trois sont publiees ensemble ou pas du tout : quand elles manquent
+   // toutes, une seule mention suffit, et la colonne n'est pas elargie de
+   // trois fois le meme texte.
+   if(tp1 == "n/d" && tp2 == "n/d" && tp3 == "n/d") return "n/d";
+   return tp1 + " / " + tp2 + " / " + tp3;
 }
 
 // Suivi théorique : les OHLC ne permettent pas de déterminer l'ordre intrabar.
@@ -3678,9 +3689,7 @@ string TableCellText(const int row, const int column)
    if(field == 3) return PriceText(LatestEntry1Price);
    if(field == 4) return PriceText(LatestStopPrice);
    if(field == 5) return RiskText(LatestEntry1Risk);
-   if(field == 6) return TakeProfitText(LatestTakeProfit1);
-   if(field == 10) return TakeProfitText(LatestTakeProfit2);
-   if(field == 11) return TakeProfitText(LatestTakeProfit3);
+   if(field == 6) return TargetsText();
    if(field == 7) return RiskText(LatestTakeProfitAmount);
    if(field == 8) return SwLatestRsi;
    return "";

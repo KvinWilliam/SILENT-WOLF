@@ -203,7 +203,7 @@ for (const path of paths) {
   const bodies = ["SwSupportsSignalTimeframe", "SwSupportsSignals", "SwEmaDirection", "SwTrendAt", "SwBarSpreadPoints", "SwRiskDistance", "ContextTargetPrice", "SignalEntryPrice", "SignalStatus", "SignalIsActive",
     "HasOppositeExit", "DisplayedSignalIndex", "TableFieldForRow", "TakeProfitText", "EstimateProfit",
     "TableUppercaseText",
-    "TableLabelCellText", "TableCellText", "SwForceIndexText", "SignalCanBeTracked",
+    "TableLabelCellText", "TargetsText", "TableCellText", "SwForceIndexText", "SignalCanBeTracked",
     "SwRefreshInfo"].map(name => extract(source, name));
   if (baseline) assert.deepEqual(bodies, baseline);
   else baseline = bodies;
@@ -747,10 +747,10 @@ for (const path of paths) {
   // rubriques de contexte -- STADE DU MARCHE, TENDANCE EMA, VWAP -- n'y sont
   // plus : elles lisaient la derniere bougie close et etaient des doublons
   // EXACTS des lignes 1, 3 et 5 du panneau de marche.
-  assert.deepEqual(Array.from({ length: 14 }, (_, i) => context.TableFieldForRow(i + 1)),
-    [0, 1, 2, 13, 3, 4, 5, 6, 10, 11, 7, 8, 9, 14]);
+  assert.deepEqual(Array.from({ length: 12 }, (_, i) => context.TableFieldForRow(i + 1)),
+    [0, 1, 2, 13, 3, 4, 5, 6, 7, 8, 9, 14]);
   assert.equal(context.TableFieldForRow(0), -1, "l'en-tete ne porte aucun champ");
-  assert.equal(context.TableFieldForRow(15), -1, "au-dela de la derniere ligne, aucun champ");
+  assert.equal(context.TableFieldForRow(13), -1, "au-dela de la derniere ligne, aucun champ");
   context._Digits = 2;
   context.emaValues = [[3, 0], [2, 0], [1, 0]];
   context.SwEmaOrder = "n/d";
@@ -759,17 +759,23 @@ for (const path of paths) {
   assert.equal(context.SwEmaOrder, "HAUSSIER (50>100>200)",
     "l'ordre des EMA est relu sur la dernière bougie close");
   assert.equal(context.TableLabelCellText(context.TableFieldForRow(4)), "LECTURE ELDER RAY");
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(14)), "LECTURE FI (MT5)");
-  // Les trois cibles se suivent, apres STOP et RISQUE MIN.
-  assert.deepEqual([6, 10, 11].map(f => context.TableLabelCellText(f)),
-    ["TP1 (1R)", "TP2 (2R)", "TP3 (3R)"]);
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(11)), "MONTANT TP1 MIN");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(12)), "LECTURE FI (MT5)");
+  // UNE SEULE RUBRIQUE pour les trois cibles. Les champs 10 et 11 sont
+  // redevenus libres : un libelle sur l'un d'eux serait une rubrique fantome,
+  // affichee par aucune ligne.
+  assert.equal(context.TableLabelCellText(6), "TP");
+  assert.deepEqual([10, 11].map(f => context.TableLabelCellText(f)), ["", ""]);
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(9)), "MONTANT TP1 MIN");
   // Aucun libelle de contexte ni de verdict ne subsiste, a AUCUN rang.
-  const signalLabels = Array.from({ length: 14 },
+  const signalLabels = Array.from({ length: 12 },
     (_, i) => context.TableLabelCellText(context.TableFieldForRow(i + 1)));
   for (const gone of ["STADE DU MARCHE", "TENDANCE EMA", "VWAP", "FRAGILITE",
-                      "INTERPRETATION", "TP", "MONTANT TP MIN"])
+                      "INTERPRETATION", "MONTANT TP MIN",
+                      "TP1 (1R)", "TP2 (2R)", "TP3 (3R)"])
     assert(!signalLabels.includes(gone), `${gone} a quitte le panneau des signaux`);
+  // UNE SEULE rubrique porte les cibles, et elle s'appelle TP.
+  assert.equal(signalLabels.filter(label => label.startsWith("TP")).length, 1);
+  assert(signalLabels.includes("TP"));
   context.LatestSignalTime = 100;
   context.TIME_DATE = 1;
   context.TIME_MINUTES = 2;
@@ -778,7 +784,9 @@ for (const path of paths) {
     "the latest signal keeps its date-and-time display");
   context.LatestTakeProfitAmount = 3;
   context.RiskText = value => value === Infinity ? "n/d" : value.toFixed(2);
-  assert.equal(context.TableCellText(11, 1), "3.00", "the panel displays the estimated TP amount");
+  assert.equal(context.TableCellText(9, 1), "3.00", "the panel displays the estimated TP amount");
+  // LES TROIS PRIX SUR UNE SEULE LIGNE, dans l'ordre 1R / 2R / 3R.
+  assert.equal(context.TableCellText(8, 1), "110.00 / 120.00 / 130.00");
 
   // Le stade de marche, la tendance EMA et le VWAP ne sont plus LUS par ce
   // panneau : les changer n'y change plus rien. Les deux lectures liees au
@@ -786,11 +794,11 @@ for (const path of paths) {
   // fonctions ecraseraient un bouchon pose dans le contexte initial.
   context.SwElderPowerText = () => "AUCUN";
   context.SwForceIndexText = () => "AUCUN";
-  const snapshot = Array.from({ length: 15 }, (_, i) => context.TableCellText(i, 1));
+  const snapshot = Array.from({ length: 13 }, (_, i) => context.TableCellText(i, 1));
   context.SwMarketStage = "CONSOLIDATION (RANGE)";
   context.SwCurrentTrend = "50: BAISSIER - 100: BAISSIER - 200: BAISSIER";
   context.SwVwapText = () => "BAISSIER (semaine (auto))";
-  assert.deepEqual(Array.from({ length: 15 }, (_, i) => context.TableCellText(i, 1)),
+  assert.deepEqual(Array.from({ length: 13 }, (_, i) => context.TableCellText(i, 1)),
     snapshot, "le panneau des signaux ne bouge pas quand le marche bouge");
   context.SwVwapText = () => "HAUSSIER (jour)";
 
@@ -802,10 +810,10 @@ for (const path of paths) {
   // signal.
   assert.equal(context.SwLatestDivergence, "AUCUN");
   assert.equal(context.TableCellText(4, 1), "AUCUN");
-  assert.equal(context.TableCellText(13, 1), "AUCUN");
-  assert.equal(context.TableCellText(14, 1), "AUCUN");
+  assert.equal(context.TableCellText(11, 1), "AUCUN");
+  assert.equal(context.TableCellText(12, 1), "AUCUN");
   context.SwForceIndexText = () => "2: HAUSSIER | 13: BAISSIER";
-  assert.equal(context.TableCellText(14, 1), "2: HAUSSIER | 13: BAISSIER");
+  assert.equal(context.TableCellText(12, 1), "2: HAUSSIER | 13: BAISSIER");
   assert.equal(context.TableUppercaseText("Étoile filante"), "ÉTOILE FILANTE");
   // TakeProfitText prend desormais la cible en parametre : une seule fonction
   // pour les trois rubriques, donc un seul jeu de garde-fous.
@@ -816,7 +824,19 @@ for (const path of paths) {
   // Une cible du mauvais cote de l'entree n'est pas affichee non plus.
   assert.equal(context.TakeProfitText(95), "n/d",
     "une cible sous l'entree d'un achat est refusee");
-  assert.match(source, /const int FieldCount\s*=\s*14;/);
+  assert.equal(context.TargetsText(), "110.00 / 120.00 / 130.00");
+  // Une seule cible perdue laisse les autres lisibles...
+  context.LatestTakeProfit2 = Infinity;
+  assert.equal(context.TargetsText(), "110.00 / n/d / 130.00");
+  context.LatestTakeProfit2 = 120;
+  // ...mais les trois perdues ne produisent qu'une mention, pas trois : la
+  // colonne est dimensionnee sur la valeur la plus large du panneau.
+  Object.assign(context, { LatestTakeProfit1: Infinity, LatestTakeProfit2: Infinity,
+    LatestTakeProfit3: Infinity });
+  assert.equal(context.TargetsText(), "n/d");
+  Object.assign(context, { LatestTakeProfit1: 110, LatestTakeProfit2: 120,
+    LatestTakeProfit3: 130 });
+  assert.match(source, /const int FieldCount\s*=\s*12;/);
   // Ni fonction, ni entree, ni globale : tout a disparu des deux fichiers.
   assert.doesNotMatch(source, /Fragility|FRAGILITE|Interpretation|INTERPRETATION/);
   // Le panneau des signaux ne lit plus AUCUNE valeur de marche en direct.
@@ -859,7 +879,8 @@ for (const path of paths) {
     LatestLiquidityStop: "Intact SELLER 117695.31", LatestLiquidityTarget: "Jour L 116898.25",
   });
   assert.equal(context.TableCellText(6, 1), "117400");
-  assert.equal(context.TableCellText(8, 1), "115500.00");
+  assert.equal(context.TableCellText(8, 1), "115500.00 / 113700.00 / 111900.00",
+    "a la vente aussi, les trois cibles tiennent sur une ligne");
   context.LatestSignalDirection = 1;
   context.LatestLiquidityStop = "Intact BUYER 100.00";
   assert.equal(context.TableCellText(6, 1), "117400");
