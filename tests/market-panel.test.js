@@ -48,7 +48,7 @@ const NAMES = [
 function panelContext(path) {
   const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
   const c = {
-    FieldCount: 15, MarketFieldCount: 5,
+    FieldCount: 15, MarketFieldCount: 8,
     TableMaxColumns: 2, TableMaxSections: 2,
     TableTextPaddingX: 6, TableBottomMargin: 8, TableSectionGap: 8,
     TableTitleBarHeight: 28, TableTextHeight: 12,
@@ -58,6 +58,8 @@ function panelContext(path) {
     InpAutoCompactTable: false,
     chartWidth: 1200, chartHeight: 800,
     SwMarketStage: "HAUSSIER", SwEmaOrder: "HAUSSIER (50>100>200)",
+    SwEmaBeamText: "+1.85 ATR", SwVwapGapText: "-0.18 ATR",
+    SwExtensionText: "+0.42 ATR",
     SwCurrentTrend: "50: HAUSSIER - 100: HAUSSIER - 200: HAUSSIER",
     SwVwapText: () => "HAUSSIER (jour)",
     _Symbol: "EURUSD", _Period: 5, TIME_DATE: 1, TIME_MINUTES: 2,
@@ -118,25 +120,28 @@ for (const path of [
 
   test(`${path}: the market panel reads the closed bar, never a signal`, () => {
     const c = panelContext(path);
-    assert.equal(c.MarketTableRowCount(), 6, "un en-tête et cinq rubriques");
+    assert.equal(c.MarketTableRowCount(), 9, "un en-tête et huit rubriques");
     assert.equal(c.MarketTableCellText(0, 0), "MARCHE");
     assert.equal(c.MarketTableCellText(0, 1), "ACTUEL");
+    // Chaque écart suit immédiatement la rubrique qu'il chiffre : le faisceau
+    // après les pentes, l'écart VWAP après le VWAP.
     assert.deepEqual(
-      Array.from({ length: 5 }, (_, i) => c.MarketTableCellText(i + 1, 0)),
-      ["STADE DU MARCHE", "ORDRE EMA", "PENTES EMA", "VWAP", "BOUGIE LUE"]);
+      Array.from({ length: 8 }, (_, i) => c.MarketTableCellText(i + 1, 0)),
+      ["STADE DU MARCHE", "ORDRE EMA", "PENTES EMA", "FAISCEAU EMA", "VWAP",
+        "ECART VWAP", "EXTENSION EMA50", "BOUGIE LUE"]);
     assert.deepEqual(
-      Array.from({ length: 5 }, (_, i) => c.MarketTableCellText(i + 1, 1)),
+      Array.from({ length: 8 }, (_, i) => c.MarketTableCellText(i + 1, 1)),
       ["HAUSSIER", "HAUSSIER (50>100>200)",
-        "50: HAUSSIER - 100: HAUSSIER - 200: HAUSSIER", "HAUSSIER (jour)",
-        `${c.closedBar}:3`]);
-    assert.equal(c.MarketTableCellText(6, 0), "", "au-delà, aucune rubrique");
-    assert.equal(c.MarketTableCellText(6, 1), "");
+        "50: HAUSSIER - 100: HAUSSIER - 200: HAUSSIER", "+1.85 ATR",
+        "HAUSSIER (jour)", "-0.18 ATR", "+0.42 ATR", `${c.closedBar}:3`]);
+    assert.equal(c.MarketTableCellText(9, 0), "", "au-delà, aucune rubrique");
+    assert.equal(c.MarketTableCellText(9, 1), "");
 
     // BOUGIE LUE est la rubrique qui prouve que le panneau est à jour : elle
     // donne l'heure de la bougie CLOSE (décalage 1), pas celle en formation ni
     // celle d'un signal.
     c.closedBar = 0;
-    assert.equal(c.MarketTableCellText(5, 1), "n/d",
+    assert.equal(c.MarketTableCellText(8, 1), "n/d",
       "sans bougie close, l'heure n'est pas inventée");
 
     // Aucune rubrique ne lit l'état du dernier signal.
@@ -213,6 +218,102 @@ for (const path of [
     c.SwClampTablePosition(0);
     assert.equal(c.TableX, 37);
     assert.equal(c.TableY, 41);
+  });
+
+  test(`${path}: gaps are normalised by the ATR of the same candle`, () => {
+    const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+    const c = {
+      INVALID_HANDLE: -1, EMPTY_VALUE: Number.MAX_VALUE,
+      MathIsValidNumber: Number.isFinite,
+      DoubleToString: (value, digits) => value.toFixed(digits),
+      SwEma: [10, 11, 12], AtrHandle: 20,
+      // read(handle, shift) : null = lecture impossible, comme SwRead qui rend
+      // false sans écrire la valeur.
+      values: { 10: 1.2000, 12: 1.1000, 20: 0.0100 },
+      vwap: 1.1500, vwapClose: 1.2500,
+      read: (handle, shift) => (shift >= 1 && c.values[handle] !== undefined
+        ? c.values[handle] : null),
+      SwSessionVwapAt: () => c.vwap,
+      SwSessionVwapCloseAt: () => c.vwapClose,
+    };
+    vm.createContext(c);
+    vm.runInContext(
+      extract(source, "SwGapText")
+        .replace(/string SwGapText\([\s\S]*?\)\n\{/, "function SwGapText(gapAtr)\n{"),
+      c);
+    vm.runInContext(
+      extract(source, "SwGapsAt")
+        .replace(/bool SwGapsAt\([\s\S]*?\)\n\{/,
+          "function SwGapsAt(shift)\n{\n   let beamAtr, extensionAtr, vwapAtr, atr;")
+        .replace("SwRead(SwEma[0], shift, fast)", "((fast = read(SwEma[0], shift)) !== null)")
+        .replace("SwRead(SwEma[2], shift, slow)", "((slow = read(SwEma[2], shift)) !== null)")
+        .replace("SwRead(AtrHandle, shift, atr)", "((atr = read(AtrHandle, shift)) !== null)")
+        .replace(/return false;/g, "return null;")
+        .replace(/return MathIsValidNumber\(beamAtr\)[\s\S]*?MathIsValidNumber\(vwapAtr\);/,
+          "return (MathIsValidNumber(beamAtr) && MathIsValidNumber(extensionAtr)"
+          + " && MathIsValidNumber(vwapAtr))\n"
+          + "      ? { beamAtr, extensionAtr, vwapAtr, atr } : null;")
+        .replace(/\b(?:bool|double|int|datetime)\s+/g, "let "),
+      c);
+
+    // EMA50 = 1.2000, EMA200 = 1.1000, clôture = 1.2500, VWAP = 1.1500,
+    // ATR = 0.0100. Les trois écarts sont donc 10, 5 et 10 ATR.
+    const round = o => ({
+      beamAtr: Number(o.beamAtr.toFixed(6)),
+      extensionAtr: Number(o.extensionAtr.toFixed(6)),
+      vwapAtr: Number(o.vwapAtr.toFixed(6)),
+      atr: o.atr,
+    });
+    assert.deepEqual(round(c.SwGapsAt(1)),
+      { beamAtr: 10, extensionAtr: 5, vwapAtr: 10, atr: 0.01 });
+
+    // C'est bien une NORMALISATION : doubler l'ATR divise les trois par deux.
+    c.values[20] = 0.0200;
+    assert.deepEqual(round(c.SwGapsAt(1)),
+      { beamAtr: 5, extensionAtr: 2.5, vwapAtr: 5, atr: 0.02 });
+    c.values[20] = 0.0100;
+
+    // Signes : EMA50 sous EMA200, clôture sous le VWAP et sous l'EMA50.
+    c.values[10] = 1.0500;
+    c.vwapClose = 1.0000;
+    const negative = round(c.SwGapsAt(1));
+    assert(negative.beamAtr < 0 && negative.extensionAtr < 0 && negative.vwapAtr < 0,
+      "un faisceau inversé et une clôture sous les deux références sont négatifs");
+    c.values[10] = 1.2000;
+    c.vwapClose = 1.2500;
+
+    // La bougie en formation n'est jamais mesurée : elle n'est pas close.
+    assert.equal(c.SwGapsAt(0), null, "le décalage 0 est refusé");
+    assert.equal(c.SwGapsAt(-1), null, "un décalage négatif est refusé");
+
+    // Chaque donnée manquante rend null : jamais un écart estimé.
+    for (const [label, mutate, restore] of [
+      ["EMA 50", () => delete c.values[10], () => { c.values[10] = 1.2; }],
+      ["EMA 200", () => delete c.values[12], () => { c.values[12] = 1.1; }],
+      ["ATR", () => delete c.values[20], () => { c.values[20] = 0.01; }],
+      ["handle ATR", () => { c.AtrHandle = c.INVALID_HANDLE; },
+        () => { c.AtrHandle = 20; }],
+      ["ATR nul", () => { c.values[20] = 0; }, () => { c.values[20] = 0.01; }],
+      ["ATR négatif", () => { c.values[20] = -1; }, () => { c.values[20] = 0.01; }],
+      ["VWAP", () => { c.vwap = c.EMPTY_VALUE; }, () => { c.vwap = 1.15; }],
+      ["clôture", () => { c.vwapClose = c.EMPTY_VALUE; }, () => { c.vwapClose = 1.25; }],
+      ["VWAP non fini", () => { c.vwap = Number.NaN; }, () => { c.vwap = 1.15; }],
+    ]) {
+      mutate();
+      assert.equal(c.SwGapsAt(1), null, `${label} manquant : aucun écart publié`);
+      restore();
+    }
+    assert(c.SwGapsAt(1) !== null, "les données rétablies redonnent un écart");
+
+    // Mise en forme : signe explicite au-dessus de zéro, deux décimales, et
+    // aucun qualificatif — les seuils ne sont pas mesurés.
+    assert.equal(c.SwGapText(1.8532), "+1.85 ATR");
+    assert.equal(c.SwGapText(-0.4249), "-0.42 ATR");
+    assert.equal(c.SwGapText(0), "0.00 ATR", "zéro ne porte pas de signe");
+    assert.equal(c.SwGapText(10), "+10.00 ATR");
+    const gapText = extract(source, "SwGapText").replace(/\/\/[^\n]*/g, "");
+    assert.doesNotMatch(gapText, /ETROIT|LARGE|FAIBLE|FORT|ETENDU/i,
+      "aucun qualificatif : les seuils ne sont pas mesurés sur ces instruments");
   });
 
   test(`${path}: both handles write the same stored position`, () => {

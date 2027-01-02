@@ -192,7 +192,9 @@ for (const path of [
   test(`${path}: market stage reads the regime, not the last signal`, () => {
     const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
     const start = source.indexOf("void SwRefreshMarketStage()");
-    const end = source.indexOf("\nbool SwInfoForceContext", start);
+    // SwRefreshMarketGaps suit immédiatement : sans cette borne, les deux
+    // fonctions seraient extraites ensemble.
+    const end = source.indexOf("\nvoid SwRefreshMarketGaps()", start);
     assert(start >= 0 && end > start);
     const code = source.slice(start, end)
       .replace("void SwRefreshMarketStage()", "function SwRefreshMarketStage()")

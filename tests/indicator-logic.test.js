@@ -238,6 +238,8 @@ for (const path of paths) {
     SwCurrentTrend: "n/d",
     SwMarketStage: "n/d",
     SwEmaOrder: "n/d",
+    SwEmaBeamText: "n/d", SwExtensionText: "n/d", SwVwapGapText: "n/d",
+    SwRefreshMarketGaps: () => {},
     SwRefreshMarketStage: () => {},
     SwLatestRsi: "n/d",
     SwLatestDivergence: "n/d",

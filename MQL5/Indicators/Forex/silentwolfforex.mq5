@@ -104,6 +104,19 @@ input group "Force Index (Elder)"
 input int InpForceIndexShortPeriod = 2;  // EMA court terme, Force Index sur volume tick
 input int InpForceIndexTrendPeriod = 13; // EMA intermédiaire, Force Index sur volume tick
 input datetime InpInternalReplayFrom = 0; // Réservé aux lecteurs internes
+input group "Journalisation des signaux"
+// PLACÉ APRÈS InpInternalReplayFrom, dernier paramètre transmis aux lecteurs
+// internes. L'ordre de déclaration des `input` est un CONTRAT POSITIONNEL avec
+// MultiAlertParameters : IndicatorCreate les passe par rang, pas par nom.
+// Inséré plus haut, ce paramètre décalait les quatre suivants et les 21
+// lecteurs recevaient chacun la valeur du paramètre voisin. Ici, il n'est pas
+// transmis du tout et garde sa valeur par défaut chez les lecteurs : ils ne
+// journalisent jamais, ce que InpInternalBufferOnly garantit déjà par ailleurs.
+//
+// Par défaut INACTIF : un indicateur ne doit pas écrire de fichier sans qu'on
+// le lui demande. Activer pour mesurer si les écarts séparent les signaux
+// gagnants des perdants.
+input bool   InpJournalSignals          = false; // Journaliser chaque signal et son issue (CSV dans MQL5\Files)
 input group "Sessions de marché"
 input int   BrokerGMTOffset = 2;    // Décalage GMT du serveur broker (heures, ex: 2 hiver / 3 été)
 input int   DaysToShow      = 5;    // Nombre de jours affichés
@@ -250,7 +263,7 @@ int TableValueColumnWidth = 140;      // B2 : largeur mesurée (repli 140)
 // Panneau de MARCHÉ : objets, cache de rendu et nombre de rubriques. Préfixe
 // distinct de celui des signaux, afin que les deux jeux d'objets ne se
 // marchent jamais dessus au nettoyage.
-const int MarketFieldCount = 5;
+const int MarketFieldCount = 8;
 string MarketTableCellPrefix = "SilentWolfMarketCellV1_";
 string MarketTablePanelName  = "SilentWolfMarketPanel";
 string MarketTableHandleName = "SilentWolfMarketHandle";
@@ -262,6 +275,15 @@ bool MarketTableObjectsPresent = false;
 // donne que les PENTES ; le stade de marché exige aussi l'ordre, et c'est lui
 // qui sépare une tendance établie d'un simple rebond dans un range.
 string SwEmaOrder = "n/d";
+// Écarts normalisés en ATR, relus une fois par bougie close. Ils quantifient ce
+// que les rubriques qualitatives ne disent que par oui ou non : de combien les
+// deux filtres obligatoires sont franchis, et où le prix se trouve par rapport
+// à sa moyenne courte.
+string SwEmaBeamText = "n/d";
+string SwExtensionText = "n/d";
+string SwVwapGapText = "n/d";
+datetime SwMarketGapsBar = 0;
+bool SwMarketGapsReady = false;
 
 // C10 : signale une donnée d'indicateur indisponible. Trace limitée à une fois
 // par minute pour ne pas inonder le journal à chaque tick.
@@ -1080,6 +1102,66 @@ string SwEmaOrderAt(const int shift)
    return "CROISEES";
 }
 
+// Écart signé en multiples d'ATR. Deux décimales : au-delà, le chiffre
+// décrirait la précision de l'ATR plutôt que celle de l'écart. AUCUN
+// qualificatif (« étroit », « large », « sur-étendu ») : les seuils qui
+// sépareraient ces états ne sont pas mesurés sur ces instruments, et un mot
+// leur donnerait une autorité qu'ils n'ont pas. Le chiffre est le fait ; la
+// journalisation des signaux est là pour établir les seuils ensuite.
+string SwGapText(const double gapAtr)
+{
+   return (gapAtr > 0.0 ? "+" : "") + DoubleToString(gapAtr, 2) + " ATR";
+}
+
+// Les trois écarts de la bougie `shift`, normalisés en ATR de la même bougie.
+//
+// POURQUOI EN ATR. Un écart brut en points n'est comparable ni entre symboles
+// (EURUSD à 1,08 contre un indice à 8000), ni entre unités de temps, ni entre
+// régimes de volatilité. L'ATR est déjà l'unité du projet : tampon de stop
+// (InpAtrMultiplier) et filtre de taille (InpMinRangeAtr).
+//
+// CE QUE CHAQUE ÉCART MESURE.
+//   faisceau   = (EMA50 - EMA200) / ATR : la MARGE du filtre d'alignement des
+//                EMA. Juste après un croisement, ce filtre obligatoire passe
+//                par un epsilon ; le faisceau dit de combien.
+//   extension  = (clôture - EMA50) / ATR : où le prix se trouve par rapport à
+//                sa moyenne courte, donc où dans le repli un signal s'est
+//                déclenché — la stratégie étant un retournement pris DANS une
+//                tendance.
+//   ecartVwap  = (clôture - VWAP) / ATR : la MARGE du filtre VWAP, de même.
+//                ATTENTION : avec InpVwapAnchor = AUTO, l'ancrage est MENSUEL
+//                de H4 à D1. L'écart y est une déviation mensuelle, lente et
+//                ample ; la lecture intraday du VWAP ne s'y transpose pas.
+//
+// La clôture vient de la série VWAP, déjà en mémoire : aucun CopyClose.
+// Échec si l'ATR manque, est nul, ou si une lecture échoue : les rubriques
+// affichent alors « n/d », jamais un écart estimé.
+bool SwGapsAt(const int shift, double &beamAtr, double &extensionAtr,
+              double &vwapAtr, double &atr)
+{
+   beamAtr = 0.0;
+   extensionAtr = 0.0;
+   vwapAtr = 0.0;
+   atr = 0.0;
+   if(shift < 1)
+      return false;
+   double fast, slow;
+   if(!SwRead(SwEma[0], shift, fast) || !SwRead(SwEma[2], shift, slow))
+      return false;
+   if(AtrHandle == INVALID_HANDLE || !SwRead(AtrHandle, shift, atr) || atr <= 0.0)
+      return false;
+   double vwap = SwSessionVwapAt(shift);
+   double vwapClose = SwSessionVwapCloseAt(shift);
+   if(vwap == EMPTY_VALUE || vwapClose == EMPTY_VALUE
+      || !MathIsValidNumber(vwap) || !MathIsValidNumber(vwapClose))
+      return false;
+   beamAtr = (fast - slow) / atr;
+   extensionAtr = (vwapClose - fast) / atr;
+   vwapAtr = (vwapClose - vwap) / atr;
+   return MathIsValidNumber(beamAtr) && MathIsValidNumber(extensionAtr)
+          && MathIsValidNumber(vwapAtr);
+}
+
 // Toutes les unites de temps standard MT5 peuvent produire un signal : ce sont
 // les regles d'entree qui decident, pas la periode. Seule une valeur hors de
 // cette liste est refusee, PERIOD_CURRENT comprise. La liste reprend
@@ -1206,6 +1288,53 @@ void SwRefreshMarketStage()
    SwMarketStageReady = true;
 }
 
+// Écarts du panneau de marché, relus une fois par bougie close. Même discipline
+// que le stade : la bougie est revérifiée APRÈS les lectures, sinon une bougie
+// qui s'ouvre pendant la lecture mêlerait deux bougies dans un même écart.
+void SwRefreshMarketGaps()
+{
+   if(!InpShowTable)
+   {
+      SwEmaBeamText = "n/d";
+      SwExtensionText = "n/d";
+      SwVwapGapText = "n/d";
+      SwMarketGapsReady = false;
+      return;
+   }
+   datetime barTime = iTime(_Symbol, _Period, 1);
+   if(barTime <= 0)
+   {
+      SwEmaBeamText = "n/d";
+      SwExtensionText = "n/d";
+      SwVwapGapText = "n/d";
+      SwMarketGapsReady = false;
+      ReportContextIssue("bougie des écarts de marché");
+      return;
+   }
+   if(SwMarketGapsReady && SwMarketGapsBar == barTime)
+      return;
+   SwEmaBeamText = "n/d";
+   SwExtensionText = "n/d";
+   SwVwapGapText = "n/d";
+   SwMarketGapsReady = false;
+   double beam, extension, vwapGap, atr;
+   if(!SwGapsAt(1, beam, extension, vwapGap, atr))
+   {
+      ReportContextIssue("écarts de marché");
+      return;
+   }
+   if(iTime(_Symbol, _Period, 1) != barTime)
+   {
+      ReportContextIssue("bougie des écarts de marché modifiée");
+      return;
+   }
+   SwEmaBeamText = SwGapText(beam);
+   SwExtensionText = SwGapText(extension);
+   SwVwapGapText = SwGapText(vwapGap);
+   SwMarketGapsBar = barTime;
+   SwMarketGapsReady = true;
+}
+
 bool SwInfoForceContext = false;
 datetime SwInfoContextSignalTime = 0;
 int SwInfoContextSignalDirection = 0;
@@ -1224,6 +1353,7 @@ bool SwRefreshInfo()
    string oldTrend = SwCurrentTrend;
    string oldStage = SwMarketStage;
    string oldOrder = SwEmaOrder;
+   string oldGaps = SwEmaBeamText + "|" + SwExtensionText + "|" + SwVwapGapText;
    if(TimeLocal() >= SwNextHandleRetry
       && (SwRsi7[0] == INVALID_HANDLE || SwRsi14[0] == INVALID_HANDLE
           || SwEma[0] == INVALID_HANDLE || SwEma[1] == INVALID_HANDLE
@@ -1234,6 +1364,8 @@ bool SwRefreshInfo()
       SwInfoContextReady = false;
       SwCurrentTrend = "n/d";
       SwEmaOrder = "n/d";
+      // Handles recréés : les écarts doivent être relus, même sur la même bougie.
+      SwMarketGapsReady = false;
    }
 
    if(StringFind(SwCurrentTrend, "n/d") >= 0 || SwInfoForceContext)
@@ -1242,6 +1374,7 @@ bool SwRefreshInfo()
       SwEmaOrder = SwEmaOrderAt(1);
 
    SwRefreshMarketStage();
+   SwRefreshMarketGaps();
    if(LatestSignalTime <= 0)
    {
       SwLatestRsi = "n/d";
@@ -1256,7 +1389,9 @@ bool SwRefreshInfo()
       bool changed = oldRsi != SwLatestRsi || oldDivergence != SwLatestDivergence
                      || oldDiv7 != SwLatestDiv7 || oldDiv14 != SwLatestDiv14
                      || oldTrend != SwCurrentTrend || oldStage != SwMarketStage
-                     || oldOrder != SwEmaOrder;
+                     || oldOrder != SwEmaOrder
+                     || oldGaps != SwEmaBeamText + "|" + SwExtensionText
+                                   + "|" + SwVwapGapText;
       return changed;
    }
 
@@ -1295,7 +1430,9 @@ bool SwRefreshInfo()
    bool changed = oldRsi != SwLatestRsi || oldDivergence != SwLatestDivergence
                   || oldDiv7 != SwLatestDiv7 || oldDiv14 != SwLatestDiv14
                   || oldTrend != SwCurrentTrend || oldStage != SwMarketStage
-                  || oldOrder != SwEmaOrder;
+                  || oldOrder != SwEmaOrder
+                  || oldGaps != SwEmaBeamText + "|" + SwExtensionText
+                                + "|" + SwVwapGapText;
    if(InpShowTable)
    {
       string elderText = SwElderPowerText();
@@ -3470,8 +3607,11 @@ string MarketTableLabelText(const int row)
       case 1: return "STADE DU MARCHE";
       case 2: return "ORDRE EMA";
       case 3: return "PENTES EMA";
-      case 4: return "VWAP";
-      case 5: return "BOUGIE LUE";
+      case 4: return "FAISCEAU EMA";
+      case 5: return "VWAP";
+      case 6: return "ECART VWAP";
+      case 7: return "EXTENSION EMA50";
+      case 8: return "BOUGIE LUE";
    }
    return "";
 }
@@ -3484,8 +3624,11 @@ string MarketTableValueText(const int row)
    if(row == 1) return SwMarketStage;
    if(row == 2) return SwEmaOrder;
    if(row == 3) return SwCurrentTrend;
-   if(row == 4) return SwVwapText();
-   if(row == 5)
+   if(row == 4) return SwEmaBeamText;
+   if(row == 5) return SwVwapText();
+   if(row == 6) return SwVwapGapText;
+   if(row == 7) return SwExtensionText;
+   if(row == 8)
    {
       datetime bar = iTime(_Symbol, _Period, 1);
       return bar > 0 ? TimeToString(bar, TIME_DATE | TIME_MINUTES) : "n/d";
@@ -4119,6 +4262,7 @@ void RaiseAlert(const string message)
 #define SW_ALERT_PUSH_SPLIT
 #include "../../Include/SilentWolf/SilentWolfMultiAlerts.mqh"
 #include "../../Include/SilentWolf/SilentWolfEmaAlerts.mqh"
+#include "../../Include/SilentWolf/SilentWolfJournal.mqh"
 
 int OnInit()
 {
@@ -4238,11 +4382,20 @@ int OnInit()
    }
 
    // C6 : l'ATR est aussi nécessaire au filtre de taille, pas seulement au stop.
-   bool atrRequired = InpStopBufferMode == STOP_BUFFER_ATR
+   // Ces deux usages DÉCIDENT DE SIGNAUX : sans handle, l'indicateur ne doit pas
+   // démarrer. Le panneau de marché en a besoin lui aussi, pour normaliser ses
+   // écarts, mais ce n'est QU'UN AFFICHAGE : un handle manquant y vaut « n/d »,
+   // pas un refus de démarrer. Les lecteurs internes (InpInternalBufferOnly)
+   // n'affichent aucun panneau et ne créent donc aucun handle ATR de ce fait.
+   bool atrCritical = InpStopBufferMode == STOP_BUFFER_ATR
                       || InpMinRangeAtr > 0.0;
+   bool atrRequired = atrCritical || (InpShowTable && !InpInternalBufferOnly);
    if(atrRequired)
       AtrHandle = iATR(_Symbol, _Period, InpAtrPeriod);
-   if(atrRequired && AtrHandle == INVALID_HANDLE)
+   if(atrRequired && !atrCritical && AtrHandle == INVALID_HANDLE)
+      Print("Handle ATR indisponible : les écarts du panneau de marché "
+            "afficheront « n/d ». Erreur: ", GetLastError());
+   if(atrCritical && AtrHandle == INVALID_HANDLE)
    {
       // Ce bloc n'est atteint que lorsque iATR a échoué : il n'y a aucun
       // handle à libérer ici.
@@ -4975,6 +5128,7 @@ void OnChartEvent(const int id, const long &lparam,
 void OnDeinit(const int reason)
 {
    EventKillTimer();
+   SwJournalFlush();
    if(!InpInternalBufferOnly
       && (reason == REASON_CHARTCHANGE || MultiAlertProgressDirty)
       && SaveMultiAlertsCheckpoint())
@@ -5122,6 +5276,9 @@ void OnTimer()
    }
    bool infoChanged = SwRefreshInfo();
    if(InpShowTable && (infoChanged || tpAmountChanged)) UpdateSignalTable();
+   // Apres SwRefreshInfo : le journal lit l'etat du signal tel qu'il vient
+   // d'etre reevalue, jamais celui du passage precedent.
+   SwJournalUpdate();
 }
 
 bool DrawTradingSessions(const bool currentOnly = false)

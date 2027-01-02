@@ -131,8 +131,19 @@ Un **second panneau** est dessiné juste au-dessus de celui des signaux, même b
 | **STADE DU MARCHE** | `HAUSSIER`, `BAISSIER` ou `CONSOLIDATION (RANGE)`. Seul verdict du panneau, et seule valeur colorée : vert, rouge, ou couleur du texte du graphique. |
 | **ORDRE EMA** | L'empilement des trois EMA : `HAUSSIER (50>100>200)`, `BAISSIER (50<100<200)` ou `CROISEES`. L'ordre doit être **strict** : deux EMA au même niveau ne s'empilent pas. |
 | **PENTES EMA** | Les trois pentes séparément, par exemple `50: HAUSSIER - 100: BAISSIER - 200: INDECIS`. Même contenu que la rubrique **TENDANCE EMA** du panneau des signaux. |
+| **FAISCEAU EMA** | `(EMA50 - EMA200) / ATR`, signé, par exemple `+1.85 ATR`. |
 | **VWAP** | Le côté de la clôture par rapport au VWAP de séance, et l'ancrage utilisé. |
+| **ECART VWAP** | `(clôture - VWAP) / ATR`, signé. |
+| **EXTENSION EMA50** | `(clôture - EMA50) / ATR`, signé. |
 | **BOUGIE LUE** | L'heure de la bougie décrite, celle de décalage 1. C'est elle qui permet de voir que le panneau est à jour. |
+
+**Les trois écarts sont la MARGE des filtres, pas une prédiction.** Les filtres de tendance sont booléens : « EMA 50 > 100 > 200 » passe ou ne passe pas, « clôture > VWAP » passe ou ne passe pas. Juste après un croisement, un filtre obligatoire passe **par un epsilon**. Le faisceau et l'écart VWAP disent de combien. Ce n'est pas une lecture de marché, c'est de l'arithmétique : un signal dont un filtre passe de 0,02 ATR est à un tick de ne plus passer, et c'est sur ceux-là qu'une révision d'historique par le courtier fait basculer la reconstitution. L'**extension** situe le prix par rapport à sa moyenne courte, donc où dans le repli un signal s'est déclenché — la stratégie étant un retournement pris DANS une tendance.
+
+**Pourquoi en ATR.** Un écart brut en points n'est comparable ni entre symboles (EURUSD à 1,08 contre un indice à 8000), ni entre unités de temps, ni entre régimes de volatilité. L'ATR est déjà l'unité du projet : tampon de stop (`InpAtrMultiplier`) et filtre de taille (`InpMinRangeAtr`). `SwGapsAt` lit l'ATR **de la même bougie** que les EMA et le VWAP, et la clôture vient de la série VWAP déjà en mémoire : aucun `CopyClose`. Si l'ATR manque, est nul ou négatif, ou si une lecture échoue, les trois rubriques affichent `n/d` — jamais un écart estimé.
+
+**Le handle ATR est désormais créé dès que le panneau est affiché**, alors qu'il ne l'était qu'avec `InpStopBufferMode = ATR` ou `InpMinRangeAtr > 0`. Son absence **n'est pas fatale pour le panneau** : les écarts valent `n/d` et l'indicateur démarre. Elle reste fatale pour le tampon de stop et le filtre de taille, qui décident de signaux. Les lecteurs internes (`InpInternalBufferOnly`) n'affichent aucun panneau et ne créent donc aucun handle de ce fait.
+
+**Aucun qualificatif n'accompagne les chiffres.** Ni « étroit », ni « large », ni « sur-étendu ». Les lectures courantes de l'analyse technique — la compression précéderait l'expansion, la sur-extension précéderait un repli — sont des **hypothèses**, pas des faits établis, et leur valeur sur ces instruments et ces unités de temps n'est pas mesurée. Le chiffre est le fait ; la journalisation décrite plus bas est là pour établir les seuils ensuite, s'il y en a.
 
 **Pourquoi l'ordre et les pentes sont séparés.** Le filtre d'entrée exige les deux à la fois, et `SwEmaAlignment` n'en rend qu'un seul booléen : un « non aligné » ne dit pas laquelle des deux moitiés manque. Les deux rubriques les montrent séparément, et c'est leur conjonction, plus le côté du VWAP, qui donne le stade. `SwEmaOrderAt` lit les trois EMA sur la bougie close et ne rend un ordre que s'il est strict ; une lecture impossible donne `n/d`, jamais un ordre supposé.
 
@@ -193,6 +204,30 @@ Chaque paramètre a été revu un par un. **Quatre ont été retirés** : `Trend
 
 **Nettoyage du panneau fait une seule fois.** Les sections de panneau d'anciennes versions étaient effacées à **chaque** rendu, soit 88 appels à `ObjectDelete` par rafraîchissement pour des objets qui n'existent pas, chacun laissant une erreur dans `GetLastError()`. Le nettoyage n'a lieu qu'une fois par chargement.
 
+## Journalisation des signaux
+
+`InpJournalSignals` (**inactif par défaut**) écrit une ligne par signal dans `MQL5\Files\SilentWolf_journal_<SYMBOLE>_<UT>.csv`, avec ses écarts et son issue. Le but est de **mesurer** si les écarts séparent les signaux qui atteignent leur TP de ceux qui touchent leur stop, **avant** d'en faire un filtre d'entrée. Un filtre non mesuré est le moyen le plus rapide de perdre silencieusement des signaux valides.
+
+Une ligne est écrite quand le sort du signal est arrêté, pour l'une de trois raisons, dans la colonne `motif` :
+
+| `motif` | Quand |
+| --- | --- |
+| `issue_finale` | TP atteint, stop touché, ordre intrabar inconnu, périmé ou sortie contraire : l'issue ne changera plus. |
+| `remplace` | Un nouveau signal a pris sa place avant sa résolution. L'indicateur ne suit QUE le dernier signal : sans cette écriture, le précédent disparaîtrait sans trace. |
+| `arret` | L'indicateur a été retiré du graphique alors que le signal courait encore. |
+
+Vingt et une colonnes : heure du signal, symbole, période, sens, figure, entrée, stop, TP, ATR, les trois écarts, ordre et pentes des EMA, stade de marché, les deux divergences RSI, issue, motif, âge en bougies et heure d'écriture. Séparateur `;`, point décimal `.`, encodage ANSI ; les valeurs écrites sont sans accent et débarrassées de tout `;`, pour rester lisibles par n'importe quel tableur ou script.
+
+**Les écarts décrivent la bougie de confirmation du signal**, pas la dernière bougie close. Au chargement d'un graphique, le dernier signal peut avoir plusieurs bougies : mesurer la bougie courante décrirait un autre marché que celui dans lequel le signal a été pris. Tant que cette bougie ou ses écarts ne sont pas lisibles, **rien n'est écrit** et la lecture est retentée au passage suivant du minuteur, plutôt que de produire une ligne incomplète. Les issues sont converties en jetons ASCII stables (`TP1_ATTEINT`, `STOP_TOUCHE`, `INTRABAR_INCONNU`, `PERIME`, `SORTIE_CONTRAIRE`, `ACTIF`, `NON_RESOLU_ASK`, `HISTORIQUE`, `STOP_INVALIDE`, `INDETERMINE`) : renommer un libellé du panneau n'invalide pas les analyses déjà faites.
+
+### Deux limites à connaître avant d'exploiter ces données
+
+**`SignalStatus` ne résout AUCUNE VENTE.** Les OHLC Bid ne permettent pas de reconstituer le chemin Ask : ni le stop ni le TP d'une vente n'y sont décidables. Les ventes sortent en `NON_RESOLU_ASK` ou `PERIME`, jamais en `TP1_ATTEINT` ni `STOP_TOUCHE`. **Toute statistique d'issue ne porte donc que sur les achats**, et rien ne garantit que les deux sens se comportent de même.
+
+**`INTRABAR_INCONNU` n'est ni un gain ni une perte.** Ce jeton signale une bougie qui a touché le stop ET le TP ; les OHLC ne disent pas dans quel ordre. Ces lignes doivent être comptées à part, pas réparties au hasard.
+
+`InpJournalSignals` est déclaré **après `InpInternalReplayFrom`**, dernier paramètre transmis aux lecteurs internes. L'ordre de déclaration des `input` est un **contrat positionnel** avec `MultiAlertParameters` : `IndicatorCreate` les passe par rang, pas par nom. Inséré plus haut, ce paramètre décalait les quatre suivants et les 21 lecteurs recevaient chacun la valeur du paramètre voisin — c'est un test qui l'a intercepté. À sa place actuelle, il n'est pas transmis du tout et garde sa valeur par défaut chez les lecteurs, qui ne journalisent donc jamais.
+
 ## Installation
 
 1. Dans MetaTrader 5, choisissez **Fichier > Ouvrir le dossier des données**.
@@ -207,4 +242,4 @@ Configurez aussi, pour le Forex, le décalage GMT du serveur du broker dans les 
 
 ## Vérification
 
-Avec Node.js, `node --test tests\*.test.js` vérifie les cas de signal, de sélection de pattern, d'alerte, de structure, de tracé des sessions et de géométrie des deux panneaux (75 cas). Ces simulations ne remplacent ni la compilation dans MetaEditor ni des tests en direct sur MT5.
+Avec Node.js, `node --test tests\*.test.js` vérifie les cas de signal, de sélection de pattern, d'alerte, de structure, de tracé des sessions, de géométrie des deux panneaux et de journalisation (86 cas). Ces simulations ne remplacent ni la compilation dans MetaEditor ni des tests en direct sur MT5.
