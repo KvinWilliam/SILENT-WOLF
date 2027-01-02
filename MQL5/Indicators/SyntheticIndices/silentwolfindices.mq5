@@ -141,7 +141,10 @@ string LatestSignalStatus = "--";
 double LatestSignalExitPrice = EMPTY_VALUE;
 double LatestEntry1Price = 0.0;
 double LatestEntry1Risk = EMPTY_VALUE;
+// Un montant par cible, dans le meme ordre que les trois TP.
 double LatestTakeProfitAmount = EMPTY_VALUE;
+double LatestTakeProfitAmount2 = EMPTY_VALUE;
+double LatestTakeProfitAmount3 = EMPTY_VALUE;
 int LatestSignalDirection = 0;
 string LatestSignalName = "";
 int LatestPatternLength = 0;
@@ -647,7 +650,7 @@ string SwForceIndexTradePlanTooltip()
           + " | TP indicatifs — 1R : " + TakeProfitText(LatestTakeProfit1)
           + " | 2R : " + TakeProfitText(LatestTakeProfit2)
           + " | 3R : " + TakeProfitText(LatestTakeProfit3)
-          + " | MONTANT TP1 MIN : estimation au volume minimum, hors commission et swap."
+          + " | MONTANT TP MIN : estimations au volume minimum, hors commission et swap."
           + " | VWAP ancré sur : " + SwVwapAnchorText()
           + " | Les FI utilisent le volume de ticks.";
 }
@@ -3187,7 +3190,7 @@ int TableFieldForRow(const int row)
       case 6: return 4;   // STOP
       case 7: return 5;   // RISQUE MIN
       case 8: return 6;   // TP : les trois cibles sur une ligne
-      case 9: return 7;   // MONTANT TP1 MIN
+      case 9: return 7;   // MONTANT TP MIN : les trois montants sur une ligne
       case 10: return 8;  // RSI
       case 11: return 9;  // DIVERGENCE RSI
       case 12: return 14; // LECTURE FI (MT5)
@@ -3270,7 +3273,7 @@ string TableLabelCellText(const int field)
    if(field == 4) return "STOP";
    if(field == 5) return InpIncludeSpreadInRisk ? "RISQUE MIN (spread)" : "RISQUE MIN";
    if(field == 6) return "TP";
-   if(field == 7) return "MONTANT TP1 MIN";
+   if(field == 7) return "MONTANT TP MIN";
    if(field == 8) return "RSI " + SwTimeframeName();
    if(field == 9) return "DIVERGENCE RSI";
    if(field == 13) return "LECTURE ELDER RAY";
@@ -3404,14 +3407,42 @@ string PriceText(const double price)
    return DoubleToString(price, _Digits);
 }
 
+// Le NOMBRE seul, sans devise : RISQUE MIN l'affiche une fois, la rubrique
+// des montants trois fois pour une seule devise. Les deux passent par ici,
+// faute de quoi leurs arrondis pourraient diverger.
+string SwAmountText(const double amount)
+{
+   if(amount == EMPTY_VALUE || !MathIsValidNumber(amount))
+      return "n/d";
+   return DoubleToString(amount, 2);
+}
+
+string SwCurrencySuffix()
+{
+   string currency = AccountInfoString(ACCOUNT_CURRENCY);
+   return currency == "" ? "" : " " + currency;
+}
+
 string RiskText(const double risk)
 {
-   if(risk == EMPTY_VALUE)
-      return "n/d";
+   string text = SwAmountText(risk);
+   if(text == "n/d")
+      return text;
+   return text + SwCurrencySuffix();
+}
 
-   string currency = AccountInfoString(ACCOUNT_CURRENCY);
-   string text = DoubleToString(risk, 2);
-   return currency == "" ? text : text + " " + currency;
+// Les trois montants sur UNE SEULE LIGNE, dans le meme ordre que la rubrique
+// TP : 1R / 2R / 3R. La devise n'est ecrite QU'UNE FOIS, a la fin : la
+// repeter trois fois elargirait la colonne sans rien apprendre.
+string TargetAmountsText()
+{
+   string a1 = SwAmountText(LatestTakeProfitAmount);
+   string a2 = SwAmountText(LatestTakeProfitAmount2);
+   string a3 = SwAmountText(LatestTakeProfitAmount3);
+   // Les trois cibles sont publiees ensemble ou pas du tout, donc leurs
+   // montants manquent ensemble : une seule mention suffit alors.
+   if(a1 == "n/d" && a2 == "n/d" && a3 == "n/d") return "n/d";
+   return a1 + " / " + a2 + " / " + a3 + SwCurrencySuffix();
 }
 
 string TakeProfitText(const double target)
@@ -3667,7 +3698,7 @@ string TableCellText(const int row, const int column)
    if(field == 4) return PriceText(LatestStopPrice);
    if(field == 5) return RiskText(LatestEntry1Risk);
    if(field == 6) return TargetsText();
-   if(field == 7) return RiskText(LatestTakeProfitAmount);
+   if(field == 7) return TargetAmountsText();
    if(field == 8) return SwLatestRsi;
    return "";
 }
@@ -4756,6 +4787,8 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    LatestTakeProfit3 = EMPTY_VALUE;
    LatestMaxTargetReached = 0;
    LatestTakeProfitAmount = EMPTY_VALUE;
+   LatestTakeProfitAmount2 = EMPTY_VALUE;
+   LatestTakeProfitAmount3 = EMPTY_VALUE;
    int latestSignalIndex = -1;
    if(fullRecalculation)
    {
@@ -4966,13 +4999,23 @@ int OnCalculate(const int rates_total, const int prev_calculated,
                                                                   rates_total),
                                                 LatestTakeProfit1, LatestTakeProfit2,
                                                 LatestTakeProfit3);
-      // Montant estimé au TP1, la première cible atteinte. Les deux autres en
-      // découlent : le montant est proportionnel à la distance, donc TP2 vaut le
-      // double et TP3 le triple, au tick d'arrondi près.
-      LatestTakeProfitAmount = targetsReady && !InpInternalBufferOnly
+      // Un montant par cible. Ils sont proches du simple, du double et du
+      // triple, sans l'etre exactement : chaque cible est arrondie au tick
+      // favorable independamment, donc chaque montant est estime sur SA
+      // distance, pas deduit du premier.
+      bool amountsReady = targetsReady && !InpInternalBufferOnly;
+      LatestTakeProfitAmount = amountsReady
                                ? EstimateProfit(LatestEntry1Price, LatestTakeProfit1,
                                                 LatestSignalDirection)
                                : EMPTY_VALUE;
+      LatestTakeProfitAmount2 = amountsReady
+                                ? EstimateProfit(LatestEntry1Price, LatestTakeProfit2,
+                                                 LatestSignalDirection)
+                                : EMPTY_VALUE;
+      LatestTakeProfitAmount3 = amountsReady
+                                ? EstimateProfit(LatestEntry1Price, LatestTakeProfit3,
+                                                 LatestSignalDirection)
+                                : EMPTY_VALUE;
       LatestSignalExitPrice = EMPTY_VALUE;
       LatestMaxTargetReached = 0;
       LatestSignalStatus = targetsReady
@@ -5301,10 +5344,17 @@ void OnTimer()
    bool tpAmountChanged = false;
    if(InpShowTable && !InpInternalBufferOnly && LatestSignalTime > 0)
    {
-      string previousAmountText = RiskText(LatestTakeProfitAmount);
+      // La LIGNE ENTIERE est comparee, pas le seul montant du TP1 : la valeur
+      // de tick du courtier peut bouger assez pour faire changer le centime
+      // du TP3 sans toucher celui du TP1, et la rubrique serait restee figee.
+      string previousAmountText = TargetAmountsText();
       LatestTakeProfitAmount = EstimateProfit(LatestEntry1Price, LatestTakeProfit1,
                                               LatestSignalDirection);
-      tpAmountChanged = previousAmountText != RiskText(LatestTakeProfitAmount);
+      LatestTakeProfitAmount2 = EstimateProfit(LatestEntry1Price, LatestTakeProfit2,
+                                               LatestSignalDirection);
+      LatestTakeProfitAmount3 = EstimateProfit(LatestEntry1Price, LatestTakeProfit3,
+                                               LatestSignalDirection);
+      tpAmountChanged = previousAmountText != TargetAmountsText();
    }
    bool infoChanged = SwRefreshInfo();
    if(InpShowTable && (infoChanged || tpAmountChanged)) UpdateSignalTable();

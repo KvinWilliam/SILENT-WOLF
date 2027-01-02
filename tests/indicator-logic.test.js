@@ -203,7 +203,8 @@ for (const path of paths) {
   const bodies = ["SwSupportsSignalTimeframe", "SwSupportsSignals", "SwEmaDirection", "SwTrendAt", "SwBarSpreadPoints", "SwRiskDistance", "ContextTargetPrice", "SignalEntryPrice", "SignalStatus", "SignalIsActive",
     "HasOppositeExit", "DisplayedSignalIndex", "TableFieldForRow", "TakeProfitText", "EstimateProfit",
     "TableUppercaseText",
-    "TableLabelCellText", "TargetsText", "TableCellText", "SwForceIndexText", "SignalCanBeTracked",
+    "TableLabelCellText", "TargetsText", "SwAmountText", "SwCurrencySuffix",
+    "TargetAmountsText", "RiskText", "TableCellText", "SwForceIndexText", "SignalCanBeTracked",
     "SwRefreshInfo"].map(name => extract(source, name));
   if (baseline) assert.deepEqual(bodies, baseline);
   else baseline = bodies;
@@ -270,6 +271,9 @@ for (const path of paths) {
     SwLatestDiv7: "n/d",
     SwLatestDiv14: "n/d",
     DoubleToString: (value, digits) => value.toFixed(digits),
+    ACCOUNT_CURRENCY: 1,
+    accountCurrency: "",
+    AccountInfoString: () => context.accountCurrency,
     TableLabelCellText: () => "LABEL",
     SwVwapText: () => "HAUSSIER (jour)",
     PriceText: value => value === Infinity ? "n/d" : String(value),
@@ -437,6 +441,20 @@ for (const path of paths) {
   // Sans ce ArraySetAsSeries, spread[] serait indexé en chronologique et
   // SwBarSpreadPoints lirait silencieusement une autre bougie que high[] et
   // low[]. L'erreur ne se verrait nulle part ailleurs, d'où l'assertion.
+  // Consequence directe : les trois montants sont calcules chacun sur SA
+  // cible. Le site de calcul n'est pas transpile, donc la regle est epinglee
+  // sur le source lui-meme.
+  for (const [amount, price] of [["LatestTakeProfitAmount", "LatestTakeProfit1"],
+    ["LatestTakeProfitAmount2", "LatestTakeProfit2"],
+    ["LatestTakeProfitAmount3", "LatestTakeProfit3"]])
+    assert.match(source, new RegExp(
+      `${amount} = amountsReady\\s*\\n?\\s*\\? EstimateProfit\\(LatestEntry1Price, ${price},`),
+      `${amount} doit etre estime sur ${price}`);
+  // Le minuteur compare LA LIGNE ENTIERE avant et apres : comparer le seul
+  // montant du TP1 a la ligne complete les rendrait toujours differents, et
+  // le panneau serait redessine a chaque passage du minuteur.
+  assert.match(source, /string previousAmountText = TargetAmountsText\(\);/);
+  assert.match(source, /tpAmountChanged = previousAmountText != TargetAmountsText\(\);/);
   assert.match(source, /ArraySetAsSeries\(spread, true\);/,
     "spread[] doit être indexé en série comme les autres tableaux d'OnCalculate");
   assert.doesNotMatch(source, /SymbolInfoInteger\(_Symbol, SYMBOL_SPREAD\)/,
@@ -448,6 +466,17 @@ for (const path of paths) {
   context._Digits = 2;
   assert.equal(target(100.01, 99.96, 1, 0, 2.0), 100.2);
   assert.equal(target(99.99, 100.04, -1, 0, 2.0), 99.8);
+  // CHAQUE MONTANT EST ESTIME SUR SA PROPRE DISTANCE, jamais deduit du
+  // premier. Chaque cible etant arrondie au tick favorable independamment,
+  // le double exact n'est PAS garanti : ici R = 0,05 et un tick de 0,1
+  // rendent TP1 a 100,10 (distance 0,09) et TP2 a 100,20 (distance 0,19),
+  // soit 0,19 et non 0,18. Deduire le second du premier fausserait la
+  // rubrique.
+  const d1 = target(100.01, 99.96, 1, 0, 1.0) - 100.01;
+  const d2 = target(100.01, 99.96, 1, 0, 2.0) - 100.01;
+  assert(Math.abs(d1 - 0.09) < 1e-9, `distance TP1 = ${d1}`);
+  assert(Math.abs(d2 - 0.19) < 1e-9, `distance TP2 = ${d2}`);
+  assert(Math.abs(d2 - 2 * d1) > 1e-9, "le double exact n'est pas garanti");
   context.tickSize = 0;
   context.dataIssue = false;
   assert.equal(target(100, 98, 1, 0, 2.0), Infinity);
@@ -765,12 +794,12 @@ for (const path of paths) {
   // affichee par aucune ligne.
   assert.equal(context.TableLabelCellText(6), "TP");
   assert.deepEqual([10, 11].map(f => context.TableLabelCellText(f)), ["", ""]);
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(9)), "MONTANT TP1 MIN");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(9)), "MONTANT TP MIN");
   // Aucun libelle de contexte ni de verdict ne subsiste, a AUCUN rang.
   const signalLabels = Array.from({ length: 12 },
     (_, i) => context.TableLabelCellText(context.TableFieldForRow(i + 1)));
   for (const gone of ["STADE DU MARCHE", "TENDANCE EMA", "VWAP", "FRAGILITE",
-                      "INTERPRETATION", "MONTANT TP MIN",
+                      "INTERPRETATION", "MONTANT TP1 MIN",
                       "TP1 (1R)", "TP2 (2R)", "TP3 (3R)"])
     assert(!signalLabels.includes(gone), `${gone} a quitte le panneau des signaux`);
   // UNE SEULE rubrique porte les cibles, et elle s'appelle TP.
@@ -782,9 +811,30 @@ for (const path of paths) {
   context.TimeToString = (time, flags) => `${time}:${flags}`;
   assert.equal(context.TableCellText(1, 1), "100:3",
     "the latest signal keeps its date-and-time display");
-  context.LatestTakeProfitAmount = 3;
-  context.RiskText = value => value === Infinity ? "n/d" : value.toFixed(2);
-  assert.equal(context.TableCellText(9, 1), "3.00", "the panel displays the estimated TP amount");
+  // LES TROIS MONTANTS SUR UNE SEULE LIGNE. Chacun est estime sur SA propre
+  // distance, pas deduit du premier : les cibles etant arrondies au tick
+  // independamment, le double exact n'est pas garanti.
+  Object.assign(context, { LatestTakeProfitAmount: 3, LatestTakeProfitAmount2: 6.01,
+    LatestTakeProfitAmount3: 9 });
+  assert.equal(context.TableCellText(9, 1), "3.00 / 6.01 / 9.00");
+  // LA DEVISE N'EST ECRITE QU'UNE FOIS, a la fin : trois fois elargirait la
+  // colonne sans rien apprendre.
+  context.accountCurrency = "EUR";
+  assert.equal(context.TableCellText(9, 1), "3.00 / 6.01 / 9.00 EUR");
+  assert.equal(context.RiskText(12.5), "12.50 EUR", "RISQUE MIN garde sa devise");
+  assert.equal(context.RiskText(Infinity), "n/d", "et n'accole rien a n/d");
+  // Un montant perdu laisse les autres lisibles ; les trois perdus ne
+  // produisent qu'une mention, sans devise.
+  context.LatestTakeProfitAmount2 = Infinity;
+  assert.equal(context.TableCellText(9, 1), "3.00 / n/d / 9.00 EUR");
+  Object.assign(context, { LatestTakeProfitAmount: Infinity,
+    LatestTakeProfitAmount3: Infinity });
+  assert.equal(context.TableCellText(9, 1), "n/d");
+  context.accountCurrency = "";
+  Object.assign(context, { LatestTakeProfitAmount: 3, LatestTakeProfitAmount2: 6.01,
+    LatestTakeProfitAmount3: 9 });
+  assert.equal(context.TableCellText(9, 1), "3.00 / 6.01 / 9.00",
+    "sans devise connue, aucun suffixe n'est ajoute");
   // LES TROIS PRIX SUR UNE SEULE LIGNE, dans l'ordre 1R / 2R / 3R.
   assert.equal(context.TableCellText(8, 1), "110.00 / 120.00 / 130.00");
 
