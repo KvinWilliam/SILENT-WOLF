@@ -151,6 +151,28 @@ Un **second panneau** est dessiné juste au-dessus de celui des signaux, même b
 
 **Coût.** Le panneau a son propre cache de rendu, bâti comme celui des signaux : position, taille du graphique, couleurs et contenu des douze cellules. Il n'est redessiné que lorsque l'un de ces éléments change, donc au plus une fois par bougie en régime établi. Il est appelé depuis `UpdateSignalTable`, **en premier et avant le retrait de ce dernier** : aucun des sept sites d'appel ne peut l'oublier. Les deux panneaux partagent leurs colonnes, mesurées ensemble par `MeasureTableMetrics`, de sorte qu'une rubrique propre au panneau de marché ne peut pas déborder de sa cellule. **Ce sont des comptages d'appels, pas des mesures de temps** : aucune exécution MT5 n'a été faite.
 
+### INTERPRETATION
+
+La **première** rubrique du panneau des signaux rend un verdict en cinq états : `ACHAT FORT`, `ACHAT FAIBLE`, `S'ABSTENIR`, `BAISSE FAIBLE`, `BAISSE FORT`. Elle est en tête parce que le compactage automatique retire les lignes **par la fin** : le verdict est donc la dernière chose à disparaître sur un graphique court.
+
+**Il n'y a aucune estimation de probabilité là-dedans.** « FORT » ne veut pas dire « gagne plus souvent » : aucune donnée disponible ne permettrait de l'affirmer. Le verdict assemble uniquement des faits que le panneau établit déjà.
+
+| Verdict | Condition |
+| --- | --- |
+| `S'ABSTENIR` | pas de signal ; **ou** issue close (TP, stop, périmé, sortie contraire, ordre intrabar inconnu) ; **ou** stade du marché **contraire** au sens du signal |
+| `ACHAT FORT` / `BAISSE FORT` | signal en cours, stade du marché **du même sens**, **et** fragilité `FAIBLE` |
+| `ACHAT FAIBLE` / `BAISSE FAIBLE` | tout le reste d'un signal en cours |
+
+`FORT` exige donc **deux confirmations indépendantes** : le régime actuel va dans le sens du signal, et les conditions de prix tiennent avec marge. `FAIBLE` n'est pas un avertissement : c'est simplement l'absence de cette double confirmation, et ce sera le cas le plus fréquent. Un stade `CONSOLIDATION (RANGE)` ou `n/d` ne contredit pas mais ne confirme pas : il plafonne le verdict à `FAIBLE`.
+
+`S'ABSTENIR` recouvre **trois situations distinctes** : les rubriques CONFIRMATION, STADE DU MARCHE et FRAGILITE disent laquelle.
+
+Deux détails d'implémentation qui comptent :
+
+- La finalité de l'issue est lue par `SwJournalOutcomeIsFinal`, **la fonction que le journal utilise déjà**. Deux listes d'issues finales auraient fini par diverger, et le panneau aurait alors dit autre chose que le CSV.
+- Une issue **non résolue** (`n/d (ASK)`, `n/d (HISTORIQUE)`) n'est pas une issue close. Sans cela les **ventes** n'auraient jamais de verdict : sur des données Bid, leur statut reste `n/d (ASK)` jusqu'à péremption.
+- La fragilité est relue depuis sa **marge**, jamais depuis le texte affiché : déplacer `InpFragilityLowAtr` déplace le verdict immédiatement, sans attendre un nouveau signal.
+
 ### FRAGILITE
 
 La rubrique **FRAGILITE** du panneau des signaux donne **la plus petite marge, en ATR, des conditions obligatoires exprimables en prix**, mesurée sur la bougie de confirmation, classée sur une échelle à trois niveaux, avec le nombre et le nom de la condition concernée : par exemple `ELEVEE (+0.02 ATR, VWAP)`.
@@ -185,6 +207,21 @@ Neuf marges sont comparées, chacune reprenant une comparaison exacte de `SwEntr
 **Les pentes d'EMA sont structurellement les plus petites marges** — une EMA 200 ne bouge que d'une fraction d'ATR par bougie — et seront donc souvent la condition nommée. C'est le **nombre** qu'il faut regarder, pas le nom. Une marge **négative** n'est pas masquée : elle signale une condition qui ne passe plus, ce qui arrive si les données ont changé depuis le signal.
 
 La valeur est **figée à l'instant du signal**, comme le reste du panneau, et recalculée tant qu'elle vaut `n/d`. Ce retry est volontairement **indépendant** de la disponibilité du contexte RSI : sans ATR — panneau masqué, par exemple — les lier ferait recalculer le RSI à chaque passage du minuteur.
+
+### Tenue à l'écran
+
+La police des deux panneaux est passée de **8 à 7 points**, ce qui ramène la hauteur de ligne de 18 à 17 px environ et l'ensemble des deux panneaux de ~570 à ~543 px.
+
+Surtout, le compactage automatique était **faux** : `TableSectionRowCount` réservait **24 px en dur** pour la bande située au-dessus du panneau des signaux, alors que le panneau de marché y occupe désormais près de 200 px. Sous environ 600 px de hauteur de graphique, le panneau des signaux dessinait donc **toutes** ses rubriques quoi qu'il arrive, et les dernières tombaient sous le bas de l'écran au lieu d'être compactées. Il retire maintenant `SwSignalTableMinY()`, la hauteur **réelle** du panneau de marché, la même fonction qui borne déjà la position du panneau.
+
+| Hauteur du graphique | Avant | Après |
+| --- | --- | --- |
+| 400 px | 16 rubriques dessinées, **152 px hors écran** | 8 rubriques, tient |
+| 500 px | 16 rubriques dessinées, **52 px hors écran** | 14 rubriques, tient |
+| 550 px | 16 rubriques dessinées, **2 px hors écran** | 17 rubriques, tient |
+| 600 px et plus | tient | tient |
+
+Ce tableau est une **estimation** reprenant l'arithmétique du code avec une hauteur de texte de 12 px à 8 pt et 11 px à 7 pt ; la hauteur réelle vient de `TextGetSize` et peut différer d'un terminal à l'autre.
 
 **Trois rubriques apparaissent dans les deux panneaux** — STADE DU MARCHE, TENDANCE EMA / PENTES EMA et VWAP — parce que rien n'a été retiré du panneau des signaux. Ce sont précisément les trois rubriques de ce panneau qui ne décrivent **pas** le signal mais la dernière bougie close. Les en retirer ferait du panneau des signaux un instantané exact du signal ; c'est un choix d'affichage qui n'a pas été fait ici.
 
@@ -315,4 +352,4 @@ Configurez aussi, pour le Forex, le décalage GMT du serveur du broker dans les 
 
 ## Vérification
 
-Avec Node.js, `node --test tests\*.test.js` vérifie les cas de signal, de sélection de pattern, d'alerte, de structure, de tracé des sessions, de géométrie des deux panneaux et de journalisation (94 cas). Ces simulations ne remplacent ni la compilation dans MetaEditor ni des tests en direct sur MT5.
+Avec Node.js, `node --test tests\*.test.js` vérifie les cas de signal, de sélection de pattern, d'alerte, de structure, de tracé des sessions, de géométrie des deux panneaux et de journalisation (96 cas). Ces simulations ne remplacent ni la compilation dans MetaEditor ni des tests en direct sur MT5.

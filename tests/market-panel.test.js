@@ -377,6 +377,103 @@ for (const path of [
       "aucun filtre non normalisable en ATR n'entre dans la marge");
   });
 
+  test(`${path}: the verdict states only what the panel can establish`, () => {
+    const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+    const c = {
+      EMPTY_VALUE: Number.MAX_VALUE, MathIsValidNumber: Number.isFinite,
+      InpFragilityHighAtr: 0.02, InpFragilityLowAtr: 0.10,
+      LatestSignalTime: 100, LatestSignalDirection: 1,
+      LatestSignalStatus: "ACTIF", SwMarketStage: "HAUSSIER",
+      SwLatestFragilityMargin: 5.0,
+      // Les memes fonctions que le journal : une seule liste d'issues finales.
+      SwJournalOutcomeToken: status => status,
+      SwJournalOutcomeIsFinal: status => ["TP1 ATTEINT (FINAL)", "STOP TOUCH\u00c9",
+        "P\u00c9RIM\u00c9", "SORTIE CONTRAIRE", "ORDRE INTRABAR INCONNU"].includes(status),
+    };
+    vm.createContext(c);
+    for (const name of ["SwFragilityLevel", "SwInterpretation"])
+      vm.runInContext(
+        extract(source, name)
+          .replace(new RegExp(`string ${name}\\([\\s\\S]*?\\)\\n\\{`),
+            `function ${name}(marginAtr)\n{`)
+          .replace(/\b(?:bool|string|double|int)\s+/g, "let "),
+        c);
+
+    // FORT exige DEUX confirmations independantes : le regime du marche va
+    // dans le sens du signal ET les conditions de prix tiennent avec marge.
+    assert.equal(c.SwInterpretation(), "ACHAT FORT");
+    c.LatestSignalDirection = -1;
+    c.SwMarketStage = "BAISSIER";
+    assert.equal(c.SwInterpretation(), "BAISSE FORT");
+
+    // Il en manque une : FAIBLE. Ce n'est pas un avertissement, c'est
+    // l'absence de la double confirmation.
+    c.SwLatestFragilityMargin = 0.05;            // MOYENNE
+    assert.equal(c.SwInterpretation(), "BAISSE FAIBLE");
+    c.SwLatestFragilityMargin = 0.001;           // ELEVEE
+    assert.equal(c.SwInterpretation(), "BAISSE FAIBLE");
+    c.SwLatestFragilityMargin = c.EMPTY_VALUE;   // indisponible
+    assert.equal(c.SwInterpretation(), "BAISSE FAIBLE",
+      "une fragilite inconnue ne vaut jamais une confirmation");
+    c.SwLatestFragilityMargin = 5.0;
+
+    // Un stade neutre ou inconnu ne CONTREDIT pas : il plafonne a FAIBLE.
+    for (const stage of ["CONSOLIDATION (RANGE)", "n/d"]) {
+      c.SwMarketStage = stage;
+      assert.equal(c.SwInterpretation(), "BAISSE FAIBLE", `stade ${stage}`);
+    }
+
+    // S'ABSTENIR, cas 1 : le regime s'est retourne CONTRE le signal.
+    c.SwMarketStage = "HAUSSIER";
+    assert.equal(c.SwInterpretation(), "S'ABSTENIR");
+    c.LatestSignalDirection = 1;
+    c.SwMarketStage = "BAISSIER";
+    assert.equal(c.SwInterpretation(), "S'ABSTENIR");
+    c.SwMarketStage = "HAUSSIER";
+
+    // S'ABSTENIR, cas 2 : l'issue est close. La liste vient du journal.
+    for (const status of ["TP1 ATTEINT (FINAL)", "STOP TOUCH\u00c9", "P\u00c9RIM\u00c9",
+                          "SORTIE CONTRAIRE", "ORDRE INTRABAR INCONNU"]) {
+      c.LatestSignalStatus = status;
+      assert.equal(c.SwInterpretation(), "S'ABSTENIR", `issue ${status}`);
+    }
+
+    // Une issue NON resolue n'est pas une issue close. Sans cela, les VENTES
+    // n'auraient jamais de verdict : sur des donnees Bid, leur statut reste
+    // « n/d (ASK) » jusqu'a peremption.
+    for (const status of ["ACTIF", "ACTIF (TP n/d)", "n/d (ASK)", "n/d (HISTORIQUE)"]) {
+      c.LatestSignalStatus = status;
+      assert.equal(c.SwInterpretation(), "ACHAT FORT", `statut ${status}`);
+    }
+
+    // S'ABSTENIR, cas 3 : il n'y a pas de signal du tout.
+    c.LatestSignalStatus = "ACTIF";
+    c.LatestSignalTime = 0;
+    assert.equal(c.SwInterpretation(), "S'ABSTENIR");
+    c.LatestSignalTime = 100;
+    c.LatestSignalDirection = 0;
+    assert.equal(c.SwInterpretation(), "S'ABSTENIR", "un sens nul ne se lit pas");
+    c.LatestSignalDirection = 1;
+
+    // Le verdict suit les bornes de lecture sans attendre un nouveau signal :
+    // c'est pour cela qu'il relit la MARGE et non le texte affiche.
+    assert.equal(c.SwInterpretation(), "ACHAT FORT");
+    c.InpFragilityLowAtr = 10.0;
+    assert.equal(c.SwInterpretation(), "ACHAT FAIBLE",
+      "deplacer la borne deplace le verdict, immediatement");
+    c.InpFragilityLowAtr = 0.10;
+
+    // Aucun vocabulaire de probabilite : le verdict n'en estime aucune.
+    const body = extract(source, "SwInterpretation").replace(/\/\/[^\n]*/g, "");
+    assert.doesNotMatch(body, /probab|chance|esperance|taux|%/i);
+    // Et les cinq libelles, exactement ceux demandes.
+    const labels = body.match(/"[^"]*"/g).filter(t => /ACHAT|BAISSE|ABSTENIR|FORT|FAIBLE/.test(t));
+    assert.deepEqual([...new Set(labels)].sort(),
+      // Les cinq libelles, plus la comparaison interne a la classe FAIBLE.
+      ['"ACHAT"', '"BAISSE"', '" FAIBLE"', '" FORT"', '"S\'ABSTENIR"',
+       '"FAIBLE"'].sort());
+  });
+
   test(`${path}: the fragility scale is inverted, and is a reading scale`, () => {
     const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
     const c = { InpFragilityHighAtr: 0.02, InpFragilityLowAtr: 0.10,

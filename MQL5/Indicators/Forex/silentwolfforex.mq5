@@ -220,7 +220,7 @@ bool ReplayPreviousSignalKnown = true;
 datetime EntryAlertArmedBarTime = 0;       // C-R1
 
 // C12: field indexes determine panel rows and colorization.
-const int FieldCount     = 16;
+const int FieldCount     = 17;
 double LatestTakeProfit1 = EMPTY_VALUE;
 ENUM_REJECTION_REASON CandidateRejection = REJECT_NONE;
 bool CandidatePatternFound = false;
@@ -272,7 +272,7 @@ int EffectiveMaxSignalAgeBars()
 // sur les textes les plus longs ; valeurs ci-dessous = replis prudents si la
 // mesure échoue (largeurs de repli, hauteur texte Arial Black 8 ~11 px).
 string TableFontName = "Arial Black";
-const int TableFontSizePoints = 8;
+const int TableFontSizePoints = 7;
 const int TableTextPaddingX = 6;      // B3 : padding horizontal
 const int TableBottomMargin = 8;      // B3 : marge basse sous la dernière ligne
 const int TableSectionGap = 8;        // B3 : espace vertical entre sections
@@ -370,6 +370,10 @@ string SwLatestDivergence = "n/d";
 string SwLatestDiv7 = "AUCUN";
 // Marge la plus serrée du signal, en ATR. Figée à l'instant du signal.
 string SwLatestFragility = "n/d";
+// La MARGE brute, que l'interprétation relit : la classe affichée dépend de
+// bornes réglables, et le verdict doit suivre leur réglage sans attendre un
+// nouveau signal. EMPTY_VALUE = indisponible.
+double SwLatestFragilityMargin = EMPTY_VALUE;
 string SwLatestDiv14 = "AUCUN";
 string SwCurrentTrend = "n/d";
 
@@ -1312,6 +1316,52 @@ string SwFragilityText(const double marginAtr, const string tightest)
           + " ATR, " + tightest + ")";
 }
 
+// INTERPRÉTATION : un verdict de lecture, assemblé à partir de faits que
+// l'indicateur établit déjà. Il ne contient AUCUNE estimation de probabilité.
+//
+// « FORT » ne veut PAS dire « gagne plus souvent » : aucune donnée disponible
+// ici ne permettrait de l'affirmer. Il veut dire que les deux vérifications
+// indépendantes que le panneau sait faire CONCORDENT : les conditions de prix
+// du signal tiennent avec marge (fragilité FAIBLE) ET le régime actuel du
+// marché va dans le sens du signal.
+//
+// « FAIBLE » est le cas par défaut d'un signal en cours dont tout ne s'aligne
+// pas. Ce n'est pas un avertissement : c'est l'absence de la double
+// confirmation, qui reste le cas le plus fréquent.
+//
+// « S'ABSTENIR » couvre TROIS situations distinctes qu'il vaut mieux ne pas
+// confondre en lisant le panneau : il n'y a pas de signal ; le signal est clos
+// (TP, stop, périmé, sortie contraire, ordre intrabar inconnu) ; ou le régime
+// du marché s'est retourné CONTRE lui depuis son émission. Les rubriques
+// CONFIRMATION, STADE DU MARCHE et FRAGILITE disent laquelle.
+//
+// La finalité de l'issue est lue par SwJournalOutcomeIsFinal, la fonction que
+// le journal utilise déjà : deux listes d'issues finales finiraient par
+// diverger, et le panneau dirait alors autre chose que le CSV.
+string SwInterpretation()
+{
+   if(LatestSignalTime <= 0
+      || (LatestSignalDirection != 1 && LatestSignalDirection != -1))
+      return "S'ABSTENIR";
+   if(SwJournalOutcomeIsFinal(SwJournalOutcomeToken(LatestSignalStatus)))
+      return "S'ABSTENIR";
+   string agreeing = LatestSignalDirection > 0 ? "HAUSSIER" : "BAISSIER";
+   string opposing = LatestSignalDirection > 0 ? "BAISSIER" : "HAUSSIER";
+   if(SwMarketStage == opposing)
+      return "S'ABSTENIR";
+   // Un stade « CONSOLIDATION (RANGE) » ou « n/d » ne contredit pas, mais ne
+   // confirme pas non plus : il plafonne le verdict à FAIBLE au lieu de
+   // l'interdire. La fragilité est relue depuis sa MARGE, jamais depuis le
+   // texte affiché : les bornes de classement sont réglables, et le verdict
+   // doit suivre leur réglage sans attendre un nouveau signal.
+   bool sturdy = SwMarketStage == agreeing
+                 && SwLatestFragilityMargin != EMPTY_VALUE
+                 && MathIsValidNumber(SwLatestFragilityMargin)
+                 && SwFragilityLevel(SwLatestFragilityMargin) == "FAIBLE";
+   return (LatestSignalDirection > 0 ? "ACHAT" : "BAISSE")
+          + (sturdy ? " FORT" : " FAIBLE");
+}
+
 // Toutes les unites de temps standard MT5 peuvent produire un signal : ce sont
 // les regles d'entree qui decident, pas la periode. Seule une valeur hors de
 // cette liste est refusee, PERIOD_CURRENT comprise. La liste reprend
@@ -1533,6 +1583,7 @@ bool SwRefreshInfo()
       SwLatestDiv7 = "AUCUN";
       SwLatestDiv14 = "AUCUN";
       SwLatestFragility = "n/d";
+      SwLatestFragilityMargin = EMPTY_VALUE;
       SwInfoContextSignalTime = 0;
       SwInfoContextSignalDirection = 0;
       SwInfoContextPatternLength = 0;
@@ -1586,6 +1637,7 @@ bool SwRefreshInfo()
    if(!sameSignal || SwInfoForceContext || SwLatestFragility == "n/d")
    {
       SwLatestFragility = "n/d";
+      SwLatestFragilityMargin = EMPTY_VALUE;
       int fragilityShift = iBarShift(_Symbol, _Period, LatestSignalTime, true);
       double fragilityMargin;
       string fragilityTightest;
@@ -1593,7 +1645,10 @@ bool SwRefreshInfo()
          && iTime(_Symbol, _Period, fragilityShift) == LatestSignalTime
          && SwSignalFragility(fragilityShift, LatestSignalDirection,
                               fragilityMargin, fragilityTightest))
+      {
          SwLatestFragility = SwFragilityText(fragilityMargin, fragilityTightest);
+         SwLatestFragilityMargin = fragilityMargin;
+      }
    }
 
    bool changed = oldRsi != SwLatestRsi || oldDivergence != SwLatestDivergence
@@ -3317,8 +3372,13 @@ int TableSectionRowCount()
       long height = ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS);
       if(height > 0)
       {
+         // Le panneau de marché occupe la bande au-dessus : on retire sa
+         // hauteur RÉELLE, pas une marge en dur. Les 24 px d'origine dataient
+         // d'avant ce panneau, qui en occupe désormais près de dix fois plus :
+         // le compactage croyait disposer d'une place inexistante et laissait
+         // les dernières rubriques sous le bas du graphique.
          int available = (int)height - TableTitleBarHeight - TableBottomMargin
-                         - 24 - TableHeaderRowHeight;
+                         - SwSignalTableMinY() - TableHeaderRowHeight;
          int dataRows = (int)MathMax(0, MathMin(visibleFields, available / TableRowHeight));
          return 1 + dataRows;
       }
@@ -3333,22 +3393,23 @@ int TableFieldForRow(const int row)
 {
    switch(row)
    {
-      case 1: return 0;   // CONFIRMATION
-      case 2: return 1;   // SETUP
-      case 3: return 2;   // SENS
-      case 4: return 12;  // FRAGILITE
-      case 5: return 15;  // STADE DU MARCHE
-      case 6: return 10;  // TENDANCE EMA
-      case 7: return 11;  // VWAP
-      case 8: return 13;  // LECTURE ELDER RAY
-      case 9: return 3;   // ENTREE
-      case 10: return 4;  // STOP
-      case 11: return 5;  // RISQUE MIN
-      case 12: return 6;  // TP
-      case 13: return 7;  // MONTANT TP MIN
-      case 14: return 8;  // RSI
-      case 15: return 9;  // DIVERGENCE RSI
-      case 16: return 14; // LECTURE FI (MT5)
+      case 1: return 16;  // INTERPRETATION
+      case 2: return 0;   // CONFIRMATION
+      case 3: return 1;   // SETUP
+      case 4: return 2;   // SENS
+      case 5: return 12;  // FRAGILITE
+      case 6: return 15;  // STADE DU MARCHE
+      case 7: return 10;  // TENDANCE EMA
+      case 8: return 11;  // VWAP
+      case 9: return 13;  // LECTURE ELDER RAY
+      case 10: return 3;  // ENTREE
+      case 11: return 4;  // STOP
+      case 12: return 5;  // RISQUE MIN
+      case 13: return 6;  // TP
+      case 14: return 7;  // MONTANT TP MIN
+      case 15: return 8;  // RSI
+      case 16: return 9;  // DIVERGENCE RSI
+      case 17: return 14; // LECTURE FI (MT5)
    }
    return -1;
 }
@@ -3437,6 +3498,7 @@ string TableLabelCellText(const int field)
    if(field == 13) return "LECTURE ELDER RAY";
    if(field == 14) return "LECTURE FI (MT5)";
    if(field == 15) return "STADE DU MARCHE";
+   if(field == 16) return "INTERPRETATION";
    return "";
 }
 
@@ -3769,6 +3831,7 @@ string TableCellText(const int row, const int column)
    if(field == 15) return SwMarketStage;
    if(field == 9) return SwLatestDivergence;
    if(field == 12) return SwLatestFragility;
+   if(field == 16) return SwInterpretation();
    if(LatestSignalTime == 0) return "--";
    if(field == 0) return TimeToString(LatestSignalTime, TIME_DATE | TIME_MINUTES);
    if(field == 1) return ShortPatternName(LatestSignalName);
