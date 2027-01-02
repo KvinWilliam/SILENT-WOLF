@@ -59,48 +59,47 @@ enum ENUM_INDICATOR_READ
    INDICATOR_READ_UNAVAILABLE = 2
 };
 
-input bool   InpInternalBufferOnly  = false;     // Instance interne de surveillance multi-TF
-input double InpWickBodyRatio       = 2.0;       // Dominant wick / body: strictly greater than this ratio
-input double InpArrowOffsetRangeRatio = 0.10;      // Automatic arrow distance as a fraction of candle range
-input ENUM_STOP_BUFFER_MODE InpStopBufferMode = STOP_BUFFER_FIXED_POINTS;
-input double InpStopBufferPoints    = 1.0;       // Fixed stop buffer in points
-input int    InpAtrPeriod            = 14;        // ATR period for stop buffer
-input double InpAtrMultiplier        = 0.10;      // ATR fraction beyond pin-bar extreme
-input double InpRsiOversold          = 30.0;
-input double InpRsiOverbought        = 70.0;
-input double InpMinWickRangeRatio    = 0.0;       // 0 = off ; hypothèse à tester : 0.60
-input double InpMaxOppositeWickRatio = 1.0;       // 1 = off ; hypothèse à tester : 0.25
-input bool   InpEnableSound          = true;
-input string InpSoundFile            = "alert.wav";
-input bool   InpEnablePush           = true;     // Requires MT5 notifications configured
-input bool   InpEnableAlertPopup     = true;     // C9 : fenêtre Alert() du terminal
-input bool   InpEnableEmail          = false;    // C9 : SendMail (onglet Email du terminal)
+input bool   InpInternalBufferOnly  = false;     // Réservé aux lecteurs internes multi-unités : laisser faux
+input double InpWickBodyRatio       = 2.0;       // Pin bar : mèche dominante / corps, strictement supérieur
+input double InpArrowOffsetRangeRatio = 0.10;    // Flèche : décalage en fraction de l'amplitude de la bougie
+input ENUM_STOP_BUFFER_MODE InpStopBufferMode = STOP_BUFFER_FIXED_POINTS; // Tampon du stop : points fixes ou ATR
+input double InpStopBufferPoints    = 1.0;       // Tampon du stop en points (mode points fixes)
+input int    InpAtrPeriod            = 14;       // ATR : période, pour le tampon du stop et le filtre de taille
+input double InpAtrMultiplier        = 0.10;     // Tampon du stop en fraction d'ATR (mode ATR)
+input double InpRsiOversold          = 30.0;     // RSI : seuil SURVENTE du panneau, ne filtre aucun signal
+input double InpRsiOverbought        = 70.0;     // RSI : seuil SURACHAT du panneau, ne filtre aucun signal
+input double InpMinWickRangeRatio    = 0.0;      // Mèche dominante mini / amplitude (0 = filtre inactif)
+input double InpMaxOppositeWickRatio = 1.0;      // Mèche opposée maxi / amplitude (1 = filtre inactif)
+input bool   InpEnableSound          = true;     // Alertes : jouer un son
+input string InpSoundFile            = "alert.wav"; // Son d'alerte : fichier .wav de <terminal>\Sounds
+input bool   InpEnablePush           = true;     // Alertes : notification push, à configurer dans MT5
+input bool   InpEnableAlertPopup     = true;     // Alertes : fenêtre Alert() du terminal
+input bool   InpEnableEmail          = false;    // Alertes : e-mail, onglet Email du terminal
 input double InpHaramiCrossMaxBodyRatio = 0.10; // Corps du doji / amplitude maximale
 input double InpMarubozuBodyRatio    = 0.80;     // Marubozu : corps mini / amplitude
 input double InpMarubozuWickRatio    = 0.10;     // Marubozu : mèche maxi / amplitude, chaque côté
 input int    InpZigZagDepth          = 12;       // ZigZag : fenêtre de recherche des extrêmes, en bougies
-input int    InpZigZagDeviation      = 5;        // ZigZag : sans effet sur la sortie, voir le README
 input int    InpZigZagBackstep       = 0;        // ZigZag : dégroupement des extrêmes voisins (0 = publication immédiate)
 input ENUM_SW_VWAP_ANCHOR InpVwapAnchor = SW_VWAP_ANCHOR_AUTO; // VWAP : ancrage de la séance
-input bool   InpRejectIfStopTouched  = true;     // C3 : invalider si la confirmation touche le stop
-input bool   InpRequireCloseBeyondPattern = true; // C4 : clôture au-delà du pattern, tous types
-input double InpMinRangeAtr          = 0.0;      // C6 : range mini de la pin bar en ATR (0 = off)
-input int    InpMaxSignalAgeBars     = 10;       // Repli autres unités; 0 = expiration désactivée
-input int    InpMaxSignalAgeBarsM5   = 12;       // M5; 0 = expiration désactivée
-input int    InpMaxSignalAgeBarsM15  = 8;        // M15; 0 = expiration désactivée
-input int    InpMaxSignalAgeBarsM30  = 6;        // M30; 0 = expiration désactivée
-input int    InpMaxSignalAgeBarsH1   = 6;        // H1; 0 = expiration désactivée
-input bool   InpIncludeSpreadInRisk  = false;    // C12 : inclure le spread de la bougie dans le risque
-input bool   InpShowTable            = true;     // P6 : afficher le panneau de confirmations
+input bool   InpRejectIfStopTouched  = true;     // Invalider le signal si la confirmation touche déjà le stop
+input bool   InpRequireCloseBeyondPattern = true; // Exiger une clôture au-delà de l'extrême de la figure
+input double InpMinRangeAtr          = 0.0;      // Amplitude mini de la figure en ATR (0 = filtre inactif)
+input int    InpMaxSignalAgeBars     = 10;       // Âge maxi du signal, en bougies ; 0 = pas d'expiration
+input int    InpMaxSignalAgeBarsM5   = 12;       // Âge maxi en M5 ; 0 = pas d'expiration
+input int    InpMaxSignalAgeBarsM15  = 8;        // Âge maxi en M15 ; 0 = pas d'expiration
+input int    InpMaxSignalAgeBarsM30  = 6;        // Âge maxi en M30 ; 0 = pas d'expiration
+input int    InpMaxSignalAgeBarsH1   = 6;        // Âge maxi en H1 ; 0 = pas d'expiration
+input bool   InpIncludeSpreadInRisk  = false;    // Inclure le spread de la bougie dans le risque (achat seul)
+input bool   InpShowTable            = true;     // Afficher le panneau de confirmations
 // A1 : inside bar activée par défaut avec validation de la pin fusionnée.
 // Définition retenue (convention courante, PAS une norme) : range de la
 // bougie inside entièrement contenu dans celui de la mère. La couleur des
 // bougies est sans importance. Ce n'est PAS un Harami (corps + couleurs).
-input double InpInsideBarMaxRatio       = 1.0;   // A1 : range inside / range mère maximum
+input double InpInsideBarMaxRatio       = 1.0;   // Inside bar : amplitude inside / amplitude mère maximum
 input bool   InpAutoCompactTable        = true;  // Adapter le nombre de lignes à la hauteur du graphique
-input string InpAlertTimeframes         = "ALL"; // ALL ou liste séparée par des virgules (M5,H1)
+input string InpAlertTimeframes         = "ALL"; // Unités alertées : ALL, ou liste séparée par des virgules
 input bool   InpInternalVisualAlerts    = false; // Réservé aux instances internes d'alerte
-input int    InpElderEmaPeriod          = 13;
+input int    InpElderEmaPeriod          = 13;    // Elder Ray : période de l'EMA des clôtures
 input group "Force Index (Elder)"
 input int InpForceIndexShortPeriod = 2;  // EMA court terme, Force Index sur volume tick
 input int InpForceIndexTrendPeriod = 13; // EMA intermédiaire, Force Index sur volume tick
@@ -110,22 +109,22 @@ input int   BrokerGMTOffset = 2;    // Décalage GMT du serveur broker (heures, 
 input int   DaysToShow      = 5;    // Nombre de jours affichés
 input bool  FillRectangles  = true; // Remplir les rectangles
 input bool  ShowLabels      = true; // Afficher le nom de la session
-input bool  ShowAsia        = true;
-input int   AsiaStart       = 0;    // Heure GMT début
-input int   AsiaEnd         = 9;    // Heure GMT fin
-input color AsiaColor       = clrDodgerBlue;
-input bool  ShowFrankfurt   = true;
-input int   FrankfurtStart  = 7;
-input int   FrankfurtEnd    = 16;
-input color FrankfurtColor  = clrGold;
-input bool  ShowLondon      = true;
-input int   LondonStart     = 8;
-input int   LondonEnd       = 17;
-input color LondonColor     = clrLimeGreen;
-input bool  ShowNewYork     = true;
-input int   NewYorkStart    = 13;
-input int   NewYorkEnd      = 22;
-input color NewYorkColor    = clrTomato;
+input bool  ShowAsia        = true; // Session Asie : afficher le rectangle
+input int   AsiaStart       = 0;    // Asie : heure GMT de début (0 à 24)
+input int   AsiaEnd         = 9;    // Asie : heure GMT de fin (0 à 24)
+input color AsiaColor       = clrDodgerBlue; // Asie : couleur du rectangle
+input bool  ShowFrankfurt   = true; // Session Francfort : afficher le rectangle
+input int   FrankfurtStart  = 7;    // Francfort : heure GMT de début (0 à 24)
+input int   FrankfurtEnd    = 16;   // Francfort : heure GMT de fin (0 à 24)
+input color FrankfurtColor  = clrGold; // Francfort : couleur du rectangle
+input bool  ShowLondon      = true; // Session Londres : afficher le rectangle
+input int   LondonStart     = 8;    // Londres : heure GMT de début (0 à 24)
+input int   LondonEnd       = 17;   // Londres : heure GMT de fin (0 à 24)
+input color LondonColor     = clrLimeGreen; // Londres : couleur du rectangle
+input bool  ShowNewYork     = true; // Session New York : afficher le rectangle
+input int   NewYorkStart    = 13;   // New York : heure GMT de début (0 à 24)
+input int   NewYorkEnd      = 22;   // New York : heure GMT de fin (0 à 24)
+input color NewYorkColor    = clrTomato; // New York : couleur du rectangle
 const string SessionObjectPrefix = "TS_";
 
 double BullishBuffer[];
@@ -201,6 +200,13 @@ string TableTitleName = "PatternFusionPinBarFloatingTitle";
 string TableRenderCacheKey = "";
 bool TableRenderCacheValid = false;
 bool TableObjectsPresent = false;
+// P6 : le panneau n'a qu'UNE section (TableSectionCount vaut 1). Le nettoyage
+// de la section 1 ne sert qu'à effacer les cellules d'une version antérieure
+// qui en affichait deux. Il tournait à CHAQUE rendu : 88 ObjectDelete pour
+// des objets qui n'existent pas, donc autant de codes d'erreur laissés
+// derrière, qu'un Print sans rapport pouvait ensuite rapporter comme siens.
+// Une fois par chargement suffit : rien ne recrée ces cellules.
+bool TableLegacySectionsCleared = false;
 int TableX = 0;
 int TableY = 12;
 bool TablePositionCustomized = false;
@@ -485,7 +491,7 @@ string SwElderPowerSignalName = "", SwElderPowerCached = "";
 // AUTO applique :
 //   M1 à H1        scalping et intraday -> jour    (24 à 1440 bougies cumulées)
 //   H2 et H3       swing court          -> semaine (40 à 60 bougies)
-//   H6 à D1        swing                -> mois    (22 à 88 bougies)
+//   H4 à D1        swing                -> mois    (22 à 132 bougies)
 //   W1 et au-delà  position             -> année   (12 à 52 bougies)
 // Les seuils ne sont pas arbitraires : ils maintiennent partout un cumul
 // exploitable. Avec un ancrage journalier, H6 ne cumulerait que 4 bougies, H8
@@ -780,8 +786,8 @@ string SwDivergenceAt(const datetime at, string &rsi7, string &rsi14)
 // ticks, pas de contrats échangés. L'indice 0 (bougie en cours) reste
 // EMPTY_VALUE : seules les bougies closes sont filtrées. La clôture est
 // mémorisée à côté du VWAP parce que SwEntryConvergence ne reçoit que high[]
-// et low[], et que SwRefreshSignalTrendStatus l'appelle avec des tableaux de
-// trois éléments.
+// et low[], et que les lectures faites depuis OnTimer - SwVwapText et
+// SwRefreshMarketStage - n'ont aucun tableau close[] sous la main.
 double SwVwapValue[];
 double SwVwapClose[];
 datetime SwHistoryWarningAt = 0;
@@ -792,7 +798,7 @@ int SwVwapCachedAnchor = -1;
 
 // La série VWAP est indexee en SÉRIE : chaque nouvelle bougie decale tous ses
 // indices. Or elle n'est reconstruite que par BuildSessionVwap, appelé depuis
-// OnCalculate seulement, alors que SwVwapText, SwRefreshSignalTrendStatus et
+// OnCalculate seulement, alors que SwVwapText, SwRefreshMarketStage et
 // surtout SwReadEmaAlertSignal - qui ÉMET des alertes - la lisent depuis
 // OnTimer, avec des bougies fraîchement relues par CopyRates. Quand
 // OnCalculate n'a pas pu rebâtir la série sur la bougie courante (structure
@@ -1033,64 +1039,109 @@ bool SwSupportsSignals()
    return SwSupportsSignalTimeframe(_Period);
 }
 
-string SwSignalTrendStatus = "n/d";
-datetime SwTrendStatusBar = 0;
-int SwTrendStatusDirection = 0;
-bool SwTrendStatusReady = false;
+// STADE DU MARCHÉ : lecture ABSOLUE du régime sur la dernière bougie close,
+// indépendante du sens du dernier signal. Elle remplace l'ancienne rubrique
+// STATUT, qui comparait le dernier signal aux filtres d'entrée : celle-ci ne
+// décrivait pas le marché mais la survie d'un signal, et un marché sans
+// direction pouvait y afficher « EN TENDANCE » du seul fait que les filtres
+// restaient du côté d'un signal ancien.
+//
+// Deux mesures, et deux seulement, décident du stade — les deux filtres de
+// TENDANCE du signal, les seuls qui décrivent un régime et non une impulsion :
+//   1. l'empilement des trois EMA, ordre ET pentes, par SwEmaAlignment, soit
+//      exactement le test du filtre d'entrée, sur la même bougie ;
+//   2. le côté de la clôture par rapport au VWAP de séance ancré.
+// HAUSSIER exige les deux dans le sens haussier, BAISSIER les deux dans le
+// sens baissier ; tout le reste — désaccord des deux mesures, ou EMA non
+// empilées — est une CONSOLIDATION (RANGE). Le stade n'a donc que trois
+// valeurs, plus « n/d » quand une donnée manque.
+//
+// Le Force Index, l'Elder Ray et la divergence RSI sont VOLONTAIREMENT hors
+// de ce calcul : ce sont des mesures d'impulsion portant sur une seule
+// bougie. Un FI(2) change de signe d'une bougie à l'autre en pleine tendance ;
+// l'inclure ferait osciller le stade sans que le régime ait bougé. Les cinq
+// filtres restent intégralement exigés à l'entrée, qui seule décide des
+// signaux : le stade informe, il ne filtre rien.
+//
+// Coût : l'ancienne rubrique appelait SwEntryConvergence une à deux fois par
+// bougie, soit à chaque appel un CopyRates de 104 bougies et deux balayages
+// de divergence RSI. Le stade lit trois fois deux valeurs d'EMA et deux
+// valeurs de la série VWAP déjà construite. C'est un comptage d'appels
+// d'API, pas une mesure de temps : aucune exécution MT5 n'a été faite.
+string SwMarketStage = "n/d";
+datetime SwMarketStageBar = 0;
+bool SwMarketStageReady = false;
 
-void SwRefreshSignalTrendStatus()
+void SwRefreshMarketStage()
 {
+   // Le panneau est la seule destination du stade, et il est masqué tant
+   // qu'aucun signal confirmé n'existe : hors de ce cas le calcul ne servirait
+   // personne et ses relances de données seraient gratuites.
    if(LatestSignalTime <= 0 || !InpShowTable)
    {
-      SwSignalTrendStatus = "n/d";
-      SwTrendStatusReady = false;
+      SwMarketStage = "n/d";
+      SwMarketStageReady = false;
       return;
    }
    datetime barTime = iTime(_Symbol, _Period, 1);
    if(barTime <= 0)
    {
-      SwSignalTrendStatus = "n/d";
-      SwTrendStatusReady = false;
-      ReportContextIssue("bougie du statut de tendance");
+      SwMarketStage = "n/d";
+      SwMarketStageReady = false;
+      ReportContextIssue("bougie du stade de marché");
       return;
    }
-   if(SwTrendStatusReady && SwTrendStatusBar == barTime
-      && SwTrendStatusDirection == LatestSignalDirection)
+   // Le cache ne dépend plus du sens du signal : le stade n'en dépend plus.
+   if(SwMarketStageReady && SwMarketStageBar == barTime)
       return;
 
-   SwSignalTrendStatus = "n/d";
-   SwTrendStatusReady = false;
-   MqlRates bars[];
-   ArraySetAsSeries(bars, true);
-   if(CopyRates(_Symbol, _Period, 1, 2, bars) != 2 || bars[0].time != barTime)
+   SwMarketStage = "n/d";
+   SwMarketStageReady = false;
+   // Pas de relance de handle ici : SwRefreshInfo, seul appelant, vient de la
+   // faire pour les mêmes handles, et SwEmaAlignment refuse de toute façon un
+   // handle invalide en renvoyant -1, donc « n/d » et nouvelle tentative.
+   int bullish = SwEmaAlignment(1, 1);
+   if(bullish < 0)
    {
-      ReportContextIssue("historique du statut de tendance");
+      ReportContextIssue("EMA du stade de marché");
       return;
    }
-   double high[3], low[3];
-   high[1] = bars[0].high; high[2] = bars[1].high;
-   low[1] = bars[0].low; low[2] = bars[1].low;
-   ENUM_REJECTION_REASON savedRejection = CandidateRejection;
-   bool aligned = SwEntryConvergence(LatestSignalDirection, 1, high, low, true);
-   bool unavailable = !aligned && CandidateRejection == REJECT_DATA;
-   bool opposite = false;
-   if(!aligned && !unavailable)
+   // L'empilement ne peut pas être haussier ET baissier : le sens opposé
+   // n'est évalué que si le premier a échoué, une lecture de moins.
+   int bearish = 0;
+   if(bullish == 0)
    {
-      opposite = SwEntryConvergence(-LatestSignalDirection, 1, high, low, true);
-      unavailable = !opposite && CandidateRejection == REJECT_DATA;
+      bearish = SwEmaAlignment(-1, 1);
+      if(bearish < 0)
+      {
+         ReportContextIssue("EMA du stade de marché");
+         return;
+      }
    }
-   CandidateRejection = savedRejection;
-   if(unavailable)
+   double vwap = SwSessionVwapAt(1);
+   double vwapClose = SwSessionVwapCloseAt(1);
+   if(vwap == EMPTY_VALUE || vwapClose == EMPTY_VALUE
+      || !MathIsValidNumber(vwap) || !MathIsValidNumber(vwapClose))
+   {
+      ReportContextIssue("VWAP du stade de marché");
       return;
+   }
+   // Les tampons EMA et la série VWAP ont été lus l'un après l'autre : si une
+   // bougie s'est ouverte entre-temps, les deux ne décrivent plus la même et
+   // rien n'est publié.
    if(iTime(_Symbol, _Period, 1) != barTime)
    {
-      ReportContextIssue("bougie du statut de tendance modifiée");
+      ReportContextIssue("bougie du stade de marché modifiée");
       return;
    }
-   SwSignalTrendStatus = aligned ? "EN TENDANCE" : opposite ? "TENDANCE INVERSE" : "NON CONVERGENT";
-   SwTrendStatusBar = barTime;
-   SwTrendStatusDirection = LatestSignalDirection;
-   SwTrendStatusReady = true;
+   if(bullish == 1 && vwapClose > vwap)
+      SwMarketStage = "HAUSSIER";
+   else if(bearish == 1 && vwapClose < vwap)
+      SwMarketStage = "BAISSIER";
+   else
+      SwMarketStage = "CONSOLIDATION (RANGE)";
+   SwMarketStageBar = barTime;
+   SwMarketStageReady = true;
 }
 
 bool SwInfoForceContext = false;
@@ -1109,7 +1160,7 @@ bool SwRefreshInfo()
    string oldDiv7 = SwLatestDiv7;
    string oldDiv14 = SwLatestDiv14;
    string oldTrend = SwCurrentTrend;
-   string oldStatus = SwSignalTrendStatus;
+   string oldStage = SwMarketStage;
    if(TimeLocal() >= SwNextHandleRetry
       && (SwRsi7[0] == INVALID_HANDLE || SwRsi14[0] == INVALID_HANDLE
           || SwEma[0] == INVALID_HANDLE || SwEma[1] == INVALID_HANDLE
@@ -1124,7 +1175,7 @@ bool SwRefreshInfo()
    if(StringFind(SwCurrentTrend, "n/d") >= 0 || SwInfoForceContext)
       SwCurrentTrend = SwTrendAt(1);
 
-   SwRefreshSignalTrendStatus();
+   SwRefreshMarketStage();
    if(LatestSignalTime <= 0)
    {
       SwLatestRsi = "n/d";
@@ -1138,7 +1189,7 @@ bool SwRefreshInfo()
       SwInfoContextReady = false;
       bool changed = oldRsi != SwLatestRsi || oldDivergence != SwLatestDivergence
                      || oldDiv7 != SwLatestDiv7 || oldDiv14 != SwLatestDiv14
-                     || oldTrend != SwCurrentTrend || oldStatus != SwSignalTrendStatus;
+                     || oldTrend != SwCurrentTrend || oldStage != SwMarketStage;
       return changed;
    }
 
@@ -1176,7 +1227,7 @@ bool SwRefreshInfo()
 
    bool changed = oldRsi != SwLatestRsi || oldDivergence != SwLatestDivergence
                   || oldDiv7 != SwLatestDiv7 || oldDiv14 != SwLatestDiv14
-                  || oldTrend != SwCurrentTrend || oldStatus != SwSignalTrendStatus;
+                  || oldTrend != SwCurrentTrend || oldStage != SwMarketStage;
    if(InpShowTable)
    {
       string elderText = SwElderPowerText();
@@ -1587,8 +1638,9 @@ bool BuildSessionVwap(const int rates_total, const datetime &time[], const doubl
 
 // Détection ZigZag des sommets et creux. Port de l'algorithme ZigZag de
 // MetaQuotes : extrême de la fenêtre fixe des InpZigZagDepth dernières
-// bougies, test InpZigZagDeviation, dégroupement InpZigZagBackstep, puis
-// alternance sommet / creux.
+// bougies, dégroupement InpZigZagBackstep, puis alternance sommet / creux.
+// Le réglage « Deviation » de MetaQuotes n'est pas porté : voir plus bas, il
+// ne peut pas changer la sortie.
 //
 // Référence : ZigZag.mq5 livré avec MetaTrader 5, en-tête « Copyright
 // 2000-2026, MetaQuotes Ltd. », Depth 12, Deviation 5, Backstep 3. Lu sur
@@ -1634,8 +1686,8 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
       return true;
    StructuralCachedRates = 0;
    StructuralCachedBarTime = 0;
-   if(InpZigZagDepth < 2 || InpZigZagDeviation < 0
-      || InpZigZagBackstep < 0 || InpZigZagBackstep >= InpZigZagDepth)
+   if(InpZigZagDepth < 2 || InpZigZagBackstep < 0
+      || InpZigZagBackstep >= InpZigZagDepth)
    {
       ReportDataIssue("paramètres ZigZag invalides");
       return false;
@@ -1653,19 +1705,26 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
       return false;
    ArrayInitialize(pivotHigh, 0.0);
    ArrayInitialize(pivotLow, 0.0);
-   // InpZigZagDeviation N'A AUCUN EFFET sur la sortie, et c'est vrai aussi du
-   // ZigZag officiel : le pivot n'est inscrit que si low[bar] == extremum,
-   // auquel cas low[bar] - extremum vaut 0, qui n'est jamais supérieur à une
-   // déviation positive ou nulle. Le test ne peut donc jamais empêcher
-   // l'inscription d'un pivot ; son seul effet possible est de sauter la
-   // boucle de dégroupement. Mesuré : la boucle est effectivement entrée plus
-   // souvent avec une grande déviation (316 fois contre 548 sur une série de
-   // 400 bougies, Backstep 3) mais n'efface pas un pivot de plus, et 21 600
-   // combinaisons de graine, longueur, amplitude, pas de cotation, Depth,
-   // Backstep et Deviation n'ont produit aucune sortie différente.
-   // Le paramètre est CONSERVÉ pour rester strictement fidèle au ZigZag livré
-   // par MetaQuotes, et son libellé dit désormais qu'il ne filtre rien.
-   double deviation = InpZigZagDeviation * _Point;
+   // Ce portage n'a PAS de réglage « Deviation ». Le ZigZag de MetaQuotes en
+   // porte un, mais il ne peut pas changer la sortie, et ce n'est pas un
+   // défaut du portage : un pivot n'est inscrit que si la bougie courante EST
+   // l'extrême de sa fenêtre, auquel cas l'écart testé vaut exactement zéro,
+   // jamais supérieur à une déviation positive ou nulle. Le test ne peut donc
+   // qu'empêcher la boucle de dégroupement de tourner, jamais refuser un
+   // pivot. Et cette boucle sautée n'efface jamais un pivot de moins :
+   //   pour que le dégroupement efface pivotLow[pos] depuis la bougie `bar`,
+   //   il faut pos dans [bar+1, bar+Backstep], donc dans la fenêtre de `bar`,
+   //   et low[pos] strictement au-dessus du minimum de cette fenêtre. Ce
+   //   minimum est alors atteint à un indice m avec bar <= m < pos, et m est
+   //   nécessairement l'extrême de SA propre fenêtre — sinon un creux plus bas
+   //   tomberait aussi dans la fenêtre de pos et pivotLow[pos] serait nul.
+   //   L'écart testé en m vaut donc zéro : la boucle y tourne quelle que soit
+   //   la déviation et y efface déjà pivotLow[pos]. Le passage sur `bar` ne
+   //   peut être que redondant. Raisonnement symétrique côté sommets.
+   // Retirer le réglage revient à le fixer à l'infini, cas couvert par le
+   // test de la suite structurelle : il compare ce portage à une
+   // transcription indépendante de ZigZag.mq5 qui, elle, garde le paramètre,
+   // et les deux sorties coïncident pour toutes les déviations essayées.
    double lastLowFound = 0.0, lastHighFound = 0.0;
 
    // Une bougie corrompue borne l'historique exploitable au lieu de supprimer
@@ -1695,17 +1754,14 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
       else
       {
          lastLowFound = extremum;
-         if(low[bar] - extremum > deviation)
-            extremum = 0.0;
-         else
-            for(int back = 1; back <= InpZigZagBackstep; ++back)
-            {
-               int pos = bar + back;
-               if(pos >= usableLimit)
-                  break;
-               if(pivotLow[pos] != 0.0 && pivotLow[pos] > extremum)
-                  pivotLow[pos] = 0.0;
-            }
+         for(int back = 1; back <= InpZigZagBackstep; ++back)
+         {
+            int pos = bar + back;
+            if(pos >= usableLimit)
+               break;
+            if(pivotLow[pos] != 0.0 && pivotLow[pos] > extremum)
+               pivotLow[pos] = 0.0;
+         }
       }
       pivotLow[bar] = low[bar] == extremum ? extremum : 0.0;
       extremum = highest;
@@ -1714,17 +1770,14 @@ bool BuildStructuralSwings(const int rates_total, const datetime &time[], const 
       else
       {
          lastHighFound = extremum;
-         if(extremum - high[bar] > deviation)
-            extremum = 0.0;
-         else
-            for(int back = 1; back <= InpZigZagBackstep; ++back)
-            {
-               int pos = bar + back;
-               if(pos >= usableLimit)
-                  break;
-               if(pivotHigh[pos] != 0.0 && pivotHigh[pos] < extremum)
-                  pivotHigh[pos] = 0.0;
-            }
+         for(int back = 1; back <= InpZigZagBackstep; ++back)
+         {
+            int pos = bar + back;
+            if(pos >= usableLimit)
+               break;
+            if(pivotHigh[pos] != 0.0 && pivotHigh[pos] < extremum)
+               pivotHigh[pos] = 0.0;
+         }
       }
       pivotHigh[bar] = high[bar] == extremum ? extremum : 0.0;
    }
@@ -2889,7 +2942,7 @@ int TableFieldForRow(const int row)
       case 1: return 0;   // CONFIRMATION
       case 2: return 1;   // SETUP
       case 3: return 2;   // SENS
-      case 4: return 15;  // STATUT
+      case 4: return 15;  // STADE DU MARCHE
       case 5: return 10;  // TENDANCE EMA
       case 6: return 11;  // VWAP
       case 7: return 13;  // LECTURE ELDER RAY
@@ -2987,7 +3040,7 @@ string TableLabelCellText(const int field)
    if(field == 11) return "VWAP";
    if(field == 13) return "LECTURE ELDER RAY";
    if(field == 14) return "LECTURE FI (MT5)";
-   if(field == 15) return "STATUT";
+   if(field == 15) return "STADE DU MARCHE";
    return "";
 }
 
@@ -3283,7 +3336,7 @@ string TableCellText(const int row, const int column)
    if(field == 11) return SwVwapText();
    if(field == 13) return SwElderPowerText();
    if(field == 14) return SwForceIndexText();
-   if(field == 15) return SwSignalTrendStatus;
+   if(field == 15) return SwMarketStage;
    if(field == 9) return SwLatestDivergence;
    if(LatestSignalTime == 0) return "--";
    if(field == 0) return TimeToString(LatestSignalTime, TIME_DATE | TIME_MINUTES);
@@ -3496,10 +3549,14 @@ void UpdateSignalTable()
    renderSignature = SwTableRenderSignature((int)chartWidth, (int)chartHeight,
                                             backgroundColor, foregroundColor);
 
-   // P6/B4 : les sections masquées (input ou auto-compaction) sont nettoyées
-   // avant le tracé.
-   for(int hidden = TableSectionCount(); hidden < TableMaxSections; ++hidden)
-      DeleteTableSectionObjects(hidden);
+   // P6/B4 : les sections d'une version antérieure sont nettoyées une seule
+   // fois, au premier rendu ; le rendu courant n'en crée aucune.
+   if(!TableLegacySectionsCleared)
+   {
+      for(int hidden = TableSectionCount(); hidden < TableMaxSections; ++hidden)
+         DeleteTableSectionObjects(hidden);
+      TableLegacySectionsCleared = true;
+   }
    for(int section = 0; section < TableSectionCount(); ++section)
       for(int row = TableSectionRowCount(); row <= 21; ++row)
          for(int column = 0; column < TableMaxColumns; ++column)
@@ -3647,7 +3704,11 @@ int OnInit()
 {
    if(InpWickBodyRatio <= 0.0 || InpArrowOffsetRangeRatio < 0.0
       || InpStopBufferPoints < 0.0
-      || InpAtrPeriod < 1 || InpAtrMultiplier < 0.0
+      // InpAtrPeriod etait la SEULE periode sans borne haute. Une valeur
+      // demesuree ne refusait rien : iATR renvoyait un handle valide dont
+      // aucune bougie n'etait jamais calculee, donc le mode ATR du stop et le
+      // filtre de taille attendaient des donnees pour toujours, en silence.
+      || InpAtrPeriod < 1 || InpAtrPeriod > 10000 || InpAtrMultiplier < 0.0
       || InpMinRangeAtr < 0.0 || InpMaxSignalAgeBars < 0
       || InpMaxSignalAgeBarsM5 < 0 || InpMaxSignalAgeBarsM15 < 0
       || InpMaxSignalAgeBarsM30 < 0 || InpMaxSignalAgeBarsH1 < 0
@@ -3675,7 +3736,7 @@ int OnInit()
        || InpInsideBarMaxRatio <= 0.0 || InpInsideBarMaxRatio > 1.0)
       return INIT_PARAMETERS_INCORRECT;
 
-   // Les trois réglages ZigZag n'étaient contrôlés QUE dans
+   // Les deux réglages ZigZag n'étaient contrôlés QUE dans
    // BuildStructuralSwings, qui se borne à renvoyer false. Une combinaison
    // invalide - dégroupement >= profondeur est la plus facile à produire,
    // c'est le reglage qu'on augmente - ne faisait donc pas échouer
@@ -3683,13 +3744,12 @@ int OnInit()
    // AUCUN signal de forme 1, avec pour seule trace une ligne de journal par
    // minute. Tous les autres réglages de géométrie refusent l'initialisation ;
    // ceux-la le font désormais aussi. Le contrôle d'execution reste en place.
-   if(InpZigZagDepth < 2 || InpZigZagDeviation < 0 || InpZigZagBackstep < 0
+   if(InpZigZagDepth < 2 || InpZigZagBackstep < 0
       || InpZigZagBackstep >= InpZigZagDepth)
    {
       Print("Paramètres ZigZag invalides : profondeur=", InpZigZagDepth,
-            ", déviation=", InpZigZagDeviation,
             ", dégroupement=", InpZigZagBackstep,
-            " : profondeur >= 2, déviation >= 0, et dégroupement entre 0 et profondeur - 1.");
+            " : profondeur >= 2 et dégroupement entre 0 et profondeur - 1.");
       return INIT_PARAMETERS_INCORRECT;
    }
 
@@ -3706,6 +3766,27 @@ int OnInit()
       Print("Périodes Force Index invalides : court=", InpForceIndexShortPeriod,
             ", tendance=", InpForceIndexTrendPeriod, ", lecteur interne=", InpInternalBufferOnly,
             " : valeurs attendues entre 1 et 1000.");
+      return INIT_PARAMETERS_INCORRECT;
+   }
+
+   // Les réglages de sessions n'étaient bornés nulle part, alors qu'ils
+   // entrent dans une arithmétique d'entiers et dans une boucle d'historique
+   // relancée à chaque bougie M5 : une heure démesurée débordait le calcul
+   // `(heure + décalage) * 3600` en int, et un nombre de jours démesuré
+   // faisait lire l'historique M5 de centaines de journées toutes les cinq
+   // secondes, au détriment du calcul des signaux. Les bornes ci-dessous
+   // couvrent tous les fuseaux réels et tout affichage utile.
+   if(BrokerGMTOffset < -12 || BrokerGMTOffset > 14
+      || DaysToShow < 0 || DaysToShow > 30
+      || AsiaStart < 0 || AsiaStart > 24 || AsiaEnd < 0 || AsiaEnd > 24
+      || FrankfurtStart < 0 || FrankfurtStart > 24
+      || FrankfurtEnd < 0 || FrankfurtEnd > 24
+      || LondonStart < 0 || LondonStart > 24 || LondonEnd < 0 || LondonEnd > 24
+      || NewYorkStart < 0 || NewYorkStart > 24 || NewYorkEnd < 0 || NewYorkEnd > 24)
+   {
+      Print("Réglages de sessions invalides : décalage GMT=", BrokerGMTOffset,
+            ", jours=", DaysToShow,
+            " : décalage entre -12 et 14, jours entre 0 et 30, heures entre 0 et 24.");
       return INIT_PARAMETERS_INCORRECT;
    }
 
@@ -3797,16 +3878,20 @@ int OnInit()
    }
    if(!InitMultiAlerts())
       return INIT_PARAMETERS_INCORRECT;
+   // Un ancien tracé qu'on ne parvient pas à effacer est inerte : il ne peut
+   // fausser aucun signal. Refuser l'initialisation pour autant privait le
+   // graphique de TOUS ses signaux pour un objet résiduel. L'échec est
+   // désormais nommé dans le journal et le chargement se poursuit.
    if(!SwDeleteLegacyOverlays(AutoLiquidityPrefix, "SilentWolfLiquidityForex_",
                               "SilentWolfSwingSweepForex_", "PatternFusionPinBarSweepForex_"))
-      return INIT_FAILED;
-   int drawingResult = DrawingInit();
-   if(drawingResult != INIT_SUCCEEDED)
-      return drawingResult;
+      Print("SilentWolf : anciens tracés partiellement conservés ; suppression manuelle possible.");
+   // L'outil de dessin « ligne haussière / baissière » a été retiré : ses
+   // boutons et ses lignes, laissés par une version antérieure, sont effacés.
+   if(!SwDeleteDrawingToolObjects())
+      Print("SilentWolf : anciennes lignes de dessin partiellement conservées ; suppression manuelle possible.");
    if(!EventSetTimer(5))
    {
       Print("Impossible de démarrer le timer des sessions. Erreur: ", GetLastError());
-      DrawingDeinit();
       return INIT_FAILED;
    }
    DrawTradingSessions();
@@ -4415,8 +4500,6 @@ void OnChartEvent(const int id, const long &lparam,
          || StringFind(sparam, TableCellPrefix) == 0)
          TableRenderCacheValid = false;
    }
-   if(!InpInternalBufferOnly)
-      DrawingChartEvent(id, lparam, dparam, sparam);
    if(!InpInternalBufferOnly && id == CHARTEVENT_OBJECT_DRAG && sparam == TableHandleName)
    {
       TableX = (int)ObjectGetInteger(0, TableHandleName, OBJPROP_XDISTANCE);
@@ -4492,7 +4575,6 @@ void OnDeinit(const int reason)
    ObjectsDeleteAll(0, SessionObjectPrefix);
    ObjectDelete(0, "SilentWolfPatternArrowForex");
    ObjectDelete(0, "SilentWolfDelayedStructureForex");
-   DrawingDeinit();
    if(AtrHandle != INVALID_HANDLE)
       IndicatorRelease(AtrHandle);
 
@@ -4529,348 +4611,6 @@ void OnDeinit(const int reason)
    ObjectDelete(0, "PatternFusionPinBarTableHeader");
    ObjectDelete(0, "PatternFusionPinBarTableLatest");
    ObjectDelete(0, "PatternFusionPinBarTablePrevious");
-}
-
-input group "Couleurs des lignes de tendance"
-input color Trendline1Color = clrDeepSkyBlue; // Ligne haussiere
-input color Trendline3Color = clrLimeGreen;   // Ligne baissiere
-
-input group "Aimant des lignes"
-input int MagnetDistancePixels = 12; // 0 desactive l'aimant
-
-#define PREFIX "MT5_DRAWING_TOOLS_"
-#define BUTTON_WIDTH 120
-#define BUTTON_HEIGHT 25
-#define BUTTON_GAP 8
-#define TOOL_COUNT 2
-#define PANEL_X 12
-#define PANEL_Y 34
-#define BULL_LINE ("Ligne_Haussi" + ShortToString(232) + "re_")
-#define BEAR_LINE ("Ligne_Baissi" + ShortToString(232) + "re_")
-
-enum DrawingTool
-{
-   TOOL_NONE = -1,
-   TOOL_TRENDLINE_BULL,
-   TOOL_TRENDLINE_BEAR
-};
-
-DrawingTool active_tool = TOOL_NONE;
-bool waiting_for_second_point = false;
-datetime first_time;
-double first_price;
-uint object_counter = 0;
-
-int DrawingInit()
-{
-   if(MagnetDistancePixels < 0 || MagnetDistancePixels > 200)
-   {
-      Print("La distance de l'aimant doit etre comprise entre 0 et 200 pixels.");
-      return INIT_PARAMETERS_INCORRECT;
-   }
-   for(int i = 3; i <= 4; ++i)
-   {
-      string obsoleteButton = PREFIX + "BUTTON_" + IntegerToString(i);
-      if(ObjectFind(0, obsoleteButton) >= 0 && !ObjectDelete(0, obsoleteButton))
-      {
-         Print("Impossible de supprimer l'ancien bouton ", obsoleteButton, " : erreur ", GetLastError());
-         return INIT_FAILED;
-      }
-   }
-   for(int i = 0; i < TOOL_COUNT; i++)
-   {
-      if(!CreateToolButton(i))
-      {
-         Print("Impossible de creer le bouton de dessin ", i + 1, " : erreur ", GetLastError());
-         DrawingDeinit();
-         return INIT_FAILED;
-      }
-   }
-
-   ChartRedraw(0);
-   return INIT_SUCCEEDED;
-}
-
-void DrawingDeinit()
-{
-   for(int i = 0; i < TOOL_COUNT; i++)
-      ObjectDelete(0, ButtonName(i));
-   ChartRedraw(0);
-}
-
-void DrawingChartEvent(const int id,
-                  const long &lparam,
-                  const double &dparam,
-                  const string &sparam)
-{
-   if(id == CHARTEVENT_OBJECT_DRAG)
-   {
-      if(MagnetDistancePixels > 0)
-      {
-         ENUM_OBJECT type = (ENUM_OBJECT)ObjectGetInteger(0, sparam, OBJPROP_TYPE);
-         if(type == OBJ_TREND && (StringFind(sparam, BULL_LINE) == 0
-            || StringFind(sparam, BEAR_LINE) == 0
-            || StringFind(sparam, PREFIX + "SHAPE_") == 0))
-            SnapObject(sparam);
-      }
-      return;
-   }
-
-   if(id == CHARTEVENT_OBJECT_CLICK)
-   {
-      int tool = ToolFromButton(sparam);
-      if(tool >= 0)
-      {
-         active_tool = (active_tool == (DrawingTool)tool) ? TOOL_NONE : (DrawingTool)tool;
-         waiting_for_second_point = false;
-         UpdateButtonStates();
-      }
-      return;
-   }
-
-   if(id == CHARTEVENT_CLICK && active_tool != TOOL_NONE)
-   {
-      // The button click also generates a chart click.
-      int chartWidth = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS, 0);
-      int panelLeft = chartWidth - PANEL_X - 2 * BUTTON_WIDTH - BUTTON_GAP;
-      if(lparam >= panelLeft && lparam < chartWidth - PANEL_X &&
-         dparam >= PANEL_Y && dparam < PANEL_Y + BUTTON_HEIGHT)
-      {
-         int y_offset = (int)dparam - PANEL_Y;
-         int x_offset = (int)lparam - panelLeft;
-         if(y_offset % (BUTTON_HEIGHT + BUTTON_GAP) < BUTTON_HEIGHT &&
-            x_offset % (BUTTON_WIDTH + BUTTON_GAP) < BUTTON_WIDTH)
-            return;
-      }
-      if(InpShowTable && ObjectFind(0, TablePanelName) >= 0 &&
-         lparam >= TableX && lparam < TableX + TableTotalWidth() &&
-         dparam >= TableY && dparam < TableY + TableTotalHeight())
-         return;
-      int sub_window;
-      datetime clicked_time;
-      double clicked_price;
-      if(!ChartXYToTimePrice(0, (int)lparam, (int)dparam,
-                             sub_window, clicked_time, clicked_price) || sub_window != 0)
-         return;
-
-      SnapPoint((int)lparam, (int)dparam, clicked_time, clicked_price);
-
-      if(!waiting_for_second_point)
-      {
-         first_time = clicked_time;
-         first_price = clicked_price;
-         waiting_for_second_point = true;
-         UpdateButtonStates();
-         return;
-      }
-
-      if(DrawSelectedTool(clicked_time, clicked_price))
-      {
-         waiting_for_second_point = false;
-         active_tool = TOOL_NONE;
-         UpdateButtonStates();
-      }
-   }
-}
-
-bool SnapPoint(const int x, const int y, datetime &point_time, double &point_price)
-{
-   if(MagnetDistancePixels == 0)
-      return false;
-
-   int width = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS, 0);
-   if(width <= 0 || x < 0 || x >= width)
-      return false;
-
-   int left_x = (int)MathMax(0, x - MagnetDistancePixels);
-   int right_x = (int)MathMin(width - 1, x + MagnetDistancePixels);
-   int window;
-   datetime left_time, right_time;
-   double unused_price;
-   if(!ChartXYToTimePrice(0, left_x, y, window, left_time, unused_price) || window != 0 ||
-      !ChartXYToTimePrice(0, right_x, y, window, right_time, unused_price) || window != 0)
-      return false;
-
-   int bars = Bars(_Symbol, _Period);
-   if(bars <= 0)
-   {
-      Print("Aimant indisponible : historique des bougies non charge.");
-      return false;
-   }
-   int left_shift = iBarShift(_Symbol, _Period, left_time, false);
-   int right_shift = iBarShift(_Symbol, _Period, right_time, false);
-   // A screen edge can lie before the oldest available candle.
-   if(left_shift < 0) left_shift = bars - 1;
-   if(right_shift < 0) right_shift = bars - 1;
-   int start = (int)MathMax(0, MathMin(left_shift, right_shift) - 1);
-   int end = (int)MathMin(bars - 1, MathMax(left_shift, right_shift) + 1);
-
-   MqlRates rates[];
-   ResetLastError();
-   int copied = CopyRates(_Symbol, _Period, start, end - start + 1, rates);
-   if(copied <= 0)
-   {
-      Print("Aimant indisponible : lecture des bougies impossible, erreur ", GetLastError());
-      return false;
-   }
-
-   long best_distance = (long)MagnetDistancePixels * MagnetDistancePixels + 1;
-   bool found = false;
-   for(int i = 0; i < copied; i++)
-   {
-      for(int extreme = 0; extreme < 2; extreme++)
-      {
-         double price = extreme == 0 ? rates[i].high : rates[i].low;
-         int candle_x, candle_y;
-         if(!ChartTimePriceToXY(0, 0, rates[i].time, price, candle_x, candle_y))
-            continue;
-         long dx = (long)candle_x - x;
-         long dy = (long)candle_y - y;
-         long distance = dx * dx + dy * dy;
-         if(distance < best_distance)
-         {
-            best_distance = distance;
-            point_time = rates[i].time;
-            point_price = price;
-            found = true;
-         }
-      }
-   }
-   return found;
-}
-
-void SnapObject(const string name)
-{
-   bool changed = false;
-   for(int point = 0; point < 2; point++)
-   {
-      datetime time = (datetime)ObjectGetInteger(0, name, OBJPROP_TIME, point);
-      double price = ObjectGetDouble(0, name, OBJPROP_PRICE, point);
-      int x, y;
-      if(ChartTimePriceToXY(0, 0, time, price, x, y) &&
-         SnapPoint(x, y, time, price))
-      {
-         if(!ObjectMove(0, name, point, time, price))
-            Print("Impossible d'ajuster ", name, " : erreur ", GetLastError());
-         else
-            changed = true;
-      }
-   }
-   if(changed)
-   {
-      ChartRedraw(0);
-   }
-}
-
-bool CreateToolButton(const int index)
-{
-   string name = ButtonName(index);
-   if(ObjectFind(0, name) < 0 && !ObjectCreate(0, name, OBJ_BUTTON, 0, 0, 0))
-      return false;
-   if((ENUM_OBJECT)ObjectGetInteger(0, name, OBJPROP_TYPE) != OBJ_BUTTON)
-   {
-      Print("Objet incompatible avec le bouton de dessin : ", name);
-      return false;
-   }
-
-   int row = index / 2;
-   int column = index % 2;
-   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
-   ObjectSetInteger(0, name, OBJPROP_XDISTANCE,
-                    PANEL_X + BUTTON_WIDTH + (1 - column) * (BUTTON_WIDTH + BUTTON_GAP));
-   ObjectSetInteger(0, name, OBJPROP_YDISTANCE,
-                    PANEL_Y + row * (BUTTON_HEIGHT + BUTTON_GAP));
-   ObjectSetInteger(0, name, OBJPROP_XSIZE, BUTTON_WIDTH);
-   ObjectSetInteger(0, name, OBJPROP_YSIZE, BUTTON_HEIGHT);
-   ObjectSetInteger(0, name, OBJPROP_BGCOLOR, ToolColor(index));
-   ObjectSetInteger(0, name, OBJPROP_COLOR, clrWhite);
-   ObjectSetInteger(0, name, OBJPROP_BORDER_COLOR, clrDimGray);
-   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 9);
-   ObjectSetString(0, name, OBJPROP_FONT, "Arial");
-   ObjectSetString(0, name, OBJPROP_TEXT, ToolLabel(index));
-   ObjectSetInteger(0, name, OBJPROP_STATE, false);
-   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
-   ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
-   return true;
-}
-
-void UpdateButtonStates()
-{
-   for(int i = 0; i < TOOL_COUNT; i++)
-   {
-      ObjectSetInteger(0, ButtonName(i), OBJPROP_STATE, i == (int)active_tool);
-      string text = ToolLabel(i);
-      if(i == (int)active_tool)
-         text = waiting_for_second_point ? "Point 2 : cliquez" : "Point 1 : cliquez";
-      ObjectSetString(0, ButtonName(i), OBJPROP_TEXT, text);
-   }
-   ChartRedraw(0);
-}
-
-bool DrawSelectedTool(const datetime second_time, const double second_price)
-{
-   string name;
-   do
-   {
-      object_counter++;
-      name = ShapePrefix((int)active_tool) + IntegerToString((int)TimeLocal())
-             + "_" + IntegerToString((int)object_counter);
-   }
-   while(ObjectFind(0, name) >= 0);
-
-   color tool_color = ToolColor((int)active_tool);
-
-   if(!ObjectCreate(0, name, OBJ_TREND, 0,
-                    first_time, first_price, second_time, second_price))
-   {
-      Alert("Impossible de creer la ligne : erreur ", GetLastError());
-      return false;
-   }
-   ObjectSetInteger(0, name, OBJPROP_COLOR, tool_color);
-   ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_SOLID);
-   ObjectSetInteger(0, name, OBJPROP_WIDTH, 2);
-   ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, true);
-   ObjectSetInteger(0, name, OBJPROP_BACK, false);
-
-   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, true);
-   ObjectSetInteger(0, name, OBJPROP_HIDDEN, false);
-   ObjectSetInteger(0, name, OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS);
-   return true;
-}
-
-int ToolFromButton(const string name)
-{
-   for(int i = 0; i < TOOL_COUNT; i++)
-      if(name == ButtonName(i))
-         return i;
-   return -1;
-}
-
-string ButtonName(const int index)
-{
-   return PREFIX + "BUTTON_" + IntegerToString(index + 1);
-}
-
-string ToolLabel(const int index)
-{
-   string type = "Ligne ";
-   return type + (index % 2 == 0 ? "hausse" : "baisse");
-}
-
-string ShapePrefix(const int index)
-{
-   bool bullish = index % 2 == 0;
-   return bullish ? BULL_LINE : BEAR_LINE;
-}
-
-color ToolColor(const int index)
-{
-   switch(index)
-   {
-      case 0: return Trendline1Color;
-      case 1: return Trendline3Color;
-   }
-   return clrWhite;
 }
 
 datetime LastSessionDrawBar = 0;

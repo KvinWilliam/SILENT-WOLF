@@ -176,79 +176,121 @@ for (const path of [
     assert.match(source, /OBJ_RECTANGLE_LABEL/, "panel backgrounds remain");
   });
 
-  test(`${path}: trend status follows closed-bar convergence without a pattern`, () => {
+  test(`${path}: market stage reads the regime, not the last signal`, () => {
     const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
-    const start = source.indexOf("void SwRefreshSignalTrendStatus()");
+    const start = source.indexOf("void SwRefreshMarketStage()");
     const end = source.indexOf("\nbool SwInfoForceContext", start);
     assert(start >= 0 && end > start);
     const code = source.slice(start, end)
-      .replace("void SwRefreshSignalTrendStatus()", "function SwRefreshSignalTrendStatus()")
-      .replace("MqlRates bars[];", "let bars = [];")
-      .replace("double high[3], low[3];", "let high = [], low = [];")
-      .replace(/\b(?:datetime|bool|ENUM_REJECTION_REASON)\s+/g, "let ");
+      .replace("void SwRefreshMarketStage()", "function SwRefreshMarketStage()")
+      .replace(/\b(?:datetime|bool|double|int)\s+/g, "let ");
+    // Le stade ne connaît ni Force Index, ni Elder Ray, ni divergence RSI :
+    // trois mesures d'UNE bougie, qui feraient osciller le régime sans qu'il
+    // bouge. Il n'appelle donc plus SwEntryConvergence du tout — l'ancienne
+    // rubrique STATUT l'appelait une à deux fois par bougie, chaque appel
+    // valant un CopyRates de 104 bougies et deux balayages de divergence.
+    assert.doesNotMatch(code, /SwEntryConvergence|SwForceIndex|SwElderEma|CopyRates|SwInitHandles/,
+      "le stade de marché ne lit que les EMA et le VWAP");
     const c = {
-      LatestSignalTime: 50, LatestSignalDirection: 1, InpShowTable: true,
-      SwSignalTrendStatus: "n/d", SwTrendStatusReady: false,
-      SwTrendStatusBar: 0, SwTrendStatusDirection: 0, CandidateRejection: 42, REJECT_DATA: 6,
-      _Symbol: "X", _Period: 1, barTime: 100, mode: "aligned", calls: [], issues: [],
-      iTime: () => c.moving && c.calls.length > 0 ? c.barTime + 1 : c.barTime,
+      LatestSignalTime: 50, InpShowTable: true,
+      SwMarketStage: "n/d", SwMarketStageReady: false, SwMarketStageBar: 0,
+      EMPTY_VALUE: Number.MAX_VALUE, MathIsValidNumber: Number.isFinite,
+      _Symbol: "X", _Period: 1, barTime: 100,
+      emaSide: 1, vwap: 10, vwapClose: 11, calls: [], issues: [],
+      iTime: () => (c.moving && c.calls.length > 0 ? c.barTime + 1 : c.barTime),
       ReportContextIssue: message => c.issues.push(message),
-      ArraySetAsSeries: () => {},
-      CopyRates: (_symbol, _period, _shift, _count, bars) => {
-        if (c.mode === "no-bars") return 0;
-        bars.push({ time: c.barTime, high: 12, low: 7 }, { time: 99, high: 11, low: 6 });
-        return 2;
+      SwEmaAlignment: (direction, shift) => {
+        c.calls.push([direction, shift]);
+        if (c.emaSide === "unavailable") return -1;
+        return direction === c.emaSide ? 1 : 0;
       },
-      SwEntryConvergence: (direction, shift, high, low, contextOnly) => {
-        c.calls.push([direction, shift, high[1], high[2], low[1], low[2], contextOnly]);
-        c.CandidateRejection = c.mode === "unavailable" ? 6 : 8;
-        return c.mode === "aligned" ? direction === c.LatestSignalDirection
-          : c.mode === "opposite" ? direction === -c.LatestSignalDirection : false;
-      },
+      SwSessionVwapAt: () => c.vwap,
+      SwSessionVwapCloseAt: () => c.vwapClose,
     };
     vm.createContext(c);
     vm.runInContext(code, c);
-    c.SwRefreshSignalTrendStatus();
-    assert.equal(c.SwSignalTrendStatus, "EN TENDANCE");
-    assert.deepEqual(c.calls[0], [1, 1, 12, 11, 7, 6, true]);
-    assert.equal(c.CandidateRejection, 42, "informational evaluation restores rejection state");
-    c.SwRefreshSignalTrendStatus();
-    assert.equal(c.calls.length, 1, "same closed candle is cached");
+
+    c.SwRefreshMarketStage();
+    assert.equal(c.SwMarketStage, "HAUSSIER");
+    assert.deepEqual(c.calls, [[1, 1]],
+      "l'empilement haussier confirmé n'évalue pas le sens opposé");
+    c.SwRefreshMarketStage();
+    assert.equal(c.calls.length, 1, "la même bougie close est mise en cache");
+
+    // EMA empilées à la hausse mais clôture sous le VWAP : les deux mesures ne
+    // concordent pas, donc pas de stade directionnel.
     c.barTime++;
-    c.mode = "opposite";
-    c.SwRefreshSignalTrendStatus();
-    assert.equal(c.SwSignalTrendStatus, "TENDANCE INVERSE");
+    c.vwapClose = 9;
+    c.SwRefreshMarketStage();
+    assert.equal(c.SwMarketStage, "CONSOLIDATION (RANGE)");
+
     c.barTime++;
-    c.mode = "mixed";
-    c.SwRefreshSignalTrendStatus();
-    assert.equal(c.SwSignalTrendStatus, "NON CONVERGENT");
+    c.emaSide = -1;
+    c.SwRefreshMarketStage();
+    assert.equal(c.SwMarketStage, "BAISSIER");
+    assert.deepEqual(c.calls.slice(-2), [[1, 1], [-1, 1]],
+      "le sens opposé n'est évalué qu'après l'échec du sens haussier");
+
+    // Clôture exactement sur le VWAP : aucun sens validé, comme pour le filtre
+    // d'entrée.
     c.barTime++;
-    c.mode = "unavailable";
-    c.SwRefreshSignalTrendStatus();
-    assert.equal(c.SwSignalTrendStatus, "n/d");
-    assert.equal(c.SwTrendStatusReady, false);
-    assert.equal(c.CandidateRejection, 42);
-    c.mode = "aligned";
-    c.SwRefreshSignalTrendStatus();
-    assert.equal(c.SwSignalTrendStatus, "EN TENDANCE", "unavailable data is retried");
-    c.LatestSignalDirection = -1;
-    c.SwRefreshSignalTrendStatus();
-    assert.equal(c.calls.at(-1)[0], -1, "a new opposite signal invalidates the cache");
+    c.vwapClose = 10;
+    c.SwRefreshMarketStage();
+    assert.equal(c.SwMarketStage, "CONSOLIDATION (RANGE)");
+
+    // EMA ni empilées à la hausse ni à la baisse : range, quel que soit le VWAP.
     c.barTime++;
-    c.mode = "no-bars";
-    c.SwRefreshSignalTrendStatus();
-    assert.equal(c.SwSignalTrendStatus, "n/d");
-    assert.equal(c.issues.at(-1), "historique du statut de tendance");
-    c.mode = "aligned";
+    c.emaSide = 0;
+    c.vwapClose = 11;
+    c.SwRefreshMarketStage();
+    assert.equal(c.SwMarketStage, "CONSOLIDATION (RANGE)");
+
+    // Données indisponibles : « n/d » et relance, jamais un stade inventé.
+    c.barTime++;
+    c.emaSide = "unavailable";
+    c.SwRefreshMarketStage();
+    assert.equal(c.SwMarketStage, "n/d");
+    assert.equal(c.SwMarketStageReady, false);
+    assert.equal(c.issues.at(-1), "EMA du stade de marché");
+    c.emaSide = 1;
+    c.SwRefreshMarketStage();
+    assert.equal(c.SwMarketStage, "HAUSSIER", "une donnée absente est retentée");
+
+    c.barTime++;
+    c.vwap = Number.MAX_VALUE;
+    c.SwRefreshMarketStage();
+    assert.equal(c.SwMarketStage, "n/d");
+    assert.equal(c.issues.at(-1), "VWAP du stade de marché");
+    c.vwap = 10;
+
+    // Une bougie qui s'ouvre pendant la lecture mêlerait deux bougies.
+    c.barTime++;
     c.calls = [];
     c.moving = true;
-    c.SwRefreshSignalTrendStatus();
-    assert.equal(c.SwSignalTrendStatus, "n/d", "a moving closed candle is not cached");
-    assert.equal(c.issues.at(-1), "bougie du statut de tendance modifiée");
+    c.SwRefreshMarketStage();
+    assert.equal(c.SwMarketStage, "n/d", "une bougie close qui bouge n'est pas publiée");
+    assert.equal(c.issues.at(-1), "bougie du stade de marché modifiée");
     c.moving = false;
-    c.LatestSignalTime = 0;
-    c.SwRefreshSignalTrendStatus();
-    assert.equal(c.SwTrendStatusReady, false);
+
+    // Pas de bougie close du tout.
+    c.barTime = 0;
+    c.SwRefreshMarketStage();
+    assert.equal(c.SwMarketStage, "n/d");
+    assert.equal(c.issues.at(-1), "bougie du stade de marché");
+    c.barTime = 200;
+
+    // Le panneau est la seule destination : sans signal ni panneau, rien n'est
+    // calculé et aucune relance n'est armée.
+    for (const off of [{ LatestSignalTime: 0 }, { InpShowTable: false }]) {
+      Object.assign(c, { LatestSignalTime: 50, InpShowTable: true }, off);
+      c.calls = [];
+      c.issues = [];
+      c.SwRefreshMarketStage();
+      assert.equal(c.SwMarketStage, "n/d");
+      assert.equal(c.SwMarketStageReady, false);
+      assert.deepEqual(c.calls, []);
+      assert.deepEqual(c.issues, []);
+    }
   });
 
   test(`${path}: status data failures stay separate from signal failures`, () => {

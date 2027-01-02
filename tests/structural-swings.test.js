@@ -42,7 +42,7 @@ for (const path of [
     HistoricalSignalGapIndex: 0, SignalReadFailureSerial: 0, IndicatorDataPending: false,
     CandidateRejection: 0, CandidatePatternFound: false,
     DelayedZoneConfirmationTime: 0, DelayedZoneReleaseTime: 0,
-    InpZigZagDepth: 12, InpZigZagDeviation: 5, InpZigZagBackstep: 3,
+    InpZigZagDepth: 12, InpZigZagBackstep: 3,
     _Point: 0.01, EMPTY_VALUE: Number.MAX_VALUE,
     MathMax: Math.max, MathMin: Math.min, MathIsValidNumber: Number.isFinite,
     ArrayResize: (a, n) => { a.length = n; return n; },
@@ -200,36 +200,38 @@ for (const path of [
   assert.deepEqual(shallow, referenceZigZag(walk, 4, 5, 3, 0.01));
   assert.notDeepEqual(shallow, full.events, "la fenêtre Depth change le découpage");
   ctx.InpZigZagDepth = 12;
-  // Deviation n'a AUCUN effet sur la sortie, et c'est une propriété de
-  // l'algorithme de MetaQuotes, pas un défaut de ce portage. Le pivot n'est
-  // inscrit que si low[bar] == extremum ; dans ce cas low[bar] - extremum
-  // vaut 0, jamais supérieur à une déviation positive ou nulle. Le test ne
-  // peut donc jamais empêcher l'inscription d'un pivot, son seul effet
-  // possible étant de sauter la boucle de dégroupement — laquelle, mesuré,
-  // n'efface alors pas un pivot de plus.
+  // Le réglage « Deviation » du ZigZag de MetaQuotes N'EST PLUS PORTÉ : il ne
+  // pouvait pas changer la sortie, et ce n'était pas un défaut du portage. Un
+  // pivot n'est inscrit que si la bougie courante EST l'extrême de sa fenêtre,
+  // auquel cas l'écart testé vaut zéro, jamais supérieur à une déviation
+  // positive ou nulle ; le test ne pouvait donc que sauter la boucle de
+  // dégroupement, et cette boucle sautée n'efface jamais un pivot de moins
+  // (démonstration dans le commentaire de BuildStructuralSwings).
   //
-  // L'assertion ci-dessous vérifie le câblage et cette inertie, pour les deux
-  // valeurs de Backstep qui comptent : 0, le défaut, et 3, celui du ZigZag
-  // livré par MetaQuotes.
-  for (const backstep of [0, 3]) {
+  // L'assertion ci-dessous est ce qui ÉTABLIT cette équivalence : la
+  // transcription de référence, elle, garde le paramètre, et le portage qui
+  // l'a perdu doit rendre exactement la même sortie pour TOUTE valeur de
+  // déviation, y compris zéro — le seul cas où le test du ZigZag original
+  // mord le plus souvent — et pour chaque Backstep admissible.
+  for (const backstep of [0, 1, 2, 3, 5, 11]) {
     ctx.InpZigZagBackstep = backstep;
     const reference = run(walk).events;
-    for (const deviation of [0, 1, 50, 4000, 100000]) {
-      ctx.InpZigZagDeviation = deviation;
+    for (const deviation of [0, 1, 5, 50, 4000, 100000]) {
       assert.deepEqual(run(walk).events, referenceZigZag(walk, 12, deviation, backstep, 0.01),
-        `Deviation ${deviation} est transmis et traité comme la référence`);
-      assert.deepEqual(run(walk).events, reference,
-        `Deviation ${deviation} ne change rien avec Backstep ${backstep}`);
+        `la sortie du portage est celle de la référence à Deviation ${deviation}`);
+      assert.deepEqual(referenceZigZag(walk, 12, deviation, backstep, 0.01), reference,
+        `Deviation ${deviation} ne change rien à la référence avec Backstep ${backstep}`);
     }
-    ctx.InpZigZagDeviation = 5;
   }
   ctx.InpZigZagBackstep = 3;
-  ctx.InpZigZagDeviation = 5;
   ctx.InpZigZagBackstep = 0;
   const noBackstep = run(walk).events;
   assert.deepEqual(noBackstep, referenceZigZag(walk, 12, 5, 0, 0.01));
   assert.notDeepEqual(noBackstep, full.events, "le dégroupement Backstep change le découpage");
   ctx.InpZigZagBackstep = 3;
+
+  assert.doesNotMatch(source, /InpZigZagDeviation/,
+    "le réglage Deviation, sans effet possible, n'existe plus dans le portage");
 
   // Paramètres hors domaine : refus explicite, pas de série silencieusement fausse.
   ctx.InpZigZagDepth = 1;

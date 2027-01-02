@@ -222,8 +222,8 @@ for (const path of paths) {
     LatestTakeProfit1: 110,
     _Digits: 2,
     SwCurrentTrend: "n/d",
-    SwSignalTrendStatus: "n/d",
-    SwRefreshSignalTrendStatus: () => {},
+    SwMarketStage: "n/d",
+    SwRefreshMarketStage: () => {},
     SwLatestRsi: "n/d",
     SwLatestDivergence: "n/d",
     SwLatestDiv7: "n/d",
@@ -600,7 +600,7 @@ for (const path of paths) {
   assert.equal(context.TableFieldForRow(16), -1, "au-dela de la derniere ligne, aucun champ");
   context._Digits = 2;
   context.SwRefreshInfo();
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(4)), "STATUT");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(4)), "STADE DU MARCHE");
   assert.equal(context.TableLabelCellText(context.TableFieldForRow(6)), "VWAP");
   assert.equal(context.TableLabelCellText(context.TableFieldForRow(7)), "LECTURE ELDER RAY");
   assert.equal(context.TableLabelCellText(context.TableFieldForRow(15)), "LECTURE FI (MT5)");
@@ -612,8 +612,12 @@ for (const path of paths) {
   context.TimeToString = (time, flags) => `${time}:${flags}`;
   assert.equal(context.TableCellText(1, 1), "100:3",
     "the latest signal keeps its date-and-time display");
-  context.SwSignalTrendStatus = "TENDANCE INVERSE";
-  assert.equal(context.TableCellText(4, 1), "TENDANCE INVERSE");
+  // Le stade de marché est une lecture absolue du régime : il ne décrit plus
+  // la survie du dernier signal et ne prend que trois valeurs, plus « n/d ».
+  context.SwMarketStage = "CONSOLIDATION (RANGE)";
+  assert.equal(context.TableCellText(4, 1), "CONSOLIDATION (RANGE)");
+  context.SwMarketStage = "BAISSIER";
+  assert.equal(context.TableCellText(4, 1), "BAISSIER");
   context.LatestTakeProfitAmount = 3;
   context.RiskText = value => value === Infinity ? "n/d" : value.toFixed(2);
   assert.equal(context.TableCellText(12, 1), "3.00", "the panel displays the estimated TP amount");

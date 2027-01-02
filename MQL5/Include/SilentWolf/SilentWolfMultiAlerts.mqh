@@ -1039,7 +1039,7 @@ bool PrepareMultiAlertParameters()
       return false;
    }
    path = StringSubstr(path, position + StringLen(root));
-   if(path == "" || ArrayResize(MultiAlertParameters, 43) != 43)
+   if(path == "" || ArrayResize(MultiAlertParameters, 42) != 42)
    {
       ArrayResize(MultiAlertParameters, 0);
       MultiAlertWarning("copie des paramètres impossible.");
@@ -1070,7 +1070,6 @@ bool PrepareMultiAlertParameters()
    SW_READER_DOUBLE(InpMarubozuBodyRatio)
    SW_READER_DOUBLE(InpMarubozuWickRatio)
    SW_READER_INT(InpZigZagDepth, TYPE_INT)
-   SW_READER_INT(InpZigZagDeviation, TYPE_INT)
    SW_READER_INT(InpZigZagBackstep, TYPE_INT)
    SW_READER_INT(InpVwapAnchor, TYPE_INT)
    SW_READER_INT(InpRejectIfStopTouched, TYPE_BOOL)
