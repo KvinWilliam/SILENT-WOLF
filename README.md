@@ -151,68 +151,13 @@ Un **second panneau** est dessiné juste au-dessus de celui des signaux, même b
 
 **Coût.** Le panneau a son propre cache de rendu, bâti comme celui des signaux : position, taille du graphique, couleurs et contenu des douze cellules. Il n'est redessiné que lorsque l'un de ces éléments change, donc au plus une fois par bougie en régime établi. Il est appelé depuis `UpdateSignalTable`, **en premier et avant le retrait de ce dernier** : aucun des sept sites d'appel ne peut l'oublier. Les deux panneaux partagent leurs colonnes, mesurées ensemble par `MeasureTableMetrics`, de sorte qu'une rubrique propre au panneau de marché ne peut pas déborder de sa cellule. **Ce sont des comptages d'appels, pas des mesures de temps** : aucune exécution MT5 n'a été faite.
 
-### INTERPRETATION
-
-La **première** rubrique du panneau des signaux rend un verdict en cinq états : `ACHAT FORT`, `ACHAT FAIBLE`, `S'ABSTENIR`, `BAISSE FAIBLE`, `BAISSE FORT`. Elle est en tête parce que le compactage automatique retire les lignes **par la fin** : le verdict est donc la dernière chose à disparaître sur un graphique court.
-
-**Il n'y a aucune estimation de probabilité là-dedans.** « FORT » ne veut pas dire « gagne plus souvent » : aucune donnée disponible ne permettrait de l'affirmer. Le verdict assemble uniquement des faits que le panneau établit déjà.
-
-| Verdict | Condition |
-| --- | --- |
-| `S'ABSTENIR` | pas de signal ; **ou** issue close (TP, stop, périmé, sortie contraire, ordre intrabar inconnu) ; **ou** stade du marché **contraire** au sens du signal |
-| `ACHAT FORT` / `BAISSE FORT` | signal en cours, stade du marché **du même sens**, **et** fragilité `FAIBLE` |
-| `ACHAT FAIBLE` / `BAISSE FAIBLE` | tout le reste d'un signal en cours |
-
-`FORT` exige donc **deux confirmations indépendantes** : le régime actuel va dans le sens du signal, et les conditions de prix tiennent avec marge. `FAIBLE` n'est pas un avertissement : c'est simplement l'absence de cette double confirmation, et ce sera le cas le plus fréquent. Un stade `CONSOLIDATION (RANGE)` ou `n/d` ne contredit pas mais ne confirme pas : il plafonne le verdict à `FAIBLE`.
-
-`S'ABSTENIR` recouvre **trois situations distinctes** : les rubriques CONFIRMATION, STADE DU MARCHE et FRAGILITE disent laquelle.
-
-Deux détails d'implémentation qui comptent :
-
-- La finalité de l'issue est lue par `SwJournalOutcomeIsFinal`, **la fonction que le journal utilise déjà**. Deux listes d'issues finales auraient fini par diverger, et le panneau aurait alors dit autre chose que le CSV.
-- Une issue **non résolue** (`n/d (ASK)`, `n/d (HISTORIQUE)`) n'est pas une issue close. Sans cela les **ventes** n'auraient jamais de verdict : sur des données Bid, leur statut reste `n/d (ASK)` jusqu'à péremption.
-- La fragilité est relue depuis sa **marge**, jamais depuis le texte affiché : déplacer `InpFragilityLowAtr` déplace le verdict immédiatement, sans attendre un nouveau signal.
-
-### FRAGILITE
-
-La rubrique **FRAGILITE** du panneau des signaux donne **la plus petite marge, en ATR, des conditions obligatoires exprimables en prix**, mesurée sur la bougie de confirmation, classée sur une échelle à trois niveaux, avec le nombre et le nom de la condition concernée : par exemple `ELEVEE (+0.02 ATR, VWAP)`.
-
-**L'échelle est inversée par rapport au nombre** : une **petite** marge veut dire une **grande** fragilité. Le signal qui ne tient qu'à 0,01 ATR est le fragile, pas celui qui passe de 2 ATR.
-
-| Classe | Marge |
-| --- | --- |
-| `ELEVEE` | en dessous de `InpFragilityHighAtr` (défaut 0,02 ATR), marges négatives comprises |
-| `MOYENNE` | entre les deux bornes |
-| `FAIBLE` | à partir de `InpFragilityLowAtr` (défaut 0,10 ATR) |
-
-**Les deux bornes sont des paramètres de lecture, pas des seuils mesurés.** Elles ne disent pas « au-dessus de 0,10 ATR le signal gagne plus souvent » : elles découpent l'axe en trois classes lisibles, rien de plus. Les valeurs par défaut sont une **convention**, choisie pour que les trois classes soient effectivement peuplées : les pentes d'EMA dominent la marge minimale et se comptent en centièmes d'ATR, si bien qu'un découpage à 0,25 / 1,00 ATR classerait presque tout en fragilité élevée et ne distinguerait rien. Une configuration où les bornes ne se suivent pas est refusée au chargement.
-
-**Pour les remplacer par des seuils mesurés**, activer `InpJournalSignals` : le journal écrit `fragilite_atr` et `fragilite_condition` à côté de l'issue de chaque signal. Il restera à comparer le taux de réussite des signaux au-dessus et en dessous d'une borne candidate au **seuil de rentabilité de 33,33 %** (TP = 2R). Tant que ce travail n'est pas fait, la classe reste un repère de lecture.
-
-La classe ne masque jamais la mesure : le nombre et la condition restent affichés à côté d'elle. Elle est placée juste après **SENS**, donc avant les rubriques de contexte, parce que le compactage automatique retire les lignes **par la fin** : une rubrique placée en queue disparaîtrait la première sur un graphique court.
-
-**Ce n'est pas une prévision de réussite.** Aucune donnée disponible ne relie une marge à un taux de réussite, et la rubrique ne porte donc aucun qualificatif : ni « fragile », ni « solide ». C'est une mesure de **reproductibilité**. Les filtres d'entrée sont booléens : ils ne gardent que le **signe** d'une grandeur continue et jettent l'amplitude. Un signal dont une condition obligatoire passe de 0,01 ATR est un signal qu'un autre flux de données, une révision d'historique du courtier ou un spread différent peut faire **disparaître**. La marge dit de combien il s'en faut.
-
-Neuf marges sont comparées, chacune reprenant une comparaison exacte de `SwEntryConvergence`, `SwEmaAlignment` ou `SwElderDirection`, et signée pour qu'une valeur **positive** signifie « la condition passe » :
-
-| Marge | Condition d'origine |
-| --- | --- |
-| `VWAP` | `sens × (clôture − VWAP)` |
-| `ORDRE 50/100`, `ORDRE 100/200` | l'ordre des trois EMA |
-| `PENTE 50`, `PENTE 100`, `PENTE 200` | les trois pentes d'EMA |
-| `PENTE ELDER`, `EXCES ELDER`, `REPLI ELDER` | les trois conditions d'Elder Ray |
-
-**Deux filtres obligatoires n'y figurent pas, et c'est assumé** : le **Force Index** est en prix × volume de ticks, et le diviser par un ATR en prix ne donnerait pas un nombre interprétable ; les **divergences RSI** sont catégorielles et n'ont pas de marge continue. La rubrique mesure donc la fragilité des conditions **de prix**, pas celle du signal entier : une marge confortable ne dit rien des deux filtres exclus.
-
-**Les pentes d'EMA sont structurellement les plus petites marges** — une EMA 200 ne bouge que d'une fraction d'ATR par bougie — et seront donc souvent la condition nommée. C'est le **nombre** qu'il faut regarder, pas le nom. Une marge **négative** n'est pas masquée : elle signale une condition qui ne passe plus, ce qui arrive si les données ont changé depuis le signal.
-
-La valeur est **figée à l'instant du signal**, comme le reste du panneau, et recalculée tant qu'elle vaut `n/d`. Ce retry est volontairement **indépendant** de la disponibilité du contexte RSI : sans ATR — panneau masqué, par exemple — les lier ferait recalculer le RSI à chaque passage du minuteur.
-
 ### Tenue à l'écran
 
 La police des deux panneaux est passée de **8 à 7 points**, ce qui ramène la hauteur de ligne de 18 à 17 px environ et l'ensemble des deux panneaux de ~570 à ~543 px.
 
 Surtout, le compactage automatique était **faux** : `TableSectionRowCount` réservait **24 px en dur** pour la bande située au-dessus du panneau des signaux, alors que le panneau de marché y occupe désormais près de 200 px. Sous environ 600 px de hauteur de graphique, le panneau des signaux dessinait donc **toutes** ses rubriques quoi qu'il arrive, et les dernières tombaient sous le bas de l'écran au lieu d'être compactées. Il retire maintenant `SwSignalTableMinY()`, la hauteur **réelle** du panneau de marché, la même fonction qui borne déjà la position du panneau.
+
+Le tableau ci-dessous compare l'ancien état — 16 rubriques à 8 pt et une réserve de 24 px — à la correction. Le panneau ne compte plus que **12** rubriques depuis le retrait des cinq ci-dessus, ce qui lui laisse encore plus de marge.
 
 | Hauteur du graphique | Avant | Après |
 | --- | --- | --- |
@@ -223,13 +168,19 @@ Surtout, le compactage automatique était **faux** : `TableSectionRowCount` rés
 
 Ce tableau est une **estimation** reprenant l'arithmétique du code avec une hauteur de texte de 12 px à 8 pt et 11 px à 7 pt ; la hauteur réelle vient de `TextGetSize` et peut différer d'un terminal à l'autre.
 
-**Trois rubriques apparaissent dans les deux panneaux** — STADE DU MARCHE, TENDANCE EMA / PENTES EMA et VWAP — parce que rien n'a été retiré du panneau des signaux. Ce sont précisément les trois rubriques de ce panneau qui ne décrivent **pas** le signal mais la dernière bougie close. Les en retirer ferait du panneau des signaux un instantané exact du signal ; c'est un choix d'affichage qui n'a pas été fait ici.
+### Deux panneaux, deux rôles, aucun recouvrement
+
+**Le panneau des signaux est un instantané du signal.** Chacune de ses douze rubriques est figée à l'instant du signal et ne change qu'à l'arrivée d'un nouveau signal. **Le panneau MARCHÉ EN COURS** est le seul à lire la dernière bougie close, et il le fait à chaque passage du minuteur.
+
+Trois rubriques apparaissaient auparavant dans les deux panneaux : STADE DU MARCHE, TENDANCE EMA et VWAP. Elles ont été retirées du panneau des signaux, où elles lisaient la dernière bougie close et non le signal. Aucune information n'est perdue : `SwMarketStage`, `SwCurrentTrend` et `SwVwapText()` sont exactement les valeurs des lignes 1, 3 et 5 du panneau de marché — c'étaient des doublons littéraux.
+
+**LECTURE ELDER RAY** et **LECTURE FI (MT5)** restent dans le panneau des signaux : `SwElderPowerText` et `SwForceIndexText` lisent la bougie **du signal** (`iBarShift(_Symbol, _Period, LatestSignalTime)`), pas la dernière close, et rendent `AUCUN` sans signal. Le panneau des signaux ne contient donc plus **aucune** lecture en direct.
 
 ## Tendance
 
 **TENDANCE EMA** affiche la pente des EMA 50, 100 et 200 sur les deux dernières bougies clôturées ; elle ne décrit pas leur ordre relatif. Le filtre du signal vérifie à la fois cet ordre et les pentes à sa propre bougie de confirmation, et non à la bougie actuelle.
 
-**VWAP** affiche le côté de la dernière clôture par rapport au VWAP et l'ancrage utilisé, par exemple `HAUSSIER (jour)` ou `BAISSIER (semaine (auto))`. `NEUTRE` signale une clôture exactement sur le VWAP, qui ne valide aucun sens. `n/d` signale un VWAP indisponible, par exemple une séance encore sans aucun tick. Comme **TENDANCE EMA** et **STADE DU MARCHE**, c'est une rubrique de contexte : elle décrit la dernière bougie clôturée, alors que le filtre du signal s'applique à la bougie de confirmation de ce signal. Les deux peuvent donc différer. **Correction d'une affirmation antérieure de cette page** : **LECTURE ELDER RAY** n'est pas une rubrique de contexte. `SwElderPowerText` et `SwForceIndexText` lisent la bougie **du signal** (`iBarShift(_Symbol, _Period, LatestSignalTime)`), pas la dernière close, et rendent `AUCUN` sans signal. Le panneau des signaux ne compte donc que **trois** rubriques vivantes — TENDANCE EMA, VWAP et STADE DU MARCHE — toutes les autres étant figées à l'instant du signal.
+**VWAP** affiche le côté de la dernière clôture par rapport au VWAP et l'ancrage utilisé, par exemple `HAUSSIER (jour)` ou `BAISSIER (semaine (auto))`. `NEUTRE` signale une clôture exactement sur le VWAP, qui ne valide aucun sens. `n/d` signale un VWAP indisponible, par exemple une séance encore sans aucun tick. Comme **TENDANCE EMA** et **STADE DU MARCHE**, c'est une rubrique de contexte : elle décrit la dernière bougie clôturée, alors que le filtre du signal s'applique à la bougie de confirmation de ce signal. Les deux peuvent donc différer — c'est précisément pourquoi ces trois rubriques appartiennent au seul panneau **MARCHÉ EN COURS**.
 
 Les lectures de buffers se font **par blocs**. `SwRead2` lit deux valeurs consécutives en un appel, utilisé pour chacune des trois EMA et pour l'Elder Ray ; `SwDivergenceFor` copie en une fois l'intervalle qui contient la bougie de référence et les quatre pivots, au lieu de cinq lectures d'une valeur. Par évaluation de convergence, le compte statique d'appels passe de 19 `CopyBuffer` et 27 `BarsCalculated` à **7 et 9**. La convergence est évaluée une fois par candidat, deux fois pour un marubozu. **Ce gain est un comptage d'appels d'API, pas une mesure de temps** : aucune exécution MT5 n'a été faite.
 
@@ -288,9 +239,7 @@ Une ligne est écrite quand le sort du signal est arrêté, pour l'une de trois 
 | `remplace` | Un nouveau signal a pris sa place avant sa résolution. L'indicateur ne suit QUE le dernier signal : sans cette écriture, le précédent disparaîtrait sans trace. |
 | `arret` | L'indicateur a été retiré du graphique alors que le signal courait encore. |
 
-Vingt-cinq colonnes : heure du signal, symbole, période, sens, figure, entrée, stop, TP, ATR, les trois écarts, ordre et pentes des EMA, stade de marché, les deux divergences RSI, **`fragilite_atr`** et **`fragilite_condition`**, issue, **prix de sortie**, **R réalisé**, motif, âge en bougies et heure d'écriture.
-
-Le journal enregistre délibérément le **nombre** de la fragilité et jamais sa classe : celle-ci dépend de deux bornes réglables et se redéduit du nombre à tout moment. La fragilité y est **annexe** : si elle est indisponible, ses deux colonnes restent vides mais la ligne est écrite. Les écarts, eux, restent bloquants, puisque ce sont eux qu'on collecte.
+Vingt-trois colonnes : heure du signal, symbole, période, sens, figure, entrée, stop, TP, ATR, les trois écarts, ordre et pentes des EMA, stade de marché, les deux divergences RSI, issue, **prix de sortie**, **R réalisé**, motif, âge en bougies et heure d'écriture.
 
 ### Prix de sortie et R réalisé
 
@@ -352,4 +301,4 @@ Configurez aussi, pour le Forex, le décalage GMT du serveur du broker dans les 
 
 ## Vérification
 
-Avec Node.js, `node --test tests\*.test.js` vérifie les cas de signal, de sélection de pattern, d'alerte, de structure, de tracé des sessions, de géométrie des deux panneaux et de journalisation (96 cas). Ces simulations ne remplacent ni la compilation dans MetaEditor ni des tests en direct sur MT5.
+Avec Node.js, `node --test tests\*.test.js` vérifie les cas de signal, de sélection de pattern, d'alerte, de structure, de tracé des sessions, de géométrie des deux panneaux et de journalisation (90 cas). Ces simulations ne remplacent ni la compilation dans MetaEditor ni des tests en direct sur MT5.

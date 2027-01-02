@@ -117,26 +117,6 @@ input group "Journalisation des signaux"
 // le lui demande. Activer pour mesurer si les écarts séparent les signaux
 // gagnants des perdants.
 input bool   InpJournalSignals          = false; // Journaliser chaque signal et son issue (CSV dans MQL5\Files)
-input group "Lecture de la fragilité"
-// PLACÉ APRÈS InpInternalReplayFrom, comme InpJournalSignals : l'ordre de
-// déclaration des `input` est un CONTRAT POSITIONNEL avec MultiAlertParameters.
-//
-// DEUX BORNES D'UNE ÉCHELLE DE LECTURE, PAS DES SEUILS MESURÉS. Aucune donnée
-// disponible ici ne relie une marge à un taux de réussite : ces valeurs ne
-// disent pas « au-dessus de 0,10 ATR le signal gagne plus souvent », elles
-// découpent seulement l'axe en trois classes lisibles. Les valeurs par défaut
-// sont une CONVENTION, choisie pour que les trois classes soient effectivement
-// peuplées : les pentes d'EMA dominent la marge minimale et se comptent en
-// centièmes d'ATR, si bien qu'un découpage à 0,25 / 1,00 ATR classerait
-// presque tout en fragilité élevée et ne distinguerait rien.
-//
-// POUR LES REMPLACER PAR DES SEUILS MESURÉS : activer InpJournalSignals, qui
-// écrit `fragilite_atr` à côté de l'issue de chaque signal, puis comparer le
-// taux de réussite des signaux au-dessus et en dessous d'une borne candidate
-// au seuil de rentabilité de 33,33 % (TP = 2R). Tant que ce travail n'est pas
-// fait, la classe reste un repère de lecture.
-input double InpFragilityHighAtr        = 0.02; // Fragilite ELEVEE en dessous de (ATR)
-input double InpFragilityLowAtr         = 0.10; // Fragilite FAIBLE a partir de (ATR)
 double BullishBuffer[];
 double BearishBuffer[];
 double SignalReadyBuffer[];
@@ -197,7 +177,7 @@ bool ReplayPreviousSignalKnown = true;
 datetime EntryAlertArmedBarTime = 0;       // C-R1
 
 // C12: field indexes determine panel rows and colorization.
-const int FieldCount     = 17;
+const int FieldCount     = 12;
 double LatestTakeProfit1 = EMPTY_VALUE;
 ENUM_REJECTION_REASON CandidateRejection = REJECT_NONE;
 bool CandidatePatternFound = false;
@@ -344,12 +324,6 @@ string SwForceIndexSignalName = "", SwForceIndexCached = "";
 string SwLatestRsi;
 string SwLatestDivergence = "n/d";
 string SwLatestDiv7 = "AUCUN";
-// Marge la plus serrée du signal, en ATR. Figée à l'instant du signal.
-string SwLatestFragility = "n/d";
-// La MARGE brute, que l'interprétation relit : la classe affichée dépend de
-// bornes réglables, et le verdict doit suivre leur réglage sans attendre un
-// nouveau signal. EMPTY_VALUE = indisponible.
-double SwLatestFragilityMargin = EMPTY_VALUE;
 string SwLatestDiv14 = "AUCUN";
 string SwCurrentTrend = "n/d";
 
@@ -1167,177 +1141,6 @@ bool SwGapsAt(const int shift, double &beamAtr, double &extensionAtr,
           && MathIsValidNumber(vwapAtr);
 }
 
-// FRAGILITÉ DU SIGNAL : la plus petite marge, en ATR, des conditions
-// obligatoires EXPRIMABLES EN PRIX, mesurée sur la bougie de confirmation.
-//
-// CE QUE C'EST, ET CE QUE CE N'EST PAS. Ce n'est PAS une prévision de
-// réussite : aucune donnée disponible ici ne relie une marge à un taux de
-// réussite, et la rubrique ne porte donc aucun qualificatif. C'est une mesure
-// de REPRODUCTIBILITÉ. Les filtres d'entrée sont booléens : ils ne gardent que
-// le SIGNE d'une grandeur continue et jettent l'amplitude. Un signal dont une
-// condition obligatoire passe de 0,01 ATR est un signal qu'un autre flux de
-// données, une révision d'historique du courtier ou un spread différent peut
-// faire DISPARAÎTRE. La marge dit de combien il s'en faut.
-//
-// DEUX FILTRES OBLIGATOIRES N'Y FIGURENT PAS, et c'est assumé :
-//   - le Force Index est en prix x volume de ticks ; le diviser par un ATR en
-//     prix ne donnerait pas un nombre interprétable ;
-//   - les divergences RSI sont catégorielles (HAUSSIER / BAISSIER / INDECIS) et
-//     n'ont pas de marge continue.
-// La rubrique mesure donc la fragilité des conditions DE PRIX, pas celle du
-// signal entier : une marge confortable ne dit rien des deux filtres exclus.
-//
-// Les pentes d'EMA sont structurellement les plus petites marges — une EMA 200
-// ne bouge que d'une fraction d'ATR par bougie — et seront donc souvent la
-// condition nommée. C'est le NOMBRE qu'il faut regarder, pas le nom.
-bool SwSignalFragility(const int shift, const int direction,
-                       double &marginAtr, string &tightest)
-{
-   marginAtr = 0.0;
-   tightest = "";
-   if(shift < 1 || (direction != 1 && direction != -1))
-      return false;
-   double atr;
-   if(AtrHandle == INVALID_HANDLE || !SwRead(AtrHandle, shift, atr) || atr <= 0.0)
-      return false;
-   double vwap = SwSessionVwapAt(shift);
-   double vwapClose = SwSessionVwapCloseAt(shift);
-   if(vwap == EMPTY_VALUE || vwapClose == EMPTY_VALUE
-      || !MathIsValidNumber(vwap) || !MathIsValidNumber(vwapClose))
-      return false;
-   double ema[3], previousEma[3];
-   for(int i = 0; i < 3; ++i)
-      if(!SwRead2(SwEma[i], shift, ema[i], previousEma[i]))
-         return false;
-   // CopyHigh range en ordre chronologique : l'indice 1 est la bougie de
-   // confirmation, l'indice 0 celle qui précède. Même convention que
-   // SwElderPowerText, qui passe high[1] en courant et high[0] en précédent.
-   double elder, previousElder, high[2], low[2];
-   if(!SwRead2(SwElderEma, shift, elder, previousElder)
-      || CopyHigh(_Symbol, _Period, shift, 2, high) != 2
-      || CopyLow(_Symbol, _Period, shift, 2, low) != 2
-      || !MathIsValidNumber(high[0]) || !MathIsValidNumber(high[1])
-      || !MathIsValidNumber(low[0]) || !MathIsValidNumber(low[1]))
-      return false;
-   // Chaque marge est signée pour qu'une valeur POSITIVE signifie « la
-   // condition passe » et que zéro soit le point de bascule exact. Les
-   // comparaisons reprennent une à une celles de SwEntryConvergence,
-   // SwEmaAlignment et SwElderDirection.
-   string names[9];
-   double margins[9];
-   margins[0] = direction * (vwapClose - vwap) / atr;
-   names[0] = "VWAP";
-   margins[1] = direction * (ema[0] - ema[1]) / atr;
-   names[1] = "ORDRE 50/100";
-   margins[2] = direction * (ema[1] - ema[2]) / atr;
-   names[2] = "ORDRE 100/200";
-   margins[3] = direction * (ema[0] - previousEma[0]) / atr;
-   names[3] = "PENTE 50";
-   margins[4] = direction * (ema[1] - previousEma[1]) / atr;
-   names[4] = "PENTE 100";
-   margins[5] = direction * (ema[2] - previousEma[2]) / atr;
-   names[5] = "PENTE 200";
-   margins[6] = direction * (elder - previousElder) / atr;
-   names[6] = "PENTE ELDER";
-   // Elder Ray : la puissance du camp opposé devait être du mauvais côté de
-   // l'EMA à la bougie précédente, puis se réduire sur celle de confirmation.
-   double power = direction > 0 ? low[1] - elder : high[1] - elder;
-   double previousPower = direction > 0 ? low[0] - previousElder
-                                        : high[0] - previousElder;
-   margins[7] = -direction * previousPower / atr;
-   names[7] = "EXCES ELDER";
-   margins[8] = direction * (power - previousPower) / atr;
-   names[8] = "REPLI ELDER";
-   for(int i = 0; i < 9; ++i)
-   {
-      if(!MathIsValidNumber(margins[i]))
-         return false;
-      if(i == 0 || margins[i] < marginAtr)
-      {
-         marginAtr = margins[i];
-         tightest = names[i];
-      }
-   }
-   return true;
-}
-
-// L'ÉCHELLE EST INVERSÉE PAR RAPPORT AU NOMBRE : une PETITE marge veut dire
-// une GRANDE fragilité. Le signal qui ne tient qu'à 0,01 ATR est le fragile,
-// pas celui qui passe de 2 ATR.
-//
-// Ce que la classe dit : de combien il s'en faut pour que la condition la plus
-// serrée bascule. Ce qu'elle NE dit PAS : la probabilité que le trade gagne.
-// Les bornes sont deux paramètres de lecture, pas des seuils mesurés ; leur
-// commentaire de déclaration explique comment les calibrer sur le journal.
-//
-// Une marge NÉGATIVE signifie que la condition ne tient PLUS à la relecture :
-// c'est le cas le plus fragile qui soit, donc ÉLEVÉE, et le nombre affiché
-// garde son signe pour que le cas se distingue d'une marge simplement petite.
-string SwFragilityLevel(const double marginAtr)
-{
-   if(marginAtr < InpFragilityHighAtr)
-      return "ELEVEE";
-   if(marginAtr < InpFragilityLowAtr)
-      return "MOYENNE";
-   return "FAIBLE";
-}
-
-string SwFragilityText(const double marginAtr, const string tightest)
-{
-   // La classe d'abord, parce que c'est elle qu'on lit ; le nombre et la
-   // condition ensuite, JAMAIS masqués : la classe est une convention, la
-   // marge est la mesure.
-   return SwFragilityLevel(marginAtr) + " ("
-          + (marginAtr > 0.0 ? "+" : "") + DoubleToString(marginAtr, 2)
-          + " ATR, " + tightest + ")";
-}
-
-// INTERPRÉTATION : un verdict de lecture, assemblé à partir de faits que
-// l'indicateur établit déjà. Il ne contient AUCUNE estimation de probabilité.
-//
-// « FORT » ne veut PAS dire « gagne plus souvent » : aucune donnée disponible
-// ici ne permettrait de l'affirmer. Il veut dire que les deux vérifications
-// indépendantes que le panneau sait faire CONCORDENT : les conditions de prix
-// du signal tiennent avec marge (fragilité FAIBLE) ET le régime actuel du
-// marché va dans le sens du signal.
-//
-// « FAIBLE » est le cas par défaut d'un signal en cours dont tout ne s'aligne
-// pas. Ce n'est pas un avertissement : c'est l'absence de la double
-// confirmation, qui reste le cas le plus fréquent.
-//
-// « S'ABSTENIR » couvre TROIS situations distinctes qu'il vaut mieux ne pas
-// confondre en lisant le panneau : il n'y a pas de signal ; le signal est clos
-// (TP, stop, périmé, sortie contraire, ordre intrabar inconnu) ; ou le régime
-// du marché s'est retourné CONTRE lui depuis son émission. Les rubriques
-// CONFIRMATION, STADE DU MARCHE et FRAGILITE disent laquelle.
-//
-// La finalité de l'issue est lue par SwJournalOutcomeIsFinal, la fonction que
-// le journal utilise déjà : deux listes d'issues finales finiraient par
-// diverger, et le panneau dirait alors autre chose que le CSV.
-string SwInterpretation()
-{
-   if(LatestSignalTime <= 0
-      || (LatestSignalDirection != 1 && LatestSignalDirection != -1))
-      return "S'ABSTENIR";
-   if(SwJournalOutcomeIsFinal(SwJournalOutcomeToken(LatestSignalStatus)))
-      return "S'ABSTENIR";
-   string agreeing = LatestSignalDirection > 0 ? "HAUSSIER" : "BAISSIER";
-   string opposing = LatestSignalDirection > 0 ? "BAISSIER" : "HAUSSIER";
-   if(SwMarketStage == opposing)
-      return "S'ABSTENIR";
-   // Un stade « CONSOLIDATION (RANGE) » ou « n/d » ne contredit pas, mais ne
-   // confirme pas non plus : il plafonne le verdict à FAIBLE au lieu de
-   // l'interdire. La fragilité est relue depuis sa MARGE, jamais depuis le
-   // texte affiché : les bornes de classement sont réglables, et le verdict
-   // doit suivre leur réglage sans attendre un nouveau signal.
-   bool sturdy = SwMarketStage == agreeing
-                 && SwLatestFragilityMargin != EMPTY_VALUE
-                 && MathIsValidNumber(SwLatestFragilityMargin)
-                 && SwFragilityLevel(SwLatestFragilityMargin) == "FAIBLE";
-   return (LatestSignalDirection > 0 ? "ACHAT" : "BAISSE")
-          + (sturdy ? " FORT" : " FAIBLE");
-}
-
 // Toutes les unites de temps standard MT5 peuvent produire un signal : ce sont
 // les regles d'entree qui decident, pas la periode. Seule une valeur hors de
 // cette liste est refusee, PERIOD_CURRENT comprise. La liste reprend
@@ -1523,7 +1326,6 @@ string SwInfoLastForceText = "";
 bool SwRefreshInfo()
 {
    string oldRsi = SwLatestRsi;
-   string oldFragility = SwLatestFragility;
    string oldDivergence = SwLatestDivergence;
    string oldDiv7 = SwLatestDiv7;
    string oldDiv14 = SwLatestDiv14;
@@ -1558,8 +1360,6 @@ bool SwRefreshInfo()
       SwLatestDivergence = "AUCUN";
       SwLatestDiv7 = "AUCUN";
       SwLatestDiv14 = "AUCUN";
-      SwLatestFragility = "n/d";
-      SwLatestFragilityMargin = EMPTY_VALUE;
       SwInfoContextSignalTime = 0;
       SwInfoContextSignalDirection = 0;
       SwInfoContextPatternLength = 0;
@@ -1570,8 +1370,7 @@ bool SwRefreshInfo()
                      || oldTrend != SwCurrentTrend || oldStage != SwMarketStage
                      || oldOrder != SwEmaOrder
                      || oldGaps != SwEmaBeamText + "|" + SwExtensionText
-                                   + "|" + SwVwapGapText
-                     || oldFragility != SwLatestFragility;
+                                   + "|" + SwVwapGapText;
       return changed;
    }
 
@@ -1606,34 +1405,13 @@ bool SwRefreshInfo()
          }
       }
    }
-   // Fragilité : recalculée au changement de signal, et retentée tant qu'une
-   // donnée manque. Volontairement HORS de la condition de disponibilité du
-   // contexte RSI ci-dessus : sans ATR — le panneau masqué, par exemple — la
-   // lier à SwInfoContextReady ferait recalculer le RSI à chaque passage.
-   if(!sameSignal || SwInfoForceContext || SwLatestFragility == "n/d")
-   {
-      SwLatestFragility = "n/d";
-      SwLatestFragilityMargin = EMPTY_VALUE;
-      int fragilityShift = iBarShift(_Symbol, _Period, LatestSignalTime, true);
-      double fragilityMargin;
-      string fragilityTightest;
-      if(fragilityShift >= 1
-         && iTime(_Symbol, _Period, fragilityShift) == LatestSignalTime
-         && SwSignalFragility(fragilityShift, LatestSignalDirection,
-                              fragilityMargin, fragilityTightest))
-      {
-         SwLatestFragility = SwFragilityText(fragilityMargin, fragilityTightest);
-         SwLatestFragilityMargin = fragilityMargin;
-      }
-   }
 
    bool changed = oldRsi != SwLatestRsi || oldDivergence != SwLatestDivergence
                   || oldDiv7 != SwLatestDiv7 || oldDiv14 != SwLatestDiv14
                   || oldTrend != SwCurrentTrend || oldStage != SwMarketStage
                   || oldOrder != SwEmaOrder
                   || oldGaps != SwEmaBeamText + "|" + SwExtensionText
-                                + "|" + SwVwapGapText
-                  || oldFragility != SwLatestFragility;
+                                + "|" + SwVwapGapText;
    if(InpShowTable)
    {
       string elderText = SwElderPowerText();
@@ -3370,23 +3148,18 @@ int TableFieldForRow(const int row)
 {
    switch(row)
    {
-      case 1: return 16;  // INTERPRETATION
-      case 2: return 0;   // CONFIRMATION
-      case 3: return 1;   // SETUP
-      case 4: return 2;   // SENS
-      case 5: return 12;  // FRAGILITE
-      case 6: return 15;  // STADE DU MARCHE
-      case 7: return 10;  // TENDANCE EMA
-      case 8: return 11;  // VWAP
-      case 9: return 13;  // LECTURE ELDER RAY
-      case 10: return 3;  // ENTREE
-      case 11: return 4;  // STOP
-      case 12: return 5;  // RISQUE MIN
-      case 13: return 6;  // TP
-      case 14: return 7;  // MONTANT TP MIN
-      case 15: return 8;  // RSI
-      case 16: return 9;  // DIVERGENCE RSI
-      case 17: return 14; // LECTURE FI (MT5)
+      case 1: return 0;   // CONFIRMATION
+      case 2: return 1;   // SETUP
+      case 3: return 2;   // SENS
+      case 4: return 13;  // LECTURE ELDER RAY
+      case 5: return 3;   // ENTREE
+      case 6: return 4;   // STOP
+      case 7: return 5;   // RISQUE MIN
+      case 8: return 6;   // TP
+      case 9: return 7;   // MONTANT TP MIN
+      case 10: return 8;  // RSI
+      case 11: return 9;  // DIVERGENCE RSI
+      case 12: return 14; // LECTURE FI (MT5)
    }
    return -1;
 }
@@ -3469,13 +3242,8 @@ string TableLabelCellText(const int field)
    if(field == 7) return "MONTANT TP MIN";
    if(field == 8) return "RSI " + SwTimeframeName();
    if(field == 9) return "DIVERGENCE RSI";
-   if(field == 10) return "TENDANCE EMA";
-   if(field == 11) return "VWAP";
-   if(field == 12) return "FRAGILITE";
    if(field == 13) return "LECTURE ELDER RAY";
    if(field == 14) return "LECTURE FI (MT5)";
-   if(field == 15) return "STADE DU MARCHE";
-   if(field == 16) return "INTERPRETATION";
    return "";
 }
 
@@ -3801,14 +3569,9 @@ string TableCellText(const int row, const int column)
       return column == 0 ? "SIGNAL" : "DERNIER";
    int field = TableFieldForRow(row);
    if(column == 0) return TableLabelCellText(field);
-   if(field == 10) return SwCurrentTrend;
-   if(field == 11) return SwVwapText();
    if(field == 13) return SwElderPowerText();
    if(field == 14) return SwForceIndexText();
-   if(field == 15) return SwMarketStage;
    if(field == 9) return SwLatestDivergence;
-   if(field == 12) return SwLatestFragility;
-   if(field == 16) return SwInterpretation();
    if(LatestSignalTime == 0) return "--";
    if(field == 0) return TimeToString(LatestSignalTime, TIME_DATE | TIME_MINUTES);
    if(field == 1) return ShortPatternName(LatestSignalName);
@@ -4664,15 +4427,7 @@ int OnInit()
    IndicatorSetString(INDICATOR_SHORTNAME, "silentwolfindices");
    if(InpInternalBufferOnly)
       return INIT_SUCCEEDED;
-   // Deux bornes qui ne se suivent pas ne découpent rien : la classe de
-   // fragilité serait arbitraire. On refuse plutôt que d'afficher un repère
-   // faux, parce qu'une classe affichée est lue comme un jugement.
-   if(!(InpFragilityHighAtr > 0.0) || !(InpFragilityLowAtr > InpFragilityHighAtr))
-   {
-      Print("SilentWolf : bornes de fragilité invalides. Il faut ",
-            "0 < InpFragilityHighAtr < InpFragilityLowAtr.");
-      return INIT_PARAMETERS_INCORRECT;
-   }
+
    if(InpInternalVisualAlerts)
    {
       Print("SilentWolf : InpInternalVisualAlerts est réservé aux instances internes.");

@@ -235,10 +235,9 @@ for (const path of paths) {
     LatestSignalTime: 0,
     LatestSignalDirection: 1,
     LatestSignalStatus: "--",
-    SwLatestFragility: "n/d",
-    // SwSignalFragility est bouchó: sa géométrie est éprouvée à part.
-    SwSignalFragility: () => false,
-    SwFragilityText: (margin, tightest) => `${margin} ATR (${tightest})`,
+    SwTimeframeName: () => "H4",
+    ShortPatternName: name => name,
+    LatestSignalName: "Pin bar",
     LatestEntry1Price: 100,
     LatestStopPrice: 90,
     LatestEntry1Risk: 1,
@@ -686,16 +685,14 @@ for (const path of paths) {
     "la flèche se pose exactement sur cet ancrage");
   assert.deepEqual(anchorOf(1, 1, 2, -1), { index: 2, price: 55 });
   assert.equal(anchorOf(1, -1, 1, 1), null, "un décalage négatif n'en fournit aucun");
-  // FRAGILITE (champ 12) est place juste apres SENS, donc AVANT les rubriques
-  // de contexte : le compactage automatique retire les lignes par la FIN, et
-  // une rubrique placee en queue disparaitrait la premiere sur un graphique
-  // court. Les lignes suivantes sont decalees d'un rang.
-  assert.deepEqual(Array.from({ length: 17 }, (_, i) => context.TableFieldForRow(i + 1)),
-    [16, 0, 1, 2, 12, 15, 10, 11, 13, 3, 4, 5, 6, 7, 8, 9, 14]);
+  // Le panneau des signaux ne porte QUE le signal, fige a son instant. Les
+  // rubriques de contexte -- STADE DU MARCHE, TENDANCE EMA, VWAP -- n'y sont
+  // plus : elles lisaient la derniere bougie close et etaient des doublons
+  // EXACTS des lignes 1, 3 et 5 du panneau de marche.
+  assert.deepEqual(Array.from({ length: 12 }, (_, i) => context.TableFieldForRow(i + 1)),
+    [0, 1, 2, 13, 3, 4, 5, 6, 7, 8, 9, 14]);
   assert.equal(context.TableFieldForRow(0), -1, "l'en-tete ne porte aucun champ");
-  assert.equal(context.TableFieldForRow(18), -1, "au-dela de la derniere ligne, aucun champ");
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(1)), "INTERPRETATION",
-    "le verdict est en PREMIERE ligne : le compactage retire par la fin");
+  assert.equal(context.TableFieldForRow(13), -1, "au-dela de la derniere ligne, aucun champ");
   context._Digits = 2;
   context.emaValues = [[3, 0], [2, 0], [1, 0]];
   context.SwEmaOrder = "n/d";
@@ -703,56 +700,64 @@ for (const path of paths) {
   // SwRefreshInfo relit l'ordre des EMA sur la BOUGIE CLOSE, comme les pentes.
   assert.equal(context.SwEmaOrder, "HAUSSIER (50>100>200)",
     "l'ordre des EMA est relu sur la dernière bougie close");
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(5)), "FRAGILITE");
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(6)), "STADE DU MARCHE");
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(8)), "VWAP");
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(9)), "LECTURE ELDER RAY");
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(17)), "LECTURE FI (MT5)");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(4)), "LECTURE ELDER RAY");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(12)), "LECTURE FI (MT5)");
   assert.equal(context.TableLabelCellText(6), "TP");
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(14)), "MONTANT TP MIN");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(9)), "MONTANT TP MIN");
+  // Aucun libelle de contexte ni de verdict ne subsiste, a AUCUN rang.
+  const signalLabels = Array.from({ length: 12 },
+    (_, i) => context.TableLabelCellText(context.TableFieldForRow(i + 1)));
+  for (const gone of ["STADE DU MARCHE", "TENDANCE EMA", "VWAP", "FRAGILITE",
+                      "INTERPRETATION"])
+    assert(!signalLabels.includes(gone), `${gone} a quitte le panneau des signaux`);
   context.LatestSignalTime = 100;
   context.TIME_DATE = 1;
   context.TIME_MINUTES = 2;
   context.TimeToString = (time, flags) => `${time}:${flags}`;
-  assert.equal(context.TableCellText(2, 1), "100:3",
+  assert.equal(context.TableCellText(1, 1), "100:3",
     "the latest signal keeps its date-and-time display");
-  // Le stade de marché est une lecture absolue du régime : il ne décrit plus
-  // la survie du dernier signal et ne prend que trois valeurs, plus « n/d ».
-  context.SwMarketStage = "CONSOLIDATION (RANGE)";
-  assert.equal(context.TableCellText(6, 1), "CONSOLIDATION (RANGE)");
-  context.SwMarketStage = "BAISSIER";
-  assert.equal(context.TableCellText(6, 1), "BAISSIER");
-
-  // FRAGILITE : la marge la plus serrée du signal, figée à son instant. Elle
-  // est affichée MÊME SANS SIGNAL — « n/d » — contrairement aux rubriques qui
-  // décrivent le trade, qui rendent « -- ».
-  assert.equal(context.TableCellText(5, 1), "n/d");
-  context.SwLatestFragility = "ELEVEE (+0.02 ATR, PENTE 200)";
-  assert.equal(context.TableCellText(5, 1), "ELEVEE (+0.02 ATR, PENTE 200)");
   context.LatestTakeProfitAmount = 3;
   context.RiskText = value => value === Infinity ? "n/d" : value.toFixed(2);
-  assert.equal(context.TableCellText(14, 1), "3.00", "the panel displays the estimated TP amount");
+  assert.equal(context.TableCellText(9, 1), "3.00", "the panel displays the estimated TP amount");
+
+  // Le stade de marche, la tendance EMA et le VWAP ne sont plus LUS par ce
+  // panneau : les changer n'y change plus rien. Les deux lectures liees au
+  // SIGNAL sont bouchonnees ici, apres le chargement du source : les vraies
+  // fonctions ecraseraient un bouchon pose dans le contexte initial.
+  context.SwElderPowerText = () => "AUCUN";
+  context.SwForceIndexText = () => "AUCUN";
+  const snapshot = Array.from({ length: 13 }, (_, i) => context.TableCellText(i, 1));
+  context.SwMarketStage = "CONSOLIDATION (RANGE)";
+  context.SwCurrentTrend = "50: BAISSIER - 100: BAISSIER - 200: BAISSIER";
+  context.SwVwapText = () => "BAISSIER (semaine (auto))";
+  assert.deepEqual(Array.from({ length: 13 }, (_, i) => context.TableCellText(i, 1)),
+    snapshot, "le panneau des signaux ne bouge pas quand le marche bouge");
+  context.SwVwapText = () => "HAUSSIER (jour)";
+
   context.LatestSignalTime = 0;
   context.SwElderPowerText = () => "AUCUN";
   context.SwForceIndexText = () => "AUCUN";
+  // LECTURE ELDER RAY et LECTURE FI lisent la bougie DU SIGNAL, pas la
+  // derniere close : elles restent dans ce panneau, et rendent AUCUN sans
+  // signal.
   assert.equal(context.SwLatestDivergence, "AUCUN");
-  assert.equal(context.TableCellText(9, 1), "AUCUN");
-  assert.equal(context.TableCellText(16, 1), "AUCUN");
-  assert.equal(context.TableCellText(17, 1), "AUCUN");
+  assert.equal(context.TableCellText(4, 1), "AUCUN");
+  assert.equal(context.TableCellText(11, 1), "AUCUN");
+  assert.equal(context.TableCellText(12, 1), "AUCUN");
   context.SwForceIndexText = () => "2: HAUSSIER | 13: BAISSIER";
-  assert.equal(context.TableCellText(17, 1), "2: HAUSSIER | 13: BAISSIER");
-  // La rubrique VWAP reste lisible sans signal, comme TENDANCE EMA.
-  assert.equal(context.TableCellText(8, 1), "HAUSSIER (jour)",
-    "la rubrique VWAP affiche le cote de la cloture et l'ancrage");
-  context.SwVwapText = () => "n/d";
-  assert.equal(context.TableCellText(8, 1), "n/d", "un VWAP indisponible s'affiche n/d");
-  context.SwVwapText = () => "HAUSSIER (jour)";
+  assert.equal(context.TableCellText(12, 1), "2: HAUSSIER | 13: BAISSIER");
   assert.equal(context.TableUppercaseText("Étoile filante"), "ÉTOILE FILANTE");
   assert.equal(context.TakeProfitText(), "110.00", "the panel displays the single 2R target");
   context.LatestTakeProfit1 = Infinity;
   assert.equal(context.TakeProfitText(), "n/d", "an unavailable target is displayed as n/d");
   context.LatestTakeProfit1 = 110;
-  assert.match(source, /const int FieldCount\s*=\s*17;/);
+  assert.match(source, /const int FieldCount\s*=\s*12;/);
+  // Ni fonction, ni entree, ni globale : tout a disparu des deux fichiers.
+  assert.doesNotMatch(source, /Fragility|FRAGILITE|Interpretation|INTERPRETATION/);
+  // Le panneau des signaux ne lit plus AUCUNE valeur de marche en direct.
+  const cellText = extract(source, "TableCellText");
+  assert.doesNotMatch(cellText, /SwCurrentTrend|SwVwapText|SwMarketStage/,
+    "les lectures en direct appartiennent au seul panneau de marche");
   assert.doesNotMatch(source, /SwForceDivergence|SwForceIndexPlanLabel|TableSignalStatus(?:Text|Detail)|DIVERGENCE FI|ETAT THEORIQUE/);
   const calculate = extract(source, "OnCalculate");
   assert.doesNotMatch(calculate, /UpdateAutoLiquidity|UpdateSweepLines|UpdateSignalLiquidity|UpdateEqualLiquidityLinesCached|UpdateSwingSweepMarkers/);
@@ -779,20 +784,19 @@ for (const path of paths) {
   assert.doesNotMatch(source, /milieu de la bougie si corps >= 80%/);
   assert.match(calculate, /SwRead\(SwRsi7\[0\], confirmationIndex, rsi7\)/);
   assert.match(calculate, /SwRead\(SwRsi14\[0\], confirmationIndex, rsi14\)/);
-  assert.equal(context.TableCellText(7, 1), "50: HAUSSIER - 100: HAUSSIER - 200: HAUSSIER");
-  assert.equal(context.TableCellText(2, 1), "--");
-  assert.equal(context.TableCellText(11, 1), "--");
-  assert.equal(context.TableCellText(13, 1), "--");
+  assert.equal(context.TableCellText(1, 1), "--");
+  assert.equal(context.TableCellText(6, 1), "--");
+  assert.equal(context.TableCellText(8, 1), "--");
   Object.assign(context, {
     LatestSignalTime: 123, LatestStopPrice: 117400.00, LatestSignalDirection: -1,
     LatestEntry1Price: 117300.00, LatestTakeProfit1: 115500.00,
     LatestLiquidityStop: "Intact SELLER 117695.31", LatestLiquidityTarget: "Jour L 116898.25",
   });
-  assert.equal(context.TableCellText(11, 1), "117400");
-  assert.equal(context.TableCellText(13, 1), "115500.00");
+  assert.equal(context.TableCellText(6, 1), "117400");
+  assert.equal(context.TableCellText(8, 1), "115500.00");
   context.LatestSignalDirection = 1;
   context.LatestLiquidityStop = "Intact BUYER 100.00";
-  assert.equal(context.TableCellText(11, 1), "117400");
+  assert.equal(context.TableCellText(6, 1), "117400");
   // Le VWAP de séance est un filtre interne : aucun buffer tracé, mais la
   // clôture de confirmation doit se trouver du côté du signal.
   assert.match(source, /double vwap = SwSessionVwapAt\(confirmationIndex\);/);

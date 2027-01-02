@@ -46,13 +46,6 @@ function translate(code) {
       "const gaps = SwGapsAt(shift);\n   if(!gaps) return false;\n"
       + "   const beam = gaps.beamAtr, extension = gaps.extensionAtr,"
       + " vwapGap = gaps.vwapAtr, atr = gaps.atr;")
-    // SwSignalFragility rend deux valeurs par parametre de sortie. Son echec
-    // est ANNEXE : le journal continue sans elle.
-    .replace("double fragility;\n   string fragilityName;\n"
-      + "   if(SwSignalFragility(shift, LatestSignalDirection, fragility, fragilityName))",
-      "const frag = SwSignalFragility(shift, LatestSignalDirection);\n"
-      + "   const fragility = frag ? frag.margin : 0;\n"
-      + "   const fragilityName = frag ? frag.name : \"\";\n   if(frag)")
     .replace(/StringReplace\((\w+), ("(?:[^"\\]|\\.)*"), ("(?:[^"\\]|\\.)*")\);/g,
       "$1 = $1.split($2).join($3);")
     .replace("if(!GlobalVariableGet(SwJournalStateKey(), lastWritten))\n      return false;",
@@ -104,10 +97,6 @@ function journal(shared) {
     // Écarts : le décalage demandé est enregistré, pour vérifier qu'ils sont
     // lus sur la bougie DU SIGNAL et non sur la dernière close.
     gapShifts: [], gapsReadable: true,
-    // La fragilite est ANNEXE dans le journal : son echec ne doit pas
-    // couter la ligne. Le cas indisponible est couvert plus bas.
-    fragility: { margin: -0.0125, name: "PENTE 200" },
-    SwSignalFragility: () => c.fragility,
     SwGapsAt: shift => {
       c.gapShifts.push(shift);
       return c.gapsReadable
@@ -207,7 +196,7 @@ test("a resolved outcome writes exactly one line, with a header once", () => {
   assert.equal(rows[0][0], "heure_signal");
   assert.equal(rows[0].length, rows[1].length,
     "autant de colonnes dans l'en-tête que dans les données");
-  assert.equal(rows[0].length, 25);
+  assert.equal(rows[0].length, 23);
   const line = Object.fromEntries(rows[0].map((name, i) => [name, rows[1][i]]));
   assert.equal(line.issue, "TP1_ATTEINT");
   assert.equal(line.motif, "issue_finale");
@@ -223,13 +212,6 @@ test("a resolved outcome writes exactly one line, with a header once", () => {
   assert.equal(line.stade_marche, "HAUSSIER");
   assert.equal(line.divergence_rsi7, "AUCUN");
   assert.equal(line.divergence_rsi14, "HAUSSIER");
-  // On enregistre le NOMBRE, jamais la classe FAIBLE/MOYENNE/ELEVEE : celle-ci
-  // depend de deux bornes de lecture reglables et se rededuit du nombre. C'est
-  // cette colonne qui permettra un jour de remplacer ces bornes
-  // conventionnelles par des seuils mesures sur les issues reelles.
-  assert.equal(line.fragilite_atr, "-0.0125");
-  assert.equal(line.fragilite_condition, "PENTE 200");
-  assert.doesNotMatch(rows[0].join(";"), /fragilite_niveau|FAIBLE|MOYENNE|ELEVEE/);
   assert.equal(line.age_bougies, "4");
   // Le prix de sortie et le R en découlent : c'est lui qui rend l'ESPÉRANCE
   // calculable, là où le taux de réussite seul ne suffit pas à juger un filtre.
@@ -250,21 +232,6 @@ test("a resolved outcome writes exactly one line, with a header once", () => {
   c.SwJournalUpdate();
   assert.equal(c.rows().length, 3, "une seule ligne de plus");
   assert.equal(c.rows()[2][rows[0].indexOf("issue")], "STOP_TOUCHE");
-
-  // La fragilité est ANNEXE : indisponible, elle laisse ses deux colonnes
-  // vides, mais ne coûte PAS la ligne. Les écarts, eux, restent bloquants :
-  // ce sont eux qu'on collecte.
-  c.fragility = null;
-  c.LatestSignalTime = 300;
-  c.LatestSignalStatus = "ACTIF";
-  c.SwJournalUpdate();
-  c.LatestSignalStatus = "TP1 ATTEINT (FINAL)";
-  c.SwJournalUpdate();
-  assert.equal(c.rows().length, 4, "la ligne est écrite sans la fragilité");
-  assert.equal(c.rows()[3][rows[0].indexOf("fragilite_atr")], "");
-  assert.equal(c.rows()[3][rows[0].indexOf("fragilite_condition")], "");
-  assert.equal(c.rows()[3][rows[0].indexOf("issue")], "TP1_ATTEINT",
-    "et l'issue, elle, est bien là");
 
   // Un prix indisponible reste vide plutôt que d'écrire une valeur sentinelle.
   assert.equal(c.SwJournalPrice(c.EMPTY_VALUE), "");
