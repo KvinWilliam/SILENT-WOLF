@@ -34,6 +34,14 @@ function translate(code) {
     .replace(/StringToUpper\((\w+)\);/g, "$1 = $1.toUpperCase();")
     // `double &exitPrice` sort par référence en MQL5 ; en JS, par un objet.
     .replace(/\bexitPrice = /g, "exitPrice.value = ")
+    // `int &maxReached` sort aussi par reference, mais il est RELU dans le
+    // corps, contrairement a exitPrice : chaque lecture passe par .value.
+    .replace("let targets[3];", "const targets = [];")
+    .replace(/\bmaxReached = /g, "maxReached.value = ")
+    .replace("let barReached = maxReached;", "let barReached = maxReached.value;")
+    .replace(/barReached > maxReached\)/g, "barReached > maxReached.value)")
+    .replace(/maxReached >= 3\)/g, "maxReached.value >= 3)")
+    .replace(/maxReached == ([12])\)/g, "maxReached.value == $1)")
     .replace(/\((?:int|double|long)\)/g, "")
     .replace(/FindConfirmedSignal\(bar,[\s\S]*?patternName, stop\)/,
       "((exitDirection = exits[bar] || 0), exitDirection !== 0)");
@@ -52,15 +60,17 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
         candidates[i] || [0, 0, 0, "", 0]), !!candidates[i]);
         if (missing.includes(i)) { HistoricalSignalGapIndex = i; accepted = false; }`)
     .replace(/\(int\)/g, "")
-    // Tolère l'argument de spread inséré entre direction et candidateTp1.
-    .replace(/ContextTargetsAtSignal\(entry1, stopPrice, direction,[\s\S]*?candidateTp1\)/,
-      "(candidateTp1 = target1, true)")
-    .replace(/ContextTargetsAtSignal\(LatestEntry1Price,[\s\S]*?LatestTakeProfit1\);/,
-      "(LatestTakeProfit1 = target1, true);")
+    // Tolere le spread et les DEUX cibles ajoutees apres candidateTp1.
+    .replace(/ContextTargetsAtSignal\(entry1, stopPrice, direction,[\s\S]*?candidateTp3\)/,
+      "(candidateTp1 = target1, candidateTp2 = target2, candidateTp3 = target3, true)")
+    .replace(/ContextTargetsAtSignal\(LatestEntry1Price,[\s\S]*?LatestTakeProfit3\);/,
+      "(LatestTakeProfit1 = target1, LatestTakeProfit2 = target2,"
+      + " LatestTakeProfit3 = target3, true);")
     .replace(/\(double\)/g, "")
     .replace(/\b(?:ENUM_INDICATOR_READ|datetime|bool|string|int|double|ulong)\s+/g, "let ");
   const context = {
-    candidates, statuses, exits, missing: options.missing || [], EMPTY_VALUE: Infinity, target1: 110,
+    candidates, statuses, exits, missing: options.missing || [], EMPTY_VALUE: Infinity,
+    target1: 110, target2: 120, target3: 130,
     InpInternalBufferOnly: true, InpInternalVisualAlerts: false,
     SwPublishReplayBar: () => {},
     replayPreviousTime: 0, replayPreviousDirection: 0, replayPreviousKnown: true,
@@ -73,6 +83,7 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     previousTime: previousShift < 0 ? 0 : 100 - previousShift,
     previousDirection: 1, previousName: "ancien",
     previousEntry: 100, previousRisk: 1, previousStop: 90,
+    previousTakeProfit1: 110, previousTakeProfit2: 120, previousTakeProfit3: 130,
     ActiveSignalTime: 0, ActiveSignalDirection: 0,
     PositionStateInitialized: options.initialized ?? true, IndicatorDataPending: false,
     REJECT_NONE: 0, INDICATOR_READ_PENDING: 1,
@@ -84,7 +95,10 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     spread: [], SwBarSpreadPoints: () => 0,
     EffectiveMaxSignalAgeBars: () => options.maxAge ?? 1,
     ReportDataIssue: () => {},
+    // Le statut est bouchonne par indice ; le jalon franchi, sortie par
+    // reference, est sans objet pour la SELECTION du signal.
     SignalStatus: index => statuses[index],
+    LatestMaxTargetReached: 0,
     SignalIsActive: status => status === "ACTIF" || status === "ACTIF (TP n/d)",
     SignalCanBeTracked: status => status === "ACTIF" || status === "ACTIF (TP n/d)"
       || status === "n/d (ASK)",
@@ -105,8 +119,10 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     let latestSignalIndex = -1, LatestSignalTime = 0, LatestSignalDirection = 0;
     let searchOldestIndex = oldestSignalIndex;
     let LatestEntry1Price = 0, LatestEntry1Risk = EMPTY_VALUE, LatestStopPrice = EMPTY_VALUE;
-    let LatestTakeProfit1 = target1;
-    let previousTakeProfit1 = target1;
+    let LatestTakeProfit1 = target1, LatestTakeProfit2 = target2,
+        LatestTakeProfit3 = target3;
+    let previousTakeProfit1 = target1, previousTakeProfit2 = target2,
+        previousTakeProfit3 = target3;
     let LatestSignalName = "", LatestPatternLength = 0, LatestPatternOffset = 1;
     let LatestSignalStatus = "--";
     let LatestSignalExitPrice = EMPTY_VALUE;
@@ -241,7 +257,7 @@ for (const path of paths) {
     LatestEntry1Price: 100,
     LatestStopPrice: 90,
     LatestEntry1Risk: 1,
-    LatestTakeProfit1: 110,
+    LatestTakeProfit1: 110, LatestTakeProfit2: 120, LatestTakeProfit3: 130,
     _Digits: 2,
     SwCurrentTrend: "n/d",
     SwMarketStage: "n/d",
@@ -272,7 +288,7 @@ for (const path of paths) {
     PERIOD_H3: 103, PERIOD_H4: 104, PERIOD_H6: 106, PERIOD_H8: 108,
     PERIOD_H12: 112, PERIOD_D1: 201, PERIOD_W1: 202, PERIOD_MN1: 203,
     maxAge: 6,
-    target1: 110,
+    target1: 110, target2: 120, target3: 130,
     exits: {},
     OppositeExitSignalTime: 0, OppositeExitSignalDirection: 0,
     OppositeExitScannedBar: 0, OppositeExitFound: false,
@@ -336,8 +352,15 @@ for (const path of paths) {
   context.emaValues = [[3, 2], [3, 2], [3, 2]];
   context._Period = 1;
   const target = context.ContextTargetPrice;
-  assert.equal(target(100, 98, 1), 104);
-  assert.equal(target(100, 102, -1), 96);
+  assert.equal(target(100, 98, 1, 0, 2.0), 104);
+  assert.equal(target(100, 102, -1, 0, 2.0), 96);
+  // LES TROIS MULTIPLES, par la meme formule : R = 2 ici, donc 1R, 2R et 3R
+  // tombent a 102, 104 et 106 a l'achat, et 98, 96 et 94 a la vente.
+  assert.deepEqual([1.0, 2.0, 3.0].map(m => target(100, 98, 1, 0, m)), [102, 104, 106]);
+  assert.deepEqual([1.0, 2.0, 3.0].map(m => target(100, 102, -1, 0, m)), [98, 96, 94]);
+  // Un multiple nul ou negatif n'est pas une cible.
+  for (const bad of [0, -1, -2.0])
+    assert.equal(target(100, 98, 1, 0, bad), Infinity, `multiple ${bad} refuse`);
   // Le TP vaut deux fois la distance de risque, spread compris quand l'option
   // l'est : sans cela le panneau affichait un risque spread inclus face à un
   // gain qui l'ignorait, et le rapport valait moins de 1 pour 2.
@@ -358,10 +381,10 @@ for (const path of paths) {
     "à la vente, le spread est déjà dans le stop et n'est pas recompté");
   assert.equal(context.SwRiskDistance(100, 102, 0, 50000), 2,
     "une direction nulle n'ajoute rien non plus");
-  assert.equal(target(100, 98, 1, 50000), 105, "le TP suit : 2 x 2.5 au-dessus de l'entrée");
-  assert.equal(target(100, 102, -1, 50000), 96,
+  assert.equal(target(100, 98, 1, 50000, 2.0), 105, "le TP suit : 2 x 2.5 au-dessus de l'entrée");
+  assert.equal(target(100, 102, -1, 50000, 2.0), 96,
     "le TP vendeur reste à 2 x 2, la même distance qu'avec un spread nul");
-  assert.equal(target(100, 98, 1, 0), 104, "un spread nul redonne le TP à 2R de prix");
+  assert.equal(target(100, 98, 1, 0, 2.0), 104, "un spread nul redonne le TP à 2R de prix");
   assert.equal(context.SwRiskDistance(100, 98, 1, -3), 2, "un spread négatif est ignoré");
 
   // Plafond : la contribution du spread ne peut pas dépasser la distance
@@ -373,13 +396,13 @@ for (const path of paths) {
     "un spread égal à la distance est encore accepté en entier");
   assert.equal(context.SwRiskDistance(100, 98, 1, 500000), 4,
     "au-delà, la contribution est écrêtée à la distance");
-  assert.equal(target(100, 98, 1, 500000), 108,
+  assert.equal(target(100, 98, 1, 500000, 2.0), 108,
     "le TP écrêté reste à 2 x 4, au lieu de 2 x 7 sans plafond");
   assert.equal(context.SwRiskDistance(100, 98, 1, 2000000000), 4,
     "un spread absurde ne peut pas faire plus que doubler le risque");
   assert.equal(context.SwRiskDistance(100, 102, -1, 2000000000), 2,
     "à la vente, même un spread absurde ne touche plus au risque");
-  assert.equal(target(100, 102, -1, 500000), 96,
+  assert.equal(target(100, 102, -1, 500000, 2.0), 96,
     "le TP vendeur ne dépend plus du spread, plafonné ou non");
   // Le plafond s'échelonne avec la distance, il n'est pas un seuil absolu.
   assert.equal(context.SwRiskDistance(100, 90, 1, 500000), 15,
@@ -418,16 +441,16 @@ for (const path of paths) {
     "spread[] doit être indexé en série comme les autres tableaux d'OnCalculate");
   assert.doesNotMatch(source, /SymbolInfoInteger\(_Symbol, SYMBOL_SPREAD\)/,
     "le spread de l'instant ne doit plus servir au calcul du risque");
-  assert.equal(target(100, 98, -1), Infinity, "a buy target requires a stop below entry");
-  assert.equal(target(100, 102, 1), Infinity, "a sell target requires a stop above entry");
-  assert.equal(target(100, 100, 1), Infinity, "zero risk cannot produce a target");
+  assert.equal(target(100, 98, -1, 0, 2.0), Infinity, "a buy target requires a stop below entry");
+  assert.equal(target(100, 102, 1, 0, 2.0), Infinity, "a sell target requires a stop above entry");
+  assert.equal(target(100, 100, 1, 0, 2.0), Infinity, "zero risk cannot produce a target");
   context.tickSize = 0.1;
   context._Digits = 2;
-  assert.equal(target(100.01, 99.96, 1), 100.2);
-  assert.equal(target(99.99, 100.04, -1), 99.8);
+  assert.equal(target(100.01, 99.96, 1, 0, 2.0), 100.2);
+  assert.equal(target(99.99, 100.04, -1, 0, 2.0), 99.8);
   context.tickSize = 0;
   context.dataIssue = false;
-  assert.equal(target(100, 98, 1), Infinity);
+  assert.equal(target(100, 98, 1, 0, 2.0), Infinity);
   assert.equal(context.dataIssue, false, "an invalid symbol tick does not report missing history");
   context.tickSize = 0.00001;
   context._Digits = 5;
@@ -445,29 +468,60 @@ for (const path of paths) {
   // Le prix de sortie accompagne désormais le statut : c'est lui qui rend le R
   // réalisé calculable pour PERIME et SORTIE CONTRAIRE, les deux issues dont il
   // ne l'était pas. `close` vaut 101 partout sauf mention contraire.
+  // Entree 100, stop 90, donc R = 10 : TP1 = 110, TP2 = 120, TP3 = 130.
   const resolve = (high, low, index = 1, close = null) => {
     const out = { value: context.EMPTY_VALUE };
+    const reached = { value: 0 };
     const closes = close === null ? high.map(() => 101) : close;
     const text = context.SignalStatus(index, 1, 100, 90, context.target1,
-      high, low, closes, out);
-    return { status: text, exit: out.value };
+      context.target2, context.target3, high, low, closes, out, reached);
+    return { status: text, exit: out.value, reached: reached.value };
   };
   const status = (high, low, index = 1) => resolve(high, low, index).status;
   assert.equal(status([105], [95]), "ACTIF");
-  assert.equal(status([110], [95]), "TP1 ATTEINT (FINAL)",
-    "the single 2R target closes the theoretical follow-up as soon as it is touched");
+  // TP1 et TP2 sont des JALONS : le signal court encore. Seul TP3 le clot.
+  assert.equal(status([110], [95]), "TP1 ATTEINT");
+  assert.equal(status([120], [95]), "TP2 ATTEINT");
+  assert.equal(status([130], [95]), "TP3 ATTEINT (FINAL)");
   assert.equal(status([105], [90]), "STOP TOUCHÉ");
   assert.equal(status([110], [90]), "ORDRE INTRABAR INCONNU");
 
-  // Le prix de sortie est le NIVEAU TOUCHÉ pour un TP ou un stop, et reste
+  // Le jalon franchi est compte, et une bougie qui saute plusieurs niveaux les
+  // franchit tous : les cibles sont ordonnees.
+  assert.equal(resolve([105], [95]).reached, 0);
+  assert.equal(resolve([110], [95]).reached, 1);
+  assert.equal(resolve([125], [95]).reached, 2, "125 franchit TP1 et TP2");
+  assert.equal(resolve([200], [95]).reached, 3, "un saut franchit les trois");
+
+  // LE CAS QUI COMPTE : TP1 franchi, PUIS le stop touche. L'issue est bien un
+  // stop, donc -1 R en deduction, mais le jalon reste a 1. L'indicateur ignore
+  // quelle part est sortie au TP1 : il enregistre le fait, pas le resultat.
+  const afterMilestone = resolve([105, 110], [90, 95], 2);
+  assert.equal(afterMilestone.status, "STOP TOUCHÉ");
+  assert.equal(afterMilestone.exit, 90);
+  assert.equal(afterMilestone.reached, 1,
+    "le jalon franchi survit au stop qui suit");
+
+  // Le prix de sortie est le NIVEAU TOUCHÉ pour le TP3 ou un stop, et reste
   // indéterminé quand l'ordre des deux touches ne l'est pas.
-  assert.equal(resolve([110], [95]).exit, 110, "TP atteint : sortie au TP");
+  assert.equal(resolve([130], [95]).exit, 130, "TP3 atteint : sortie au TP3");
+  assert.equal(resolve([110], [95]).exit, context.EMPTY_VALUE,
+    "un jalon n'est pas une sortie");
   assert.equal(resolve([105], [90]).exit, 90, "stop touché : sortie au stop");
   assert.equal(resolve([110], [90]).exit, context.EMPTY_VALUE,
     "ordre intrabar inconnu : aucun prix de sortie, donc aucun R");
   assert.equal(resolve([105], [95]).exit, context.EMPTY_VALUE,
     "signal encore actif : pas encore de sortie");
   assert.equal(context.SignalIsActive("ACTIF"), true);
+  // UN JALON N'EST PAS UNE SORTIE : un signal qui a franchi TP1 ou TP2 court
+  // encore, donc la selection doit continuer a le suivre. L'oublier le
+  // figerait au premier jalon et laisserait passer le stop qui suit.
+  for (const milestone of ["TP1 ATTEINT", "TP2 ATTEINT"]) {
+    assert.equal(context.SignalIsActive(milestone), true, milestone);
+    assert.equal(context.SignalCanBeTracked(milestone), true, milestone);
+  }
+  assert.equal(context.SignalIsActive("TP3 ATTEINT (FINAL)"), false,
+    "le TP3 clot le signal");
   assert.equal(context.SignalIsActive("TP1 ATTEINT (FINAL)"), false,
     "a reached target ends the signal, it does not keep it active");
   assert.equal(context.SignalIsActive("ORDRE INTRABAR INCONNU"), false);
@@ -490,9 +544,13 @@ for (const path of paths) {
   context.target1 = 90;
   const sell = (high, low) => {
     const out = { value: context.EMPTY_VALUE };
-    const text = context.SignalStatus(1, -1, 100, 110, 90, high, low, [101], out);
-    // Aucune vente n'est résolue : aucune n'a donc de prix de sortie.
+    const reached = { value: 0 };
+    const text = context.SignalStatus(1, -1, 100, 110, 90, 80, 70,
+      high, low, [101], out, reached);
+    // Aucune vente n'est résolue : aucune n'a donc de prix de sortie, ni de
+    // jalon franchi, meme quand le prix a visiblement traverse les cibles.
     assert.equal(out.value, context.EMPTY_VALUE);
+    assert.equal(reached.value, 0);
     return text;
   };
   assert.equal(sell([105], [90]), "n/d (ASK)");
@@ -689,10 +747,10 @@ for (const path of paths) {
   // rubriques de contexte -- STADE DU MARCHE, TENDANCE EMA, VWAP -- n'y sont
   // plus : elles lisaient la derniere bougie close et etaient des doublons
   // EXACTS des lignes 1, 3 et 5 du panneau de marche.
-  assert.deepEqual(Array.from({ length: 12 }, (_, i) => context.TableFieldForRow(i + 1)),
-    [0, 1, 2, 13, 3, 4, 5, 6, 7, 8, 9, 14]);
+  assert.deepEqual(Array.from({ length: 14 }, (_, i) => context.TableFieldForRow(i + 1)),
+    [0, 1, 2, 13, 3, 4, 5, 6, 10, 11, 7, 8, 9, 14]);
   assert.equal(context.TableFieldForRow(0), -1, "l'en-tete ne porte aucun champ");
-  assert.equal(context.TableFieldForRow(13), -1, "au-dela de la derniere ligne, aucun champ");
+  assert.equal(context.TableFieldForRow(15), -1, "au-dela de la derniere ligne, aucun champ");
   context._Digits = 2;
   context.emaValues = [[3, 0], [2, 0], [1, 0]];
   context.SwEmaOrder = "n/d";
@@ -701,14 +759,16 @@ for (const path of paths) {
   assert.equal(context.SwEmaOrder, "HAUSSIER (50>100>200)",
     "l'ordre des EMA est relu sur la dernière bougie close");
   assert.equal(context.TableLabelCellText(context.TableFieldForRow(4)), "LECTURE ELDER RAY");
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(12)), "LECTURE FI (MT5)");
-  assert.equal(context.TableLabelCellText(6), "TP");
-  assert.equal(context.TableLabelCellText(context.TableFieldForRow(9)), "MONTANT TP MIN");
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(14)), "LECTURE FI (MT5)");
+  // Les trois cibles se suivent, apres STOP et RISQUE MIN.
+  assert.deepEqual([6, 10, 11].map(f => context.TableLabelCellText(f)),
+    ["TP1 (1R)", "TP2 (2R)", "TP3 (3R)"]);
+  assert.equal(context.TableLabelCellText(context.TableFieldForRow(11)), "MONTANT TP1 MIN");
   // Aucun libelle de contexte ni de verdict ne subsiste, a AUCUN rang.
-  const signalLabels = Array.from({ length: 12 },
+  const signalLabels = Array.from({ length: 14 },
     (_, i) => context.TableLabelCellText(context.TableFieldForRow(i + 1)));
   for (const gone of ["STADE DU MARCHE", "TENDANCE EMA", "VWAP", "FRAGILITE",
-                      "INTERPRETATION"])
+                      "INTERPRETATION", "TP", "MONTANT TP MIN"])
     assert(!signalLabels.includes(gone), `${gone} a quitte le panneau des signaux`);
   context.LatestSignalTime = 100;
   context.TIME_DATE = 1;
@@ -718,7 +778,7 @@ for (const path of paths) {
     "the latest signal keeps its date-and-time display");
   context.LatestTakeProfitAmount = 3;
   context.RiskText = value => value === Infinity ? "n/d" : value.toFixed(2);
-  assert.equal(context.TableCellText(9, 1), "3.00", "the panel displays the estimated TP amount");
+  assert.equal(context.TableCellText(11, 1), "3.00", "the panel displays the estimated TP amount");
 
   // Le stade de marche, la tendance EMA et le VWAP ne sont plus LUS par ce
   // panneau : les changer n'y change plus rien. Les deux lectures liees au
@@ -726,11 +786,11 @@ for (const path of paths) {
   // fonctions ecraseraient un bouchon pose dans le contexte initial.
   context.SwElderPowerText = () => "AUCUN";
   context.SwForceIndexText = () => "AUCUN";
-  const snapshot = Array.from({ length: 13 }, (_, i) => context.TableCellText(i, 1));
+  const snapshot = Array.from({ length: 15 }, (_, i) => context.TableCellText(i, 1));
   context.SwMarketStage = "CONSOLIDATION (RANGE)";
   context.SwCurrentTrend = "50: BAISSIER - 100: BAISSIER - 200: BAISSIER";
   context.SwVwapText = () => "BAISSIER (semaine (auto))";
-  assert.deepEqual(Array.from({ length: 13 }, (_, i) => context.TableCellText(i, 1)),
+  assert.deepEqual(Array.from({ length: 15 }, (_, i) => context.TableCellText(i, 1)),
     snapshot, "le panneau des signaux ne bouge pas quand le marche bouge");
   context.SwVwapText = () => "HAUSSIER (jour)";
 
@@ -742,16 +802,21 @@ for (const path of paths) {
   // signal.
   assert.equal(context.SwLatestDivergence, "AUCUN");
   assert.equal(context.TableCellText(4, 1), "AUCUN");
-  assert.equal(context.TableCellText(11, 1), "AUCUN");
-  assert.equal(context.TableCellText(12, 1), "AUCUN");
+  assert.equal(context.TableCellText(13, 1), "AUCUN");
+  assert.equal(context.TableCellText(14, 1), "AUCUN");
   context.SwForceIndexText = () => "2: HAUSSIER | 13: BAISSIER";
-  assert.equal(context.TableCellText(12, 1), "2: HAUSSIER | 13: BAISSIER");
+  assert.equal(context.TableCellText(14, 1), "2: HAUSSIER | 13: BAISSIER");
   assert.equal(context.TableUppercaseText("Étoile filante"), "ÉTOILE FILANTE");
-  assert.equal(context.TakeProfitText(), "110.00", "the panel displays the single 2R target");
-  context.LatestTakeProfit1 = Infinity;
-  assert.equal(context.TakeProfitText(), "n/d", "an unavailable target is displayed as n/d");
-  context.LatestTakeProfit1 = 110;
-  assert.match(source, /const int FieldCount\s*=\s*12;/);
+  // TakeProfitText prend desormais la cible en parametre : une seule fonction
+  // pour les trois rubriques, donc un seul jeu de garde-fous.
+  assert.deepEqual([110, 120, 130].map(t => context.TakeProfitText(t)),
+    ["110.00", "120.00", "130.00"]);
+  assert.equal(context.TakeProfitText(Infinity), "n/d",
+    "an unavailable target is displayed as n/d");
+  // Une cible du mauvais cote de l'entree n'est pas affichee non plus.
+  assert.equal(context.TakeProfitText(95), "n/d",
+    "une cible sous l'entree d'un achat est refusee");
+  assert.match(source, /const int FieldCount\s*=\s*14;/);
   // Ni fonction, ni entree, ni globale : tout a disparu des deux fichiers.
   assert.doesNotMatch(source, /Fragility|FRAGILITE|Interpretation|INTERPRETATION/);
   // Le panneau des signaux ne lit plus AUCUNE valeur de marche en direct.
@@ -790,6 +855,7 @@ for (const path of paths) {
   Object.assign(context, {
     LatestSignalTime: 123, LatestStopPrice: 117400.00, LatestSignalDirection: -1,
     LatestEntry1Price: 117300.00, LatestTakeProfit1: 115500.00,
+    LatestTakeProfit2: 113700.00, LatestTakeProfit3: 111900.00,
     LatestLiquidityStop: "Intact SELLER 117695.31", LatestLiquidityTarget: "Jour L 116898.25",
   });
   assert.equal(context.TableCellText(6, 1), "117400");

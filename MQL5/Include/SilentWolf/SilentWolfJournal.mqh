@@ -47,6 +47,14 @@ string SwJournalPatternName = "";
 double SwJournalEntry = 0.0;
 double SwJournalStop = 0.0;
 double SwJournalTakeProfit = 0.0;
+double SwJournalTakeProfit2 = 0.0;
+double SwJournalTakeProfit3 = 0.0;
+// Jalon le plus haut franchi : 0 a 3. FAIT distinct de l'issue. Un signal
+// peut avoir franchi TP1 puis toucher le stop : l'issue dit STOP_TOUCHE et
+// le R deduit vaut -1, alors qu'une sortie partielle au TP1 aurait deja
+// encaisse. L'indicateur ignore la part sortie a chaque jalon, donc il
+// enregistre le FAIT et laisse le calcul a qui connait sa propre gestion.
+int SwJournalMaxTargetReached = 0;
 double SwJournalAtr = 0.0;
 double SwJournalBeamAtr = 0.0;
 double SwJournalExtensionAtr = 0.0;
@@ -65,7 +73,11 @@ bool SwJournalWriteFailed = false;
 // invaliderait silencieusement toutes les analyses déjà faites.
 string SwJournalOutcomeToken(const string status)
 {
-   if(status == "TP1 ATTEINT (FINAL)")    return "TP1_ATTEINT";
+   // Seul le TP3 clot le signal. TP1 et TP2 sont des jalons : le signal
+   // court encore, donc son issue n'est pas ecrite.
+   if(status == "TP3 ATTEINT (FINAL)")    return "TP3_ATTEINT";
+   if(status == "TP1 ATTEINT")            return "TP1_JALON";
+   if(status == "TP2 ATTEINT")            return "TP2_JALON";
    if(status == "STOP TOUCHÉ")            return "STOP_TOUCHE";
    if(status == "ORDRE INTRABAR INCONNU") return "INTRABAR_INCONNU";
    if(status == "PÉRIMÉ")                 return "PERIME";
@@ -81,7 +93,7 @@ string SwJournalOutcomeToken(const string status)
 // n'en est PAS une — une vente non résolue peut encore devenir PERIME.
 bool SwJournalOutcomeIsFinal(const string token)
 {
-   return token == "TP1_ATTEINT" || token == "STOP_TOUCHE"
+   return token == "TP3_ATTEINT" || token == "STOP_TOUCHE"
           || token == "INTRABAR_INCONNU" || token == "PERIME"
           || token == "SORTIE_CONTRAIRE";
 }
@@ -148,6 +160,8 @@ bool SwJournalCapture()
    SwJournalEntry = LatestEntry1Price;
    SwJournalStop = LatestStopPrice;
    SwJournalTakeProfit = LatestTakeProfit1;
+   SwJournalTakeProfit2 = LatestTakeProfit2;
+   SwJournalTakeProfit3 = LatestTakeProfit3;
    SwJournalAtr = atr;
    SwJournalBeamAtr = beam;
    SwJournalExtensionAtr = extension;
@@ -197,9 +211,11 @@ bool SwJournalWrite(const string outcomeToken, const string motive)
    }
    if(FileTell(handle) == 0)
       FileWrite(handle, "heure_signal", "symbole", "periode", "sens", "figure",
-                "entree", "stop", "tp", "atr", "faisceau_ema_atr",
+                "entree", "stop", "tp1", "tp2", "tp3", "atr",
+                "faisceau_ema_atr",
                 "extension_ema50_atr", "ecart_vwap_atr", "ordre_ema", "pentes_ema",
-                "stade_marche", "divergence_rsi7", "divergence_rsi14", "issue",
+                "stade_marche", "divergence_rsi7", "divergence_rsi14",
+                "issue", "tp_atteint",
                 "prix_sortie", "r_realise", "motif", "age_bougies",
                 "heure_ecriture");
    // Le prix de sortie n'existe QUE pour une issue finale. Un signal
@@ -208,6 +224,9 @@ bool SwJournalWrite(const string outcomeToken, const string motive)
    // que l'écrire attribuerait la sortie de l'un à l'autre. L'invariant tient
    // déjà (une issue finale vide `pending`), mais on ne s'y fie pas.
    double exitPrice = motive == "issue_finale" ? LatestSignalExitPrice : EMPTY_VALUE;
+   // Le jalon est relu A L'ECRITURE, pas a la capture : il grandit tant que le
+   // signal court, et c'est sa valeur finale qui interesse l'analyse.
+   SwJournalMaxTargetReached = LatestMaxTargetReached;
    // R réalisé, DEDUIT et non mesuré : (sortie - entrée) / risque, signé par le
    // sens. Vaut +2 pour un TP atteint et -1 pour un stop touché, par
    // construction ; la valeur n'est donc parlante que pour PERIME et
@@ -228,6 +247,8 @@ bool SwJournalWrite(const string outcomeToken, const string motive)
              SwJournalPrice(SwJournalEntry),
              SwJournalPrice(SwJournalStop),
              SwJournalPrice(SwJournalTakeProfit),
+             SwJournalPrice(SwJournalTakeProfit2),
+             SwJournalPrice(SwJournalTakeProfit3),
              DoubleToString(SwJournalAtr, _Digits),
              DoubleToString(SwJournalBeamAtr, 4),
              DoubleToString(SwJournalExtensionAtr, 4),
@@ -238,6 +259,7 @@ bool SwJournalWrite(const string outcomeToken, const string motive)
              SwJournalField(SwJournalDiv7),
              SwJournalField(SwJournalDiv14),
              outcomeToken,
+             IntegerToString(SwJournalMaxTargetReached),
              SwJournalPrice(exitPrice),
              realisedR,
              motive,

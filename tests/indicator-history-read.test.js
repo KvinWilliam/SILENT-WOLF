@@ -150,11 +150,27 @@ for (const path of [
   c.ReadIndicatorBuffer = realRead;
   c.result = 2;
   const targets = extract(source, "ContextTargetsAtSignal");
-  assert.match(targets, /tp1 = ContextTargetPrice\(entry, stop, direction, spreadPoints\);/);
-  assert.doesNotMatch(targets, /tp2/,
-    "a single 2R target is published; there is no second take profit");
+  // Trois cibles a 1R, 2R et 3R, calculees par le MEME appel parametre : une
+  // formule par cible aurait pu diverger.
+  for (const [name, multiple] of [["tp1", "1.0"], ["tp2", "2.0"], ["tp3", "3.0"]])
+    assert.match(targets, new RegExp(
+      `${name} = ContextTargetPrice\\(entry, stop, direction, spreadPoints, ${multiple.replace(".", "\\.")}\\);`));
+  // TOUT OU RIEN, ET DANS L'ORDRE. Les trois cibles echouent aujourd'hui
+  // ensemble, les memes entree, stop et pas de cotation les gouvernant : le
+  // controle de chacune est donc une GARDE, que le comportement seul ne peut
+  // pas distinguer. Elle est epinglee ici pour qu'une suppression se voie.
+  for (const name of ["tp1", "tp2", "tp3"])
+    assert.match(targets, new RegExp(`${name} == EMPTY_VALUE`),
+      `${name} absente doit faire echouer l'ensemble`);
+  for (const name of ["tp1", "tp2", "tp3"])
+    assert.match(targets, new RegExp(`!MathIsValidNumber\\(${name}\\)`));
+  // Sans le controle d'ordre, un pas de cotation plus large que R arrondirait
+  // deux cibles sur le meme tick.
+  assert.match(targets, /direction \* \(tp2 - tp1\) <= 0\.0/);
+  assert.match(targets, /direction \* \(tp3 - tp2\) <= 0\.0/);
+  assert.match(targets, /tp1 = EMPTY_VALUE;\n\s*tp2 = EMPTY_VALUE;\n\s*tp3 = EMPTY_VALUE;\n\s*return false;/);
   assert.doesNotMatch(targets, /iBarShift|CopyRates|PERIOD_D1|PERIOD_W1|PERIOD_MN1/,
-    "fixed 2R targets do not depend on higher-timeframe history");
+    "fixed R-multiple targets do not depend on higher-timeframe history");
   const contextFailure = extract(source, "ReportContextIssue")
     .replace("void ReportContextIssue(const string context)", "function ReportContextIssue(context)")
     .replace(/\bdatetime\s+/g, "let ");

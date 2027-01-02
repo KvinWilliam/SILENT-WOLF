@@ -65,12 +65,14 @@ function journal(shared) {
     // 1,20 : le risque vaut 0,05, donc 1,35 fait +2 R et 1,20 fait -1 R.
     LatestSignalExitPrice: 1.35,
     LatestSignalName: "Pin bar", LatestEntry1Price: 1.25, LatestStopPrice: 1.2,
-    LatestTakeProfit1: 1.35,
+    LatestTakeProfit1: 1.30, LatestTakeProfit2: 1.35, LatestTakeProfit3: 1.40,
+    LatestMaxTargetReached: 3,
     SwMarketStage: "HAUSSIER", SwLatestDiv7: "AUCUN", SwLatestDiv14: "HAUSSIER",
     // État interne du journal
     SwJournalHasPending: false, SwJournalSignalTime: 0, SwJournalDirection: 0,
     SwJournalPatternName: "", SwJournalEntry: 0, SwJournalStop: 0,
-    SwJournalTakeProfit: 0, SwJournalAtr: 0, SwJournalBeamAtr: 0,
+    SwJournalTakeProfit: 0, SwJournalTakeProfit2: 0, SwJournalTakeProfit3: 0,
+    SwJournalMaxTargetReached: 0, SwJournalAtr: 0, SwJournalBeamAtr: 0,
     SwJournalExtensionAtr: 0, SwJournalVwapAtr: 0, SwJournalOrder: "",
     SwJournalSlopes: "", SwJournalStage: "", SwJournalDiv7: "", SwJournalDiv14: "",
     SwJournalWriteFailed: false,
@@ -143,21 +145,27 @@ function journal(shared) {
 test("outcome tokens are stable ASCII, independent of the displayed labels", () => {
   const c = journal();
   assert.deepEqual([
-    "TP1 ATTEINT (FINAL)", "STOP TOUCHÉ", "ORDRE INTRABAR INCONNU", "PÉRIMÉ",
+    "TP3 ATTEINT (FINAL)", "TP1 ATTEINT", "TP2 ATTEINT",
+    "STOP TOUCHÉ", "ORDRE INTRABAR INCONNU", "PÉRIMÉ",
     "SORTIE CONTRAIRE", "ACTIF", "ACTIF (TP n/d)", "n/d (ASK)",
     "n/d (HISTORIQUE)", "n/d (STOP)", "--", "libellé inconnu",
   ].map(c.SwJournalOutcomeToken), [
-    "TP1_ATTEINT", "STOP_TOUCHE", "INTRABAR_INCONNU", "PERIME",
+    "TP3_ATTEINT", "TP1_JALON", "TP2_JALON",
+    "STOP_TOUCHE", "INTRABAR_INCONNU", "PERIME",
     "SORTIE_CONTRAIRE", "ACTIF", "ACTIF", "NON_RESOLU_ASK",
     "HISTORIQUE", "STOP_INVALIDE", "INDETERMINE", "INDETERMINE",
   ]);
   // Une issue finale ne changera plus. NON_RESOLU_ASK n'en est PAS une : une
   // vente non résolue peut encore devenir PERIME.
-  for (const token of ["TP1_ATTEINT", "STOP_TOUCHE", "INTRABAR_INCONNU", "PERIME",
+  for (const token of ["TP3_ATTEINT", "STOP_TOUCHE", "INTRABAR_INCONNU", "PERIME",
     "SORTIE_CONTRAIRE"])
     assert.equal(c.SwJournalOutcomeIsFinal(token), true, token);
-  for (const token of ["ACTIF", "NON_RESOLU_ASK", "HISTORIQUE", "STOP_INVALIDE",
-    "INDETERMINE"])
+  // LES JALONS N'EN SONT PAS : un signal au TP1 court encore, et peut finir
+  // au stop. Les tenir pour finals ecrirait son issue trop tot et, pire,
+  // bloquerait l'ecriture de l'issue reelle, la cle de deduplication etant
+  // posee sur l'heure du signal.
+  for (const token of ["ACTIF", "TP1_JALON", "TP2_JALON", "NON_RESOLU_ASK",
+    "HISTORIQUE", "STOP_INVALIDE", "INDETERMINE"])
     assert.equal(c.SwJournalOutcomeIsFinal(token), false, token);
 
   // Un « ; » dans une valeur décalerait toutes les colonnes suivantes.
@@ -188,17 +196,28 @@ test("a resolved outcome writes exactly one line, with a header once", () => {
   const c = journal();
   c.LatestSignalTime = 100;
   c.LatestSignalStatus = "ACTIF";
+  // Le jalon vaut ENCORE 0 a la capture : il ne grandira qu'ensuite. S'il
+  // etait fige ici, la ligne ecrirait 0 au lieu de 3.
+  c.LatestMaxTargetReached = 0;
   c.SwJournalUpdate();
-  c.LatestSignalStatus = "TP1 ATTEINT (FINAL)";
+  c.LatestSignalStatus = "TP3 ATTEINT (FINAL)";
+  c.LatestMaxTargetReached = 3;
   c.SwJournalUpdate();
   const rows = c.rows();
   assert.equal(rows.length, 2, "un en-tête puis une ligne");
   assert.equal(rows[0][0], "heure_signal");
   assert.equal(rows[0].length, rows[1].length,
     "autant de colonnes dans l'en-tête que dans les données");
-  assert.equal(rows[0].length, 23);
+  assert.equal(rows[0].length, 26);
   const line = Object.fromEntries(rows[0].map((name, i) => [name, rows[1][i]]));
-  assert.equal(line.issue, "TP1_ATTEINT");
+  assert.equal(line.issue, "TP3_ATTEINT");
+  // Trois prix de cible, et le jalon le plus haut franchi. Ce dernier est un
+  // FAIT distinct de l'issue : un signal peut avoir franchi TP1 puis toucher
+  // le stop, auquel cas l'issue dit STOP_TOUCHE et tp_atteint dit 1.
+  assert.equal(line.tp1, "1.30000");
+  assert.equal(line.tp2, "1.35000");
+  assert.equal(line.tp3, "1.40000");
+  assert.equal(line.tp_atteint, "3");
   assert.equal(line.motif, "issue_finale");
   assert.equal(line.sens, "ACHAT");
   assert.equal(line.symbole, "EURUSD");
@@ -237,6 +256,29 @@ test("a resolved outcome writes exactly one line, with a header once", () => {
   assert.equal(c.SwJournalPrice(c.EMPTY_VALUE), "");
   assert.equal(c.SwJournalPrice(Number.NaN), "");
   assert.equal(c.SwJournalPrice(1.5), "1.50000");
+});
+
+test("a milestone already crossed survives the stop that follows", () => {
+  // LE CAS QUI COMPTE POUR L'ANALYSE : TP1 franchi, puis le stop touche.
+  // L'issue est bien un stop et le R deduit vaut -1, parce que l'indicateur
+  // IGNORE la part sortie au TP1. tp_atteint conserve le fait, ce qui permet
+  // de recalculer le resultat sous n'importe quelle politique de sortie
+  // partielle. Confondre les deux surestimerait les pertes.
+  const c = journal();
+  c.LatestSignalTime = 100;
+  c.LatestSignalStatus = "TP1 ATTEINT";
+  c.LatestMaxTargetReached = 1;
+  c.SwJournalUpdate();
+  assert.equal(c.rows().length, 0, "un jalon n'ecrit rien : le signal court");
+  c.LatestSignalStatus = "STOP TOUCHÉ";
+  c.LatestSignalExitPrice = 1.19;
+  c.SwJournalUpdate();
+  const rows = c.rows();
+  assert.equal(rows.length, 2);
+  const line = Object.fromEntries(rows[0].map((name, i) => [name, rows[1][i]]));
+  assert.equal(line.issue, "STOP_TOUCHE");
+  assert.equal(line.tp_atteint, "1");
+  assert.equal(line.prix_sortie, "1.19000");
 });
 
 test("a superseded signal is not lost", () => {
@@ -279,7 +321,7 @@ test("a sell never resolves, and the journal says so rather than guessing", () =
 test("an unreadable confirmation bar is retried, never written half-empty", () => {
   const c = journal();
   c.LatestSignalTime = 100;
-  c.LatestSignalStatus = "TP1 ATTEINT (FINAL)";
+  c.LatestSignalStatus = "TP3 ATTEINT (FINAL)";
   c.gapsReadable = false;
   c.SwJournalUpdate();
   assert.equal(c.SwJournalHasPending, false);
@@ -325,7 +367,7 @@ test("the journal is off by default and never runs for internal readers", () => 
     const c = journal();
     Object.assign(c, off);
     c.LatestSignalTime = 100;
-    c.LatestSignalStatus = "TP1 ATTEINT (FINAL)";
+    c.LatestSignalStatus = "TP3 ATTEINT (FINAL)";
     c.SwJournalUpdate();
     c.SwJournalFlush();
     assert.deepEqual(c.rows(), [], `${label} : aucune écriture`);
@@ -440,7 +482,7 @@ test("a signal already closed is never journalled twice", () => {
   c.LatestSignalTime = 100;
   c.LatestSignalStatus = "ACTIF";
   c.SwJournalUpdate();
-  c.LatestSignalStatus = "TP1 ATTEINT (FINAL)";
+  c.LatestSignalStatus = "TP3 ATTEINT (FINAL)";
   c.SwJournalUpdate();
   assert.equal(c.rows().length, 2);
   assert.equal(shared.globals["SW.journal.EURUSD.H4"], 100,
@@ -451,7 +493,7 @@ test("a signal already closed is never journalled twice", () => {
   // dernier signal du graphique est toujours ce même signal, déjà résolu.
   const d = journal(shared);
   d.LatestSignalTime = 100;
-  d.LatestSignalStatus = "TP1 ATTEINT (FINAL)";
+  d.LatestSignalStatus = "TP3 ATTEINT (FINAL)";
   d.SwJournalUpdate();
   assert.equal(d.rows().length, 2, "aucune ligne de plus : le signal est déjà clos");
   assert.equal(d.SwJournalHasPending, false);
@@ -490,7 +532,7 @@ test("a signal still running at shutdown stays journallable", () => {
 
   const d = journal(shared);
   d.LatestSignalTime = 100;
-  d.LatestSignalStatus = "TP1 ATTEINT (FINAL)";
+  d.LatestSignalStatus = "TP3 ATTEINT (FINAL)";
   d.SwJournalUpdate();
   const rows = d.rows();
   assert.equal(rows.length, 3, "l'issue réelle est bien ajoutée après le redémarrage");
@@ -519,7 +561,7 @@ test("a superseded signal does not block the journal", () => {
   const d = journal();
   d.globalSetFails = true;
   d.LatestSignalTime = 300;
-  d.LatestSignalStatus = "TP1 ATTEINT (FINAL)";
+  d.LatestSignalStatus = "TP3 ATTEINT (FINAL)";
   d.SwJournalUpdate();
   assert.equal(d.rows().length, 2, "la ligne est écrite malgré tout");
   assert.equal(d.prints.length, 1);
@@ -532,7 +574,7 @@ test("a file that cannot be opened disables the journal once, with one trace", (
   c.LatestSignalTime = 100;
   c.LatestSignalStatus = "ACTIF";
   c.SwJournalUpdate();
-  c.LatestSignalStatus = "TP1 ATTEINT (FINAL)";
+  c.LatestSignalStatus = "TP3 ATTEINT (FINAL)";
   c.SwJournalUpdate();
   c.SwJournalUpdate();
   c.SwJournalUpdate();
@@ -545,7 +587,7 @@ test("a file that cannot be opened disables the journal once, with one trace", (
   const d = journal();
   d.seekFails = true;
   d.LatestSignalTime = 100;
-  d.LatestSignalStatus = "TP1 ATTEINT (FINAL)";
+  d.LatestSignalStatus = "TP3 ATTEINT (FINAL)";
   d.SwJournalUpdate();
   d.SwJournalUpdate();
   assert.equal(d.SwJournalWriteFailed, true);
@@ -560,8 +602,8 @@ test("a file that cannot be opened disables the journal once, with one trace", (
   e.SwJournalWriteFailed = true;
   e.SwJournalHasPending = true;
   e.SwJournalSignalTime = 100;
-  e.LatestSignalStatus = "TP1 ATTEINT (FINAL)";
-  assert.equal(e.SwJournalWrite("TP1_ATTEINT", "issue_finale"), false,
+  e.LatestSignalStatus = "TP3 ATTEINT (FINAL)";
+  assert.equal(e.SwJournalWrite("TP3_ATTEINT", "issue_finale"), false,
     "un journal en échec refuse d'écrire");
   e.SwJournalFlush();
   assert.equal(e.opens, 0, "et aucun appelant ne rouvre le fichier");

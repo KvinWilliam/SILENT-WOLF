@@ -200,8 +200,15 @@ bool ReplayPreviousSignalKnown = true;
 datetime EntryAlertArmedBarTime = 0;       // C-R1
 
 // C12: field indexes determine panel rows and colorization.
-const int FieldCount     = 12;
+const int FieldCount     = 14;
+// TROIS cibles : 1R, 2R et 3R. Le signal ne se clot qu'au TP3.
 double LatestTakeProfit1 = EMPTY_VALUE;
+double LatestTakeProfit2 = EMPTY_VALUE;
+double LatestTakeProfit3 = EMPTY_VALUE;
+// Jalon le plus haut franchi par le signal courant : 0 a 3. C'est un
+// FAIT distinct de l'issue : un signal peut avoir franchi TP1 puis
+// toucher le stop, et l'indicateur ignore quelle part en est sortie.
+int LatestMaxTargetReached = 0;
 ENUM_REJECTION_REASON CandidateRejection = REJECT_NONE;
 bool CandidatePatternFound = false;
 int RejectedByReason[8];
@@ -661,8 +668,10 @@ string SwForceIndexTradePlanTooltip()
           + " | Entrée de référence (clôture de la bougie de confirmation) : "
           + PriceText(LatestEntry1Price)
           + " | SL initial : " + PriceText(LatestStopPrice)
-          + " | TP indicatif à 2R : " + TakeProfitText()
-          + " | MONTANT TP MIN : estimation au volume minimum, hors commission et swap."
+          + " | TP indicatifs — 1R : " + TakeProfitText(LatestTakeProfit1)
+          + " | 2R : " + TakeProfitText(LatestTakeProfit2)
+          + " | 3R : " + TakeProfitText(LatestTakeProfit3)
+          + " | MONTANT TP1 MIN : estimation au volume minimum, hors commission et swap."
           + " | VWAP ancré sur : " + SwVwapAnchorText()
           + " | Les FI utilisent le volume de ticks.";
 }
@@ -2578,7 +2587,7 @@ double SwRiskDistance(const double entryPrice, const double stopPrice,
 }
 
 double ContextTargetPrice(const double entry, const double stop, const int direction,
-                          const long spreadPoints)
+                          const long spreadPoints, const double riskMultiple)
 {
    if(!MathIsValidNumber(entry) || !MathIsValidNumber(stop)
       || entry == EMPTY_VALUE || stop == EMPTY_VALUE
@@ -2590,13 +2599,15 @@ double ContextTargetPrice(const double entry, const double stop, const int direc
    if(!MathIsValidNumber(tickSize) || tickSize <= 0.0 || tickSize == EMPTY_VALUE)
       return EMPTY_VALUE;
 
+   if(!MathIsValidNumber(riskMultiple) || riskMultiple <= 0.0)
+      return EMPTY_VALUE;
    // R est la distance de risque telle que le panneau l'affiche, spread
    // compris quand l'option est active ET que le signal est un achat, seul cas
-   // ou le spread n'est pas deja dans le stop : le TP vaut donc toujours deux
-   // fois le RISQUE MIN affiche, quel que soit le sens. Arrondi vers
-   // l'exterieur pour atteindre au moins 2R quand 2R tombe entre deux ticks
-   // valides.
-   double distance = 2.0 * SwRiskDistance(entry, stop, direction, spreadPoints);
+   // ou le spread n'est pas deja dans le stop : chaque TP vaut donc exactement
+   // son multiple du RISQUE MIN affiche, quel que soit le sens. Arrondi vers
+   // l'exterieur pour atteindre AU MOINS ce multiple quand il tombe entre deux
+   // ticks valides.
+   double distance = riskMultiple * SwRiskDistance(entry, stop, direction, spreadPoints);
    double rawTarget = entry + direction * distance;
    double ticks = direction > 0 ? MathCeil(rawTarget / tickSize)
                                 : MathFloor(rawTarget / tickSize);
@@ -2607,13 +2618,33 @@ double ContextTargetPrice(const double entry, const double stop, const int direc
    return target;
 }
 
-// Cible unique à 2R, conformément au README : « Le statut du signal suit cette
-// cible unique. »
+// TROIS cibles à 1R, 2R et 3R. Le statut du signal suit la plus lointaine :
+// il ne se clot qu'au TP3, TP1 et TP2 étant des jalons. Tout ou rien : un TP3
+// sans TP2 franchirait des niveaux qui n'existent pas, donc les trois doivent
+// être calculables pour qu'on en retienne une seule.
 bool ContextTargetsAtSignal(const double entry, const double stop, const int direction,
-                            const long spreadPoints, double &tp1)
+                            const long spreadPoints,
+                            double &tp1, double &tp2, double &tp3)
 {
-   tp1 = ContextTargetPrice(entry, stop, direction, spreadPoints);
-   return tp1 != EMPTY_VALUE && MathIsValidNumber(tp1);
+   tp1 = ContextTargetPrice(entry, stop, direction, spreadPoints, 1.0);
+   tp2 = ContextTargetPrice(entry, stop, direction, spreadPoints, 2.0);
+   tp3 = ContextTargetPrice(entry, stop, direction, spreadPoints, 3.0);
+   // L'ORDRE EST EXIGE ICI, pas seulement constate dans SignalStatus : sans ce
+   // controle, un pas de cotation plus large que R ferait arrondir deux cibles
+   // sur le meme tick, et le panneau afficherait trois prix dont le statut
+   // n'en reconnaitrait qu'un. Mieux vaut n'en afficher aucun.
+   if(tp1 == EMPTY_VALUE || tp2 == EMPTY_VALUE || tp3 == EMPTY_VALUE
+      || !MathIsValidNumber(tp1) || !MathIsValidNumber(tp2)
+      || !MathIsValidNumber(tp3)
+      || direction * (tp2 - tp1) <= 0.0
+      || direction * (tp3 - tp2) <= 0.0)
+   {
+      tp1 = EMPTY_VALUE;
+      tp2 = EMPTY_VALUE;
+      tp3 = EMPTY_VALUE;
+      return false;
+   }
+   return true;
 }
 
 
@@ -3178,11 +3209,13 @@ int TableFieldForRow(const int row)
       case 5: return 3;   // ENTREE
       case 6: return 4;   // STOP
       case 7: return 5;   // RISQUE MIN
-      case 8: return 6;   // TP
-      case 9: return 7;   // MONTANT TP MIN
-      case 10: return 8;  // RSI
-      case 11: return 9;  // DIVERGENCE RSI
-      case 12: return 14; // LECTURE FI (MT5)
+      case 8: return 6;   // TP1 (1R)
+      case 9: return 10;  // TP2 (2R)
+      case 10: return 11; // TP3 (3R)
+      case 11: return 7;  // MONTANT TP1 MIN
+      case 12: return 8;  // RSI
+      case 13: return 9;  // DIVERGENCE RSI
+      case 14: return 14; // LECTURE FI (MT5)
    }
    return -1;
 }
@@ -3261,8 +3294,10 @@ string TableLabelCellText(const int field)
    if(field == 3) return "ENTREE";
    if(field == 4) return "STOP";
    if(field == 5) return InpIncludeSpreadInRisk ? "RISQUE MIN (spread)" : "RISQUE MIN";
-   if(field == 6) return "TP";
-   if(field == 7) return "MONTANT TP MIN";
+   if(field == 6) return "TP1 (1R)";
+   if(field == 10) return "TP2 (2R)";
+   if(field == 11) return "TP3 (3R)";
+   if(field == 7) return "MONTANT TP1 MIN";
    if(field == 8) return "RSI " + SwTimeframeName();
    if(field == 9) return "DIVERGENCE RSI";
    if(field == 13) return "LECTURE ELDER RAY";
@@ -3406,9 +3441,8 @@ string RiskText(const double risk)
    return currency == "" ? text : text + " " + currency;
 }
 
-string TakeProfitText()
+string TakeProfitText(const double target)
 {
-   double target = LatestTakeProfit1;
    if(target == EMPTY_VALUE
       || !MathIsValidNumber(target) || LatestStopPrice == EMPTY_VALUE
       || !MathIsValidNumber(LatestStopPrice)
@@ -3427,18 +3461,20 @@ string TakeProfitText()
 // HISTORIQUES, qui écraserait la valeur du dernier signal sans que rien ne le
 // signale. Chaque appelant reçoit donc la valeur de SON signal.
 string SignalStatus(const int signalIndex, const int direction, const double entry,
-                    const double stop, const double tp1,
+                    const double stop, const double tp1, const double tp2,
+                    const double tp3,
                     const double &high[], const double &low[], const double &close[],
-                    double &exitPrice)
+                    double &exitPrice, int &maxReached)
 {
    exitPrice = EMPTY_VALUE;
+   maxReached = 0;
    if(signalIndex < 1) return "--";
    if(stop == EMPTY_VALUE || !MathIsValidNumber(stop)
       || !MathIsValidNumber(entry) || direction * (entry - stop) <= 0.0)
       return "n/d (STOP)";
    int maxSignalAgeBars = EffectiveMaxSignalAgeBars();
    // Bid OHLC and candle spread cannot reconstruct the intrabar Ask path : ni
-   // le stop ni le TP d'une VENTE ne sont décidables à partir d'un graphique
+   // le stop ni les TP d'une VENTE ne sont décidables à partir d'un graphique
    // Bid. L'EXPIRATION PAR AGE, elle, ne depend que d'un compte de bougies :
    // elle vaut pour les deux sens. Sans elle, une vente ne quittait jamais
    // « n/d (ASK) », statut que SignalCanBeTracked tient pour suivable :
@@ -3452,8 +3488,22 @@ string SignalStatus(const int signalIndex, const int direction, const double ent
          return "PÉRIMÉ";
       return "n/d (ASK)";
    }
-   bool hasTp1 = tp1 != EMPTY_VALUE && MathIsValidNumber(tp1)
-                 && direction * (tp1 - entry) > 0.0;
+   // Les trois cibles doivent être VALIDES ET ORDONNÉES. Une cible manquante
+   // arrête le comptage : un TP3 sans TP2 n'a pas de sens, et accepter un trou
+   // ferait franchir « TP3 » à un signal qui n'a jamais touché TP2.
+   double targets[3];
+   targets[0] = tp1;
+   targets[1] = tp2;
+   targets[2] = tp3;
+   int levels = 0;
+   for(int i = 0; i < 3; ++i)
+   {
+      if(targets[i] == EMPTY_VALUE || !MathIsValidNumber(targets[i])
+         || direction * (targets[i] - entry) <= 0.0
+         || (i > 0 && direction * (targets[i] - targets[i - 1]) <= 0.0))
+         break;
+      ++levels;
+   }
    for(int bar = signalIndex - 1; bar >= 0; --bar)
    {
       int age = signalIndex - bar - (bar == 0 ? 1 : 0);
@@ -3469,30 +3519,50 @@ string SignalStatus(const int signalIndex, const int direction, const double ent
          return "PÉRIMÉ";
       }
       bool stopTouched = direction > 0 ? low[bar] <= stop : high[bar] >= stop;
-      bool tp1Touched = hasTp1 && (direction > 0 ? high[bar] >= tp1 : low[bar] <= tp1);
-      // exitPrice reste EMPTY_VALUE : l'ordre des deux touches n'est pas
-      // décidable à partir des OHLC, donc le R réalisé non plus. Il est borné
-      // par les colonnes `stop` et `tp` du journal, rien de plus.
-      if(stopTouched && tp1Touched)
+      // Combien de cibles cette bougie franchit-elle, au-delà de ce qui
+      // l'était déjà ? Les cibles étant ordonnées, franchir la n-ième implique
+      // avoir franchi les précédentes.
+      int barReached = maxReached;
+      while(barReached < levels
+            && (direction > 0 ? high[bar] >= targets[barReached]
+                              : low[bar] <= targets[barReached]))
+         ++barReached;
+      if(stopTouched && barReached > maxReached)
+      {
+         // exitPrice reste EMPTY_VALUE : l'ordre des deux touches n'est pas
+         // décidable à partir des OHLC, donc le R réalisé non plus. maxReached
+         // retient tout de même le niveau touché sur cette bougie : c'est un
+         // fait, même si sa CHRONOLOGIE par rapport au stop ne l'est pas.
+         maxReached = barReached;
          return "ORDRE INTRABAR INCONNU";
+      }
       if(stopTouched)
       {
          exitPrice = stop;
          return "STOP TOUCHÉ";
       }
-      if(tp1Touched)
+      maxReached = barReached;
+      // Le signal ne se clot QU'AU TP3 : TP1 et TP2 sont des jalons. Un signal
+      // qui les a franchis court encore, et peut encore toucher le stop — ce
+      // que maxReached conserve pour le journal, puisque l'indicateur ignore
+      // quelle part est sortie à chaque jalon.
+      if(maxReached >= 3)
       {
-         exitPrice = tp1;
-         return "TP1 ATTEINT (FINAL)";
+         exitPrice = targets[2];
+         return "TP3 ATTEINT (FINAL)";
       }
    }
-   if(!hasTp1) return "ACTIF (TP n/d)";
+   if(levels == 0) return "ACTIF (TP n/d)";
+   if(maxReached == 1) return "TP1 ATTEINT";
+   if(maxReached == 2) return "TP2 ATTEINT";
    return "ACTIF";
 }
 
 bool SignalIsActive(const string status)
 {
-   return status == "ACTIF" || status == "ACTIF (TP n/d)";
+   // TP1 et TP2 sont des jalons, pas des sorties : le signal court encore.
+   return status == "ACTIF" || status == "ACTIF (TP n/d)"
+          || status == "TP1 ATTEINT" || status == "TP2 ATTEINT";
 }
 
 bool SignalCanBeTracked(const string status)
@@ -3608,7 +3678,9 @@ string TableCellText(const int row, const int column)
    if(field == 3) return PriceText(LatestEntry1Price);
    if(field == 4) return PriceText(LatestStopPrice);
    if(field == 5) return RiskText(LatestEntry1Risk);
-   if(field == 6) return TakeProfitText();
+   if(field == 6) return TakeProfitText(LatestTakeProfit1);
+   if(field == 10) return TakeProfitText(LatestTakeProfit2);
+   if(field == 11) return TakeProfitText(LatestTakeProfit3);
    if(field == 7) return RiskText(LatestTakeProfitAmount);
    if(field == 8) return SwLatestRsi;
    return "";
@@ -4596,9 +4668,12 @@ int OnCalculate(const int rates_total, const int prev_calculated,
               && LatestSignalStatus != "n/d (HISTORIQUE)")
       {
          double refreshedExit = EMPTY_VALUE;
+         int refreshedReached = 0;
          string status = SignalStatus(shift, LatestSignalDirection, LatestEntry1Price,
-                                      LatestStopPrice, LatestTakeProfit1, high, low,
-                                      close, refreshedExit);
+                                      LatestStopPrice, LatestTakeProfit1,
+                                      LatestTakeProfit2, LatestTakeProfit3, high, low,
+                                      close, refreshedExit, refreshedReached);
+         LatestMaxTargetReached = refreshedReached;
          // Assigné même quand le statut ne change pas : la valeur décrit
          // toujours le même signal, et l'oublier laisserait un prix périmé.
          LatestSignalExitPrice = refreshedExit;
@@ -4647,6 +4722,8 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    double previousRisk = LatestEntry1Risk;
    double previousStop = LatestStopPrice;
    double previousTakeProfit1 = LatestTakeProfit1;
+   double previousTakeProfit2 = LatestTakeProfit2;
+   double previousTakeProfit3 = LatestTakeProfit3;
 
    if(fullRecalculation)
    {
@@ -4711,6 +4788,9 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    LatestPatternOffset = 1;
    LatestStopPrice = EMPTY_VALUE;
    LatestTakeProfit1 = EMPTY_VALUE;
+   LatestTakeProfit2 = EMPTY_VALUE;
+   LatestTakeProfit3 = EMPTY_VALUE;
+   LatestMaxTargetReached = 0;
    LatestTakeProfitAmount = EMPTY_VALUE;
    int latestSignalIndex = -1;
    if(fullRecalculation)
@@ -4828,15 +4908,20 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       if(trackCandidate || initializeCandidate)
       {
          double candidateTp1 = EMPTY_VALUE;
+         double candidateTp2 = EMPTY_VALUE;
+         double candidateTp3 = EMPTY_VALUE;
          bool targetsReady = ContextTargetsAtSignal(entry1, stopPrice, direction,
                                                     SwBarSpreadPoints(spread, i, rates_total),
-                                                    candidateTp1);
-         // Valeur jetable : ce signal n'est pas celui que le journal suit.
+                                                    candidateTp1, candidateTp2,
+                                                    candidateTp3);
+         // Valeurs jetables : ce signal n'est pas celui que le journal suit.
          double candidateExit = EMPTY_VALUE;
+         int candidateReached = 0;
          string candidateStatus = targetsReady
                                   ? SignalStatus(i, direction, entry1, stopPrice,
-                                                 candidateTp1, high, low, close,
-                                                 candidateExit)
+                                                 candidateTp1, candidateTp2,
+                                                 candidateTp3, high, low, close,
+                                                 candidateExit, candidateReached)
                                   : "n/d (HISTORIQUE)";
          if(trackCandidate)
          {
@@ -4906,6 +4991,8 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       LatestEntry1Risk = previousRisk;
       LatestStopPrice = previousStop;
       LatestTakeProfit1 = previousTakeProfit1;
+      LatestTakeProfit2 = previousTakeProfit2;
+      LatestTakeProfit3 = previousTakeProfit3;
    }
    if(latestSignalIndex >= 1)
    {
@@ -4913,17 +5000,23 @@ int OnCalculate(const int rates_total, const int prev_calculated,
                                                 LatestSignalDirection,
                                                 SwBarSpreadPoints(spread, latestSignalIndex,
                                                                   rates_total),
-                                                LatestTakeProfit1);
+                                                LatestTakeProfit1, LatestTakeProfit2,
+                                                LatestTakeProfit3);
+      // Montant estimé au TP1, la première cible atteinte. Les deux autres en
+      // découlent : le montant est proportionnel à la distance, donc TP2 vaut le
+      // double et TP3 le triple, au tick d'arrondi près.
       LatestTakeProfitAmount = targetsReady && !InpInternalBufferOnly
                                ? EstimateProfit(LatestEntry1Price, LatestTakeProfit1,
                                                 LatestSignalDirection)
                                : EMPTY_VALUE;
       LatestSignalExitPrice = EMPTY_VALUE;
+      LatestMaxTargetReached = 0;
       LatestSignalStatus = targetsReady
                            ? SignalStatus(latestSignalIndex, LatestSignalDirection,
                                           LatestEntry1Price, LatestStopPrice,
-                                          LatestTakeProfit1, high, low, close,
-                                          LatestSignalExitPrice)
+                                          LatestTakeProfit1, LatestTakeProfit2,
+                                          LatestTakeProfit3, high, low, close,
+                                          LatestSignalExitPrice, LatestMaxTargetReached)
                            : "n/d (HISTORIQUE)";
       if(SignalCanBeTracked(LatestSignalStatus))
       {
