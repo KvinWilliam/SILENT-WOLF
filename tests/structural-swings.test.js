@@ -49,6 +49,7 @@ for (const path of [
     ArrayInitialize: (a, value) => a.fill(value),
     ArraySize: a => a.length, Print: () => {}, PrintFormat: () => {},
     TimeLocal: () => 0, SwHistoryWarningAt: 0, SwHistoryWarned: false,
+    SwUsableHistoryCachedRates: 0, SwUsableHistoryCachedLimit: 0,
     TimeToString: value => String(value), DoubleToString: value => String(value),
     _Digits: 2, TIME_DATE: 1, TIME_MINUTES: 2,
     ReportDataIssue: m => ctx.issues.push(m), issues: [],
@@ -62,6 +63,14 @@ for (const path of [
     .replace(/\b(?:int|double|datetime|bool)\s+/g, "let "), ctx);
   vm.runInContext(translate(extract(source, "BuildStructuralSwings")) + "\n" +
     translate(direction), ctx);
+  // OnCalculate remet SwUsableHistoryCachedRates a zero au debut de chaque
+  // passe ; le harnais fait de meme, sinon la memorisation du balayage de
+  // validite traverserait les scenarios, ce que la production ne fait jamais.
+  const build = ctx.BuildStructuralSwings;
+  ctx.BuildStructuralSwings = (...args) => {
+    ctx.SwUsableHistoryCachedRates = 0;
+    return build(...args);
+  };
   return ctx;
   }
   const ctx = makeContext();
@@ -388,4 +397,58 @@ for (const path of [
     "delayed visual events are not published to internal reader instances");
   assert.match(source, /LatestDelayedName = delayedName;\n\s*break;/,
     "only the most recent delayed structure is kept, so the scan stops there");
+
+  // --- Memorisation du balayage de validite de l'historique -------------
+  // BuildSessionVwap et BuildStructuralSwings balayaient tout l'historique
+  // chacun de leur cote, deux fois par bougie nouvelle. Le balayage est
+  // desormais memorise pour la passe en cours, et OnCalculate remet le cache
+  // a zero au debut de chaque passe : c'est cette remise a zero qui rend la
+  // memorisation sure, donc elle est verifiee dans la source elle-meme.
+  {
+    const memo = makeContext();
+    const n = 12;
+    const time = Array.from({ length: n }, (_, i) => 100 + n - i);
+    const h = Array.from({ length: n }, () => 10);
+    const l = Array.from({ length: n }, () => 8);
+    const c = Array.from({ length: n }, () => 9);
+
+    assert.equal(memo.SwUsableHistoryLimit(n, time, h, l, c), n,
+      "un historique entierement valide n'est pas borne");
+    assert.equal(memo.SwUsableHistoryCachedRates, n, "le resultat est memorise");
+    assert.equal(memo.SwUsableHistoryCachedLimit, n);
+
+    // Meme passe, meme rates_total : le second appelant reutilise le resultat
+    // sans rebalayer. On le prouve en corrompant la serie sans remettre le
+    // cache a zero : la valeur memorisee est rendue telle quelle.
+    l[3] = -1;
+    assert.equal(memo.SwUsableHistoryLimit(n, time, h, l, c), n,
+      "dans une meme passe, le balayage n'est pas refait");
+
+    // Nouvelle passe : le balayage reprend et voit la bougie invalide.
+    memo.SwUsableHistoryCachedRates = 0;
+    assert.equal(memo.SwUsableHistoryLimit(n, time, h, l, c), 3,
+      "apres remise a zero, la bougie invalide borne l'historique");
+    assert.equal(memo.SwUsableHistoryCachedLimit, 3);
+
+    // Un nombre de bougies different ne peut jamais lire le cache, meme sans
+    // remise a zero : la cle porte sur rates_total. On le prouve avec une
+    // valeur memorisee qui differe du balayage reel.
+    memo.SwUsableHistoryCachedRates = 0;
+    l[3] = 8;
+    assert.equal(memo.SwUsableHistoryLimit(n, time, h, l, c), n);
+    assert.equal(memo.SwUsableHistoryCachedLimit, n, "cache : borne 12 sur 12 bougies");
+    l[3] = -1;
+    assert.equal(memo.SwUsableHistoryLimit(6, time, h, l, c), 3,
+      "un rates_total different rebalaye au lieu de rendre la borne memorisee");
+    memo.SwUsableHistoryCachedRates = 0;
+    l[3] = 8;
+    assert.equal(memo.SwUsableHistoryLimit(n, time, h, l, c), n,
+      "une serie redevenue valide n'est plus bornee");
+  }
+  assert.match(source,
+    /ArraySetAsSeries\(spread, true\);\n(?:\s*\/\/[^\n]*\n)*\s*SwUsableHistoryCachedRates = 0;/,
+    "OnCalculate remet la borne d'historique a zero au debut de chaque passe");
+  assert.match(extract(source, "SwUsableHistoryLimit"),
+    /if\(rates_total > 0 && SwUsableHistoryCachedRates == rates_total\)\n\s*return SwUsableHistoryCachedLimit;/,
+    "le balayage lit le cache avant de parcourir l'historique");
 }

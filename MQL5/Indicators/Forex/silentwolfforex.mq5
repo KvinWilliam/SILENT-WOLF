@@ -1535,9 +1535,24 @@ bool FindPattern(const int i, const int rates_total,
 // d'extrême » du port ZigZag, donc un instrument capable de coter zéro ou un
 // prix négatif n'est pas pris en charge par cette structure, et une lecture à
 // 0.0 reste par ailleurs le garde-fou contre un tampon non calcule.
+// Ce balayage est identique pour BuildSessionVwap et BuildStructuralSwings :
+// dans une meme passe d'OnCalculate, les deux recoivent exactement les memes
+// tableaux time[], high[], low[] et close[]. Il tournait pourtant DEUX fois
+// par bougie nouvelle, chaque fois sur TOUT l'historique, les deux caches de
+// serie etant alors invalides (time[1] a change). Le resultat est desormais
+// memorise, et OnCalculate remet SwUsableHistoryCachedRates a zero au debut
+// de chaque passe : c'est cette remise a zero qui rend la memorisation sure,
+// pas la cle. Sans elle, un historique corrige par le courtier - prix revise
+// sans qu'aucun horodatage bouge - reutiliserait une borne obsolete, donc
+// exactement le cas que ce balayage existe pour detecter.
+int SwUsableHistoryCachedRates = 0;
+int SwUsableHistoryCachedLimit = 0;
+
 int SwUsableHistoryLimit(const int rates_total, const datetime &time[],
                          const double &high[], const double &low[], const double &close[])
 {
+   if(rates_total > 0 && SwUsableHistoryCachedRates == rates_total)
+      return SwUsableHistoryCachedLimit;
    for(int bar = 1; bar < rates_total; ++bar)
       if(time[bar] <= 0 || !MathIsValidNumber(high[bar]) || !MathIsValidNumber(low[bar])
          || !MathIsValidNumber(close[bar]) || high[bar] == EMPTY_VALUE
@@ -1560,8 +1575,12 @@ int SwUsableHistoryLimit(const int rates_total, const datetime &time[],
                         DoubleToString(high[bar], _Digits), DoubleToString(low[bar], _Digits),
                         DoubleToString(close[bar], _Digits), bar - 1);
          }
+         SwUsableHistoryCachedRates = rates_total;
+         SwUsableHistoryCachedLimit = bar;
          return bar;
       }
+   SwUsableHistoryCachedRates = rates_total;
+   SwUsableHistoryCachedLimit = rates_total;
    return rates_total;
 }
 
@@ -3921,6 +3940,8 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    // la bougie la plus ancienne, et SwBarSpreadPoints lirait une autre bougie
    // que celle demandee. tick_volume[] et volume[] ne sont pas utilises ici.
    ArraySetAsSeries(spread, true);
+   // Nouvelle passe : la borne d'historique exploitable doit etre rebalayee.
+   SwUsableHistoryCachedRates = 0;
    if(!SwSupportsSignals())
    {
       if(prev_calculated == 0)
@@ -4705,20 +4726,34 @@ bool DrawTradingSessions(const bool currentOnly = false)
 {
    int days = currentOnly ? MathMin(DaysToShow, 2) : DaysToShow;
    bool ok = currentOnly || PruneTradingSessions();
+   // Borne de figement des séances, utilisée seulement entre deux bougies M5.
+   // Ce chemin n'est emprunté que lorsque m5Bar == LastSessionDrawBar, c'est-à-dire
+   // après un redessin COMPLET réussi pour la bougie M5 en cours : toute séance
+   // terminée avant l'ouverture de cette bougie y a donc déjà été tracée avec ses
+   // extrêmes définitifs (t2c valait t2), et plus rien ne peut les changer. Zero
+   // désactive tout saut : le redessin complet mesure toujours tout.
+   datetime finalizedBefore = 0;
+   if(currentOnly)
+   {
+      datetime m5Bar = iTime(_Symbol, PERIOD_M5, 0);
+      if(m5Bar > 0)
+         finalizedBefore = m5Bar;
+   }
    if(ShowAsia)
-      ok = DrawTradingSession("Asie", AsiaStart, AsiaEnd, AsiaColor, days) && ok;
+      ok = DrawTradingSession("Asie", AsiaStart, AsiaEnd, AsiaColor, days, finalizedBefore) && ok;
    if(ShowFrankfurt)
-      ok = DrawTradingSession("Francfort", FrankfurtStart, FrankfurtEnd, FrankfurtColor, days) && ok;
+      ok = DrawTradingSession("Francfort", FrankfurtStart, FrankfurtEnd, FrankfurtColor, days, finalizedBefore) && ok;
    if(ShowLondon)
-      ok = DrawTradingSession("Londres", LondonStart, LondonEnd, LondonColor, days) && ok;
+      ok = DrawTradingSession("Londres", LondonStart, LondonEnd, LondonColor, days, finalizedBefore) && ok;
    if(ShowNewYork)
-      ok = DrawTradingSession("New York", NewYorkStart, NewYorkEnd, NewYorkColor, days) && ok;
+      ok = DrawTradingSession("New York", NewYorkStart, NewYorkEnd, NewYorkColor, days, finalizedBefore) && ok;
    ChartRedraw();
    return ok;
 }
 
 bool DrawTradingSession(const string name, const int startH, const int endH,
-                        const color sessionColor, const int days)
+                        const color sessionColor, const int days,
+                        const datetime finalizedBefore)
 {
    datetime now = TimeCurrent();
    datetime base = now - (now % 86400);
@@ -4745,6 +4780,19 @@ bool DrawTradingSession(const string name, const int startH, const int endH,
          continue;
 
       datetime t2c = (t2 > now) ? now : t2;
+      string id = SessionObjectPrefix + name + "_" + TimeToString(t1, TIME_DATE);
+      // Une séance déjà tracée et terminée avant l'ouverture de la bougie M5 en
+      // cours est figée : relire son historique M5 et réécrire ses propriétés
+      // toutes les cinq secondes ne changeait aucune valeur, et ce temps est
+      // pris sur le calcul des signaux. L'étiquette est exigée elle aussi,
+      // sinon une séance dont seul le rectangle existe ne serait jamais
+      // complétée. Le redessin complet de chaque nouvelle bougie M5 remesure
+      // de toute façon toutes les séances : une correction d'historique par le
+      // courtier est reprise au plus tard à la bougie M5 suivante, au lieu de
+      // l'être dans les cinq secondes.
+      if(finalizedBefore > 0 && t2 <= finalizedBefore && ObjectFind(0, id) >= 0
+         && (!ShowLabels || ObjectFind(0, id + "_lbl") >= 0))
+         continue;
       double hi[], lo[];
       int n = CopyHigh(_Symbol, PERIOD_M5, t1, t2c, hi);
       if(n <= 0 || CopyLow(_Symbol, PERIOD_M5, t1, t2c, lo) != n)
@@ -4756,7 +4804,6 @@ bool DrawTradingSession(const string name, const int startH, const int endH,
 
       double top = hi[ArrayMaximum(hi)];
       double bot = lo[ArrayMinimum(lo)];
-      string id = SessionObjectPrefix + name + "_" + TimeToString(t1, TIME_DATE);
       if(ObjectFind(0, id) < 0 && !ObjectCreate(0, id, OBJ_RECTANGLE, 0, t1, top, t2, bot))
       {
          Print("Impossible de créer le rectangle de session ", id, ": erreur ", GetLastError());

@@ -1511,9 +1511,24 @@ bool FindPattern(const int i, const int rates_total,
 // d'extrême » du port ZigZag, donc un instrument capable de coter zéro ou un
 // prix négatif n'est pas pris en charge par cette structure, et une lecture à
 // 0.0 reste par ailleurs le garde-fou contre un tampon non calcule.
+// Ce balayage est identique pour BuildSessionVwap et BuildStructuralSwings :
+// dans une meme passe d'OnCalculate, les deux recoivent exactement les memes
+// tableaux time[], high[], low[] et close[]. Il tournait pourtant DEUX fois
+// par bougie nouvelle, chaque fois sur TOUT l'historique, les deux caches de
+// serie etant alors invalides (time[1] a change). Le resultat est desormais
+// memorise, et OnCalculate remet SwUsableHistoryCachedRates a zero au debut
+// de chaque passe : c'est cette remise a zero qui rend la memorisation sure,
+// pas la cle. Sans elle, un historique corrige par le courtier - prix revise
+// sans qu'aucun horodatage bouge - reutiliserait une borne obsolete, donc
+// exactement le cas que ce balayage existe pour detecter.
+int SwUsableHistoryCachedRates = 0;
+int SwUsableHistoryCachedLimit = 0;
+
 int SwUsableHistoryLimit(const int rates_total, const datetime &time[],
                          const double &high[], const double &low[], const double &close[])
 {
+   if(rates_total > 0 && SwUsableHistoryCachedRates == rates_total)
+      return SwUsableHistoryCachedLimit;
    for(int bar = 1; bar < rates_total; ++bar)
       if(time[bar] <= 0 || !MathIsValidNumber(high[bar]) || !MathIsValidNumber(low[bar])
          || !MathIsValidNumber(close[bar]) || high[bar] == EMPTY_VALUE
@@ -1536,8 +1551,12 @@ int SwUsableHistoryLimit(const int rates_total, const datetime &time[],
                         DoubleToString(high[bar], _Digits), DoubleToString(low[bar], _Digits),
                         DoubleToString(close[bar], _Digits), bar - 1);
          }
+         SwUsableHistoryCachedRates = rates_total;
+         SwUsableHistoryCachedLimit = bar;
          return bar;
       }
+   SwUsableHistoryCachedRates = rates_total;
+   SwUsableHistoryCachedLimit = rates_total;
    return rates_total;
 }
 
@@ -3876,6 +3895,8 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    // la bougie la plus ancienne, et SwBarSpreadPoints lirait une autre bougie
    // que celle demandee. tick_volume[] et volume[] ne sont pas utilises ici.
    ArraySetAsSeries(spread, true);
+   // Nouvelle passe : la borne d'historique exploitable doit etre rebalayee.
+   SwUsableHistoryCachedRates = 0;
    if(!SwSupportsSignals())
    {
       if(prev_calculated == 0)

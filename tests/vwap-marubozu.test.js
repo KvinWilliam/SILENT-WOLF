@@ -89,6 +89,7 @@ function vwapContext(source) {
     ReportDataIssue: context => c.issues.push(context),
     PrintFormat: (...args) => c.prints.push(args),
     TimeLocal: () => 0, SwHistoryWarningAt: 0, SwHistoryWarned: false,
+    SwUsableHistoryCachedRates: 0, SwUsableHistoryCachedLimit: 0,
     TimeToString: value => String(value), DoubleToString: value => String(value),
     _Digits: 2, TIME_DATE: 1, TIME_MINUTES: 2,
     ArraySize: value => value.length,
@@ -97,6 +98,14 @@ function vwapContext(source) {
   };
   vm.createContext(c);
   vm.runInContext(code, c);
+  // OnCalculate remet SwUsableHistoryCachedRates a zero au debut de chaque
+  // passe ; le harnais fait de meme, sinon la memorisation du balayage de
+  // validite traverserait les scenarios.
+  const build = c.BuildSessionVwap;
+  c.BuildSessionVwap = (...args) => {
+    c.SwUsableHistoryCachedRates = 0;
+    return build(...args);
+  };
   return c;
 }
 
