@@ -32,6 +32,8 @@ function translate(code) {
           .replace(/\[\]/g, "") + ")")
     .replace(/\b(?:bool|string|int|double|long|datetime)\s+/g, "let ")
     .replace(/StringToUpper\((\w+)\);/g, "$1 = $1.toUpperCase();")
+    // `double &exitPrice` sort par référence en MQL5 ; en JS, par un objet.
+    .replace(/\bexitPrice = /g, "exitPrice.value = ")
     .replace(/\((?:int|double|long)\)/g, "")
     .replace(/FindConfirmedSignal\(bar,[\s\S]*?patternName, stop\)/,
       "((exitDirection = exits[bar] || 0), exitDirection !== 0)");
@@ -87,6 +89,8 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     SignalCanBeTracked: status => status === "ACTIF" || status === "ACTIF (TP n/d)"
       || status === "n/d (ASK)",
     HasOppositeExit: index => !!exits[index],
+    // Lu par la branche SORTIE CONTRAIRE de la boucle de sélection.
+    OppositeExitPrice: Infinity,
   };
   vm.createContext(context);
   vm.runInContext(translate(extract(source, "SignalEntryPrice")), context);
@@ -105,6 +109,7 @@ function runSelection(source, candidates, statuses, previousShift = -1, exits = 
     let previousTakeProfit1 = target1;
     let LatestSignalName = "", LatestPatternLength = 0, LatestPatternOffset = 1;
     let LatestSignalStatus = "--";
+    let LatestSignalExitPrice = EMPTY_VALUE;
     let CandidateRejection = 0, CandidatePatternFound = false, fullRecalculation = false;
     let scanOldestIndex = searchOldestIndex;
     ${selection}
@@ -268,6 +273,7 @@ for (const path of paths) {
     exits: {},
     OppositeExitSignalTime: 0, OppositeExitSignalDirection: 0,
     OppositeExitScannedBar: 0, OppositeExitFound: false,
+    OppositeExitPrice: Infinity,
   };
   vm.createContext(context);
   vm.runInContext(bodies.map(translate).join("\n"), context);
@@ -433,13 +439,31 @@ for (const path of paths) {
   assert.equal(context.EstimateProfit(100, 100.2, 1), Infinity,
     "unavailable minimum volume is shown as n/d");
 
-  const status = (high, low, index = 1) =>
-    context.SignalStatus(index, 1, 100, 90, context.target1, high, low);
+  // Le prix de sortie accompagne désormais le statut : c'est lui qui rend le R
+  // réalisé calculable pour PERIME et SORTIE CONTRAIRE, les deux issues dont il
+  // ne l'était pas. `close` vaut 101 partout sauf mention contraire.
+  const resolve = (high, low, index = 1, close = null) => {
+    const out = { value: context.EMPTY_VALUE };
+    const closes = close === null ? high.map(() => 101) : close;
+    const text = context.SignalStatus(index, 1, 100, 90, context.target1,
+      high, low, closes, out);
+    return { status: text, exit: out.value };
+  };
+  const status = (high, low, index = 1) => resolve(high, low, index).status;
   assert.equal(status([105], [95]), "ACTIF");
   assert.equal(status([110], [95]), "TP1 ATTEINT (FINAL)",
     "the single 2R target closes the theoretical follow-up as soon as it is touched");
   assert.equal(status([105], [90]), "STOP TOUCHÉ");
   assert.equal(status([110], [90]), "ORDRE INTRABAR INCONNU");
+
+  // Le prix de sortie est le NIVEAU TOUCHÉ pour un TP ou un stop, et reste
+  // indéterminé quand l'ordre des deux touches ne l'est pas.
+  assert.equal(resolve([110], [95]).exit, 110, "TP atteint : sortie au TP");
+  assert.equal(resolve([105], [90]).exit, 90, "stop touché : sortie au stop");
+  assert.equal(resolve([110], [90]).exit, context.EMPTY_VALUE,
+    "ordre intrabar inconnu : aucun prix de sortie, donc aucun R");
+  assert.equal(resolve([105], [95]).exit, context.EMPTY_VALUE,
+    "signal encore actif : pas encore de sortie");
   assert.equal(context.SignalIsActive("ACTIF"), true);
   assert.equal(context.SignalIsActive("TP1 ATTEINT (FINAL)"), false,
     "a reached target ends the signal, it does not keep it active");
@@ -455,10 +479,22 @@ for (const path of paths) {
   context.maxAge = 1;
   assert.equal(status([105, 105], [95, 95], 2), "ACTIF");
   assert.equal(status([105, 105, 105], [95, 95, 95], 3), "PÉRIMÉ");
+  // PÉRIMÉ : la sortie est la CLÔTURE de la bougie où la limite est dépassée.
+  // La boucle descend de l'indice 2 vers 0 ; avec maxAge = 1, elle s'arrête au
+  // premier âge supérieur à 1, soit l'indice 1.
+  assert.equal(resolve([105, 105, 105], [95, 95, 95], 3, [103, 102, 101]).exit, 102,
+    "expiration : sortie à la clôture de la bougie qui dépasse la limite");
   context.target1 = 90;
-  assert.equal(context.SignalStatus(1, -1, 100, 110, 90, [105], [90]), "n/d (ASK)");
-  assert.equal(context.SignalStatus(1, -1, 100, 110, 90, [110], [70]), "n/d (ASK)");
-  assert.equal(context.SignalStatus(1, -1, 100, 110, 90, [105], [95]), "n/d (ASK)");
+  const sell = (high, low) => {
+    const out = { value: context.EMPTY_VALUE };
+    const text = context.SignalStatus(1, -1, 100, 110, 90, high, low, [101], out);
+    // Aucune vente n'est résolue : aucune n'a donc de prix de sortie.
+    assert.equal(out.value, context.EMPTY_VALUE);
+    return text;
+  };
+  assert.equal(sell([105], [90]), "n/d (ASK)");
+  assert.equal(sell([110], [70]), "n/d (ASK)");
+  assert.equal(sell([105], [95]), "n/d (ASK)");
 
   // SORTIE CONTRAIRE : le balayage est MÉMORISÉ, sur la clé (heure du signal,
   // sens) et non sur son indice, qui glisse d'un cran à chaque bougie. Sans
@@ -468,26 +504,40 @@ for (const path of paths) {
   const resetExitCache = () => Object.assign(context, {
     OppositeExitSignalTime: 0, OppositeExitSignalDirection: 0,
     OppositeExitScannedBar: 0, OppositeExitFound: false,
+    OppositeExitPrice: context.EMPTY_VALUE,
   });
+  // La sortie contraire retient aussi la CLÔTURE de la bougie de confirmation
+  // du signal contraire : sans elle, le R réalisé de cette issue resterait
+  // incalculable, le cache empêchant la boucle de retrouver la bougie.
+  const exitCloses = [100, 101, 102, 103, 104];
+  const opposite = (index, time, dir) => context.HasOppositeExit(
+    index, time, dir, undefined, undefined, undefined, undefined, undefined,
+    exitCloses);
   resetExitCache();
   context.exits = { 2: 1 };
-  assert.equal(context.HasOppositeExit(4, 5000, 1), false,
+  assert.equal(opposite(4, 5000, 1), false,
     "une figure de même sens n'est pas une sortie");
+  assert.equal(context.OppositeExitPrice, context.EMPTY_VALUE,
+    "rien trouvé : aucun prix de sortie");
   context.exits = { 2: -1 };
-  assert.equal(context.HasOppositeExit(4, 5001, 1), true);
-  assert.equal(context.HasOppositeExit(2, 5002, 1), false,
+  assert.equal(opposite(4, 5001, 1), true);
+  assert.equal(context.OppositeExitPrice, 102,
+    "sortie contraire : clôture de la bougie du signal contraire");
+  assert.equal(opposite(2, 5002, 1), false,
     "la fenêtre s'arrête avant la bougie du signal");
   context.exits = { 2: -1 };
-  assert.equal(context.HasOppositeExit(4, 5003, 1), true);
+  assert.equal(opposite(4, 5003, 1), true);
   context.exits = {};
-  assert.equal(context.HasOppositeExit(4, 5003, 1), true,
+  assert.equal(opposite(4, 5003, 1), true,
     "une sortie déjà trouvée n'est pas re-cherchée");
-  assert.equal(context.HasOppositeExit(4, 5004, 1), false,
+  assert.equal(opposite(4, 5004, 1), false,
     "un autre signal repart d'un balayage neuf");
+  assert.equal(context.OppositeExitPrice, context.EMPTY_VALUE,
+    "et son prix de sortie repart vide, sans hériter du signal précédent");
   context.exits = { 2: -1 };
-  assert.equal(context.HasOppositeExit(4, 5005, 1), true);
+  assert.equal(opposite(4, 5005, 1), true);
   context.exits = {};
-  assert.equal(context.HasOppositeExit(4, 5005, -1), false,
+  assert.equal(opposite(4, 5005, -1), false,
     "le sens fait aussi partie de la clé : la mémoire du sens inverse est jetée");
   resetExitCache();
   context.exits = {};

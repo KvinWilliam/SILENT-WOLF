@@ -136,6 +136,9 @@ int ActiveSignalDirection = 0;
 datetime ActiveSignalTime = 0;
 datetime LatestSignalTime = 0;
 string LatestSignalStatus = "--";
+// Prix auquel l'issue du DERNIER signal s'est jouée, EMPTY_VALUE tant
+// qu'elle n'est pas jouée ou qu'elle n'est pas déterminable.
+double LatestSignalExitPrice = EMPTY_VALUE;
 double LatestEntry1Price = 0.0;
 double LatestEntry1Risk = EMPTY_VALUE;
 double LatestTakeProfitAmount = EMPTY_VALUE;
@@ -3396,10 +3399,17 @@ string TakeProfitText()
 // Suivi théorique : les OHLC ne permettent pas de déterminer l'ordre intrabar.
 // Cible unique : la première touche du TP clôt le suivi. Il n'existe donc pas
 // d'état intermédiaire où le TP serait atteint et le signal encore actif.
+// `exitPrice` rend le prix auquel l'issue s'est jouée, ou EMPTY_VALUE quand il
+// n'est pas déterminable. Il sort PAR PARAMÈTRE et non par une variable
+// globale : cette fonction est aussi appelée dans la boucle des signaux
+// HISTORIQUES, qui écraserait la valeur du dernier signal sans que rien ne le
+// signale. Chaque appelant reçoit donc la valeur de SON signal.
 string SignalStatus(const int signalIndex, const int direction, const double entry,
                     const double stop, const double tp1,
-                    const double &high[], const double &low[])
+                    const double &high[], const double &low[], const double &close[],
+                    double &exitPrice)
 {
+   exitPrice = EMPTY_VALUE;
    if(signalIndex < 1) return "--";
    if(stop == EMPTY_VALUE || !MathIsValidNumber(stop)
       || !MathIsValidNumber(entry) || direction * (entry - stop) <= 0.0)
@@ -3426,14 +3436,33 @@ string SignalStatus(const int signalIndex, const int direction, const double ent
    {
       int age = signalIndex - bar - (bar == 0 ? 1 : 0);
       if(maxSignalAgeBars > 0 && age > maxSignalAgeBars)
+      {
+         // CONVENTION : le prix d'expiration est la CLÔTURE DE LA BOUGIE OÙ LA
+         // LIMITE D'ÂGE EST DÉPASSÉE. Une autre convention — la clôture de la
+         // dernière bougie encore dans la limite — diffère d'une bougie et vaut
+         // autant ; ce qui compte est qu'il y en ait UNE SEULE, fixée, sinon
+         // les R mesurés ne sont pas comparables entre eux.
+         if(bar >= 0 && bar < ArraySize(close))
+            exitPrice = close[bar];
          return "PÉRIMÉ";
+      }
       bool stopTouched = direction > 0 ? low[bar] <= stop : high[bar] >= stop;
       bool tp1Touched = hasTp1 && (direction > 0 ? high[bar] >= tp1 : low[bar] <= tp1);
+      // exitPrice reste EMPTY_VALUE : l'ordre des deux touches n'est pas
+      // décidable à partir des OHLC, donc le R réalisé non plus. Il est borné
+      // par les colonnes `stop` et `tp` du journal, rien de plus.
       if(stopTouched && tp1Touched)
          return "ORDRE INTRABAR INCONNU";
       if(stopTouched)
+      {
+         exitPrice = stop;
          return "STOP TOUCHÉ";
-      if(tp1Touched) return "TP1 ATTEINT (FINAL)";
+      }
+      if(tp1Touched)
+      {
+         exitPrice = tp1;
+         return "TP1 ATTEINT (FINAL)";
+      }
    }
    if(!hasTp1) return "ACTIF (TP n/d)";
    return "ACTIF";
@@ -3460,6 +3489,10 @@ datetime OppositeExitSignalTime = 0;
 int OppositeExitSignalDirection = 0;
 datetime OppositeExitScannedBar = 0;
 bool OppositeExitFound = false;
+// Clôture de la bougie de confirmation du signal contraire. Conservée AVEC le
+// cache : une fois la sortie trouvée, la boucle ne tourne plus, et le prix
+// serait perdu s'il n'était pas retenu ici.
+double OppositeExitPrice = EMPTY_VALUE;
 
 void ResetOppositeExitCache()
 {
@@ -3467,6 +3500,7 @@ void ResetOppositeExitCache()
    OppositeExitSignalDirection = 0;
    OppositeExitScannedBar = 0;
    OppositeExitFound = false;
+   OppositeExitPrice = EMPTY_VALUE;
 }
 
 bool HasOppositeExit(const int signalIndex, const datetime signalTime,
@@ -3480,6 +3514,7 @@ bool HasOppositeExit(const int signalIndex, const datetime signalTime,
       OppositeExitSignalDirection = direction;
       OppositeExitScannedBar = 0;
       OppositeExitFound = false;
+      OppositeExitPrice = EMPTY_VALUE;
    }
    if(OppositeExitFound)
       return true;
@@ -3504,6 +3539,8 @@ bool HasOppositeExit(const int signalIndex, const datetime signalTime,
          && exitDirection != direction)
       {
          OppositeExitFound = true;
+         if(bar >= 0 && bar < ArraySize(close))
+            OppositeExitPrice = close[bar];
          return true;
       }
    }
@@ -4516,8 +4553,13 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       else if(!IndicatorDataPending && LatestSignalStatus != "SORTIE CONTRAIRE"
               && LatestSignalStatus != "n/d (HISTORIQUE)")
       {
+         double refreshedExit = EMPTY_VALUE;
          string status = SignalStatus(shift, LatestSignalDirection, LatestEntry1Price,
-                                      LatestStopPrice, LatestTakeProfit1, high, low);
+                                      LatestStopPrice, LatestTakeProfit1, high, low,
+                                      close, refreshedExit);
+         // Assigné même quand le statut ne change pas : la valeur décrit
+         // toujours le même signal, et l'oublier laisserait un prix périmé.
+         LatestSignalExitPrice = refreshedExit;
          if(status != LatestSignalStatus)
          {
             LatestSignalStatus = status;
@@ -4618,6 +4660,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
    HistoricalSignalGapIndex = 0;
    LatestSignalTime = 0;
    LatestSignalStatus = "--";
+   LatestSignalExitPrice = EMPTY_VALUE;
    LatestEntry1Price = 0.0;
    LatestEntry1Risk = EMPTY_VALUE;
    LatestSignalDirection = 0;
@@ -4746,9 +4789,12 @@ int OnCalculate(const int rates_total, const int prev_calculated,
          bool targetsReady = ContextTargetsAtSignal(entry1, stopPrice, direction,
                                                     SwBarSpreadPoints(spread, i, rates_total),
                                                     candidateTp1);
+         // Valeur jetable : ce signal n'est pas celui que le journal suit.
+         double candidateExit = EMPTY_VALUE;
          string candidateStatus = targetsReady
                                   ? SignalStatus(i, direction, entry1, stopPrice,
-                                                 candidateTp1, high, low)
+                                                 candidateTp1, high, low, close,
+                                                 candidateExit)
                                   : "n/d (HISTORIQUE)";
          if(trackCandidate)
          {
@@ -4830,16 +4876,21 @@ int OnCalculate(const int rates_total, const int prev_calculated,
                                ? EstimateProfit(LatestEntry1Price, LatestTakeProfit1,
                                                 LatestSignalDirection)
                                : EMPTY_VALUE;
+      LatestSignalExitPrice = EMPTY_VALUE;
       LatestSignalStatus = targetsReady
                            ? SignalStatus(latestSignalIndex, LatestSignalDirection,
                                           LatestEntry1Price, LatestStopPrice,
-                                          LatestTakeProfit1, high, low)
+                                          LatestTakeProfit1, high, low, close,
+                                          LatestSignalExitPrice)
                            : "n/d (HISTORIQUE)";
       if(SignalCanBeTracked(LatestSignalStatus))
       {
          if(HasOppositeExit(latestSignalIndex, LatestSignalTime, LatestSignalDirection, rates_total,
                             time, open, high, low, close))
+         {
             LatestSignalStatus = "SORTIE CONTRAIRE";
+            LatestSignalExitPrice = OppositeExitPrice;
+         }
          else if(HistoricalSignalGapIndex > 0 && HistoricalSignalGapIndex < latestSignalIndex)
             LatestSignalStatus = "n/d (HISTORIQUE)";
       }

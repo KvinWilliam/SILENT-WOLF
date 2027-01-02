@@ -216,7 +216,31 @@ Une ligne est écrite quand le sort du signal est arrêté, pour l'une de trois 
 | `remplace` | Un nouveau signal a pris sa place avant sa résolution. L'indicateur ne suit QUE le dernier signal : sans cette écriture, le précédent disparaîtrait sans trace. |
 | `arret` | L'indicateur a été retiré du graphique alors que le signal courait encore. |
 
-Vingt et une colonnes : heure du signal, symbole, période, sens, figure, entrée, stop, TP, ATR, les trois écarts, ordre et pentes des EMA, stade de marché, les deux divergences RSI, issue, motif, âge en bougies et heure d'écriture. Séparateur `;`, point décimal `.`, encodage ANSI ; les valeurs écrites sont sans accent et débarrassées de tout `;`, pour rester lisibles par n'importe quel tableur ou script.
+Vingt-trois colonnes : heure du signal, symbole, période, sens, figure, entrée, stop, TP, ATR, les trois écarts, ordre et pentes des EMA, stade de marché, les deux divergences RSI, issue, **prix de sortie**, **R réalisé**, motif, âge en bougies et heure d'écriture.
+
+### Prix de sortie et R réalisé
+
+Le taux de réussite ne suffit pas à juger un filtre : un filtre qui monte le taux en coupant les deux tiers des signaux peut très bien réduire le gain total. C'est l'**espérance** qui décide, et elle demande le R réalisé de chaque signal.
+
+| Issue | Prix de sortie | R réalisé |
+| --- | --- | --- |
+| `TP1_ATTEINT` | le TP | **+2**, par construction |
+| `STOP_TOUCHE` | le stop | **−1**, par construction |
+| `PERIME` | clôture de la bougie où la limite d'âge est dépassée | calculé |
+| `SORTIE_CONTRAIRE` | clôture de la bougie de confirmation du signal contraire | calculé |
+| `INTRABAR_INCONNU` | **vide** | **vide** |
+
+Les deux lignes du milieu sont la raison d'être de ces colonnes : `PERIME` et `SORTIE_CONTRAIRE` sont les issues dont le R n'était pas calculable avant, et elles ne sont ni des gains ni des pertes complètes.
+
+$$R = \text{sens} \times \frac{\text{sortie} - \text{entrée}}{\text{sens} \times (\text{entrée} - \text{stop})}$$
+
+Le R est **déduit**, pas mesuré : il se recalcule depuis les colonnes `entree`, `stop` et `prix_sortie`. Il est écrit pour éviter les erreurs de signe à l'analyse, pas parce qu'il apporte une information de plus. Il reste **vide** quand le prix de sortie manque ou quand le risque n'est pas mesurable.
+
+**Convention pour `PERIME`** : la sortie est la clôture de la bougie **où la limite d'âge est dépassée**. Une autre convention — la clôture de la dernière bougie encore dans la limite — diffère d'une bougie et vaut autant ; ce qui compte est qu'il y en ait **une seule**, fixée, sinon les R ne sont pas comparables entre eux.
+
+**Le prix de sortie n'est écrit que pour `motif = issue_finale`.** Un signal `remplace` ou `arret` court encore, donc n'a pas de sortie ; et pour `remplace`, la valeur courante décrit déjà le **nouveau** signal, si bien que l'écrire attribuerait la sortie de l'un à l'autre.
+
+`SignalStatus` rend ce prix **par paramètre** et non par une variable globale : la fonction est aussi appelée dans la boucle des signaux historiques, qui écraserait la valeur du dernier signal sans que rien ne le signale. Séparateur `;`, point décimal `.`, encodage ANSI ; les valeurs écrites sont sans accent et débarrassées de tout `;`, pour rester lisibles par n'importe quel tableur ou script.
 
 **Les écarts décrivent la bougie de confirmation du signal**, pas la dernière bougie close. Au chargement d'un graphique, le dernier signal peut avoir plusieurs bougies : mesurer la bougie courante décrirait un autre marché que celui dans lequel le signal a été pris. Tant que cette bougie ou ses écarts ne sont pas lisibles, **rien n'est écrit** et la lecture est retentée au passage suivant du minuteur, plutôt que de produire une ligne incomplète. Les issues sont converties en jetons ASCII stables (`TP1_ATTEINT`, `STOP_TOUCHE`, `INTRABAR_INCONNU`, `PERIME`, `SORTIE_CONTRAIRE`, `ACTIF`, `NON_RESOLU_ASK`, `HISTORIQUE`, `STOP_INVALIDE`, `INDETERMINE`) : renommer un libellé du panneau n'invalide pas les analyses déjà faites.
 
@@ -254,4 +278,4 @@ Configurez aussi, pour le Forex, le décalage GMT du serveur du broker dans les 
 
 ## Vérification
 
-Avec Node.js, `node --test tests\*.test.js` vérifie les cas de signal, de sélection de pattern, d'alerte, de structure, de tracé des sessions, de géométrie des deux panneaux et de journalisation (89 cas). Ces simulations ne remplacent ni la compilation dans MetaEditor ni des tests en direct sur MT5.
+Avec Node.js, `node --test tests\*.test.js` vérifie les cas de signal, de sélection de pattern, d'alerte, de structure, de tracé des sessions, de géométrie des deux panneaux et de journalisation (90 cas). Ces simulations ne remplacent ni la compilation dans MetaEditor ni des tests en direct sur MT5.

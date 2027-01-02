@@ -200,7 +200,24 @@ bool SwJournalWrite(const string outcomeToken, const string motive)
                 "entree", "stop", "tp", "atr", "faisceau_ema_atr",
                 "extension_ema50_atr", "ecart_vwap_atr", "ordre_ema", "pentes_ema",
                 "stade_marche", "divergence_rsi7", "divergence_rsi14", "issue",
-                "motif", "age_bougies", "heure_ecriture");
+                "prix_sortie", "r_realise", "motif", "age_bougies",
+                "heure_ecriture");
+   // Le prix de sortie n'existe QUE pour une issue finale. Un signal
+   // « remplace » ou « arret » court encore, donc n'a pas de sortie ; et pour
+   // « remplace », LatestSignalExitPrice décrit déjà le NOUVEAU signal, si bien
+   // que l'écrire attribuerait la sortie de l'un à l'autre. L'invariant tient
+   // déjà (une issue finale vide `pending`), mais on ne s'y fie pas.
+   double exitPrice = motive == "issue_finale" ? LatestSignalExitPrice : EMPTY_VALUE;
+   // R réalisé, DEDUIT et non mesuré : (sortie - entrée) / risque, signé par le
+   // sens. Vaut +2 pour un TP atteint et -1 pour un stop touché, par
+   // construction ; la valeur n'est donc parlante que pour PERIME et
+   // SORTIE_CONTRAIRE, les deux issues dont le R n'était pas calculable avant.
+   double risk = SwJournalDirection * (SwJournalEntry - SwJournalStop);
+   string realisedR = "";
+   if(exitPrice != EMPTY_VALUE && MathIsValidNumber(exitPrice)
+      && MathIsValidNumber(SwJournalEntry) && risk > 0.0)
+      realisedR = DoubleToString(
+         SwJournalDirection * (exitPrice - SwJournalEntry) / risk, 3);
    int age = iBarShift(_Symbol, _Period, SwJournalSignalTime, true);
    FileWrite(handle,
              TimeToString(SwJournalSignalTime, TIME_DATE | TIME_MINUTES),
@@ -221,6 +238,8 @@ bool SwJournalWrite(const string outcomeToken, const string motive)
              SwJournalField(SwJournalDiv7),
              SwJournalField(SwJournalDiv14),
              outcomeToken,
+             SwJournalPrice(exitPrice),
+             realisedR,
              motive,
              age >= 0 ? IntegerToString(age) : "",
              TimeToString(TimeCurrent(), TIME_DATE | TIME_MINUTES));

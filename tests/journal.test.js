@@ -61,6 +61,9 @@ function journal(shared) {
     InpJournalSignals: true, InpInternalBufferOnly: false,
     // État du signal courant, tel que l'indicateur le publie
     LatestSignalTime: 0, LatestSignalStatus: "--", LatestSignalDirection: 1,
+    // Prix auquel l'issue du dernier signal s'est jouée. Entrée 1,25 et stop
+    // 1,20 : le risque vaut 0,05, donc 1,35 fait +2 R et 1,20 fait -1 R.
+    LatestSignalExitPrice: 1.35,
     LatestSignalName: "Pin bar", LatestEntry1Price: 1.25, LatestStopPrice: 1.2,
     LatestTakeProfit1: 1.35,
     SwMarketStage: "HAUSSIER", SwLatestDiv7: "AUCUN", SwLatestDiv14: "HAUSSIER",
@@ -193,7 +196,7 @@ test("a resolved outcome writes exactly one line, with a header once", () => {
   assert.equal(rows[0][0], "heure_signal");
   assert.equal(rows[0].length, rows[1].length,
     "autant de colonnes dans l'en-tête que dans les données");
-  assert.equal(rows[0].length, 21);
+  assert.equal(rows[0].length, 23);
   const line = Object.fromEntries(rows[0].map((name, i) => [name, rows[1][i]]));
   assert.equal(line.issue, "TP1_ATTEINT");
   assert.equal(line.motif, "issue_finale");
@@ -210,6 +213,10 @@ test("a resolved outcome writes exactly one line, with a header once", () => {
   assert.equal(line.divergence_rsi7, "AUCUN");
   assert.equal(line.divergence_rsi14, "HAUSSIER");
   assert.equal(line.age_bougies, "4");
+  // Le prix de sortie et le R en découlent : c'est lui qui rend l'ESPÉRANCE
+  // calculable, là où le taux de réussite seul ne suffit pas à juger un filtre.
+  assert.equal(line.prix_sortie, "1.35000");
+  assert.equal(line.r_realise, "2.000", "un TP à 2R rend +2 R, par construction");
   assert.equal(c.SwJournalHasPending, false, "le signal quitte le journal");
 
   // Un signal résolu n'est pas réécrit à chaque passage.
@@ -342,6 +349,89 @@ test("the journal is off by default and never runs for internal readers", () => 
     assert.match(indicator, /EventKillTimer\(\);\n\s*SwJournalFlush\(\);/,
       `${path} : vidé au retrait de l'indicateur`);
   }
+});
+
+test("the exit price belongs to the signal being written, and only to a final one", () => {
+  const col = (c, name) => {
+    const rows = c.rows();
+    return rows[rows.length - 1][rows[0].indexOf(name)];
+  };
+
+  // LE PIÈGE : quand un signal en remplace un autre, LatestSignalExitPrice
+  // décrit DÉJÀ le nouveau. L'écrire attribuerait la sortie de l'un à l'autre.
+  const c = journal();
+  c.LatestSignalTime = 100;
+  c.LatestSignalStatus = "ACTIF";
+  c.SwJournalUpdate();
+  c.LatestSignalTime = 200;
+  c.LatestSignalExitPrice = 1.33;   // appartient au signal 200, pas au 100
+  c.SwJournalUpdate();
+  assert.equal(col(c, "motif"), "remplace");
+  assert.equal(col(c, "prix_sortie"), "", "un signal remplacé n'a pas de sortie");
+  assert.equal(col(c, "r_realise"), "");
+
+  // Même règle à l'arrêt : le signal court encore.
+  const d = journal();
+  d.LatestSignalTime = 100;
+  d.LatestSignalStatus = "ACTIF";
+  d.SwJournalUpdate();
+  d.LatestSignalExitPrice = 1.33;
+  d.SwJournalFlush();
+  assert.equal(col(d, "motif"), "arret");
+  assert.equal(col(d, "prix_sortie"), "");
+  assert.equal(col(d, "r_realise"), "");
+
+  // Un stop touché vaut -1 R, par construction.
+  const e = journal();
+  e.LatestSignalTime = 100;
+  e.LatestSignalStatus = "STOP TOUCHÉ";
+  e.LatestSignalExitPrice = 1.2;
+  e.SwJournalUpdate();
+  assert.equal(col(e, "prix_sortie"), "1.20000");
+  assert.equal(col(e, "r_realise"), "-1.000");
+
+  // PERIME et SORTIE_CONTRAIRE : les deux issues dont le R n'était PAS
+  // calculable avant cette colonne. Entrée 1,25, stop 1,20, risque 0,05.
+  const f = journal();
+  f.LatestSignalTime = 100;
+  f.LatestSignalStatus = "PÉRIMÉ";
+  f.LatestSignalExitPrice = 1.2635;
+  f.SwJournalUpdate();
+  assert.equal(col(f, "issue"), "PERIME");
+  assert.equal(col(f, "r_realise"), "0.270", "(1,2635 - 1,25) / 0,05 = +0,27 R");
+
+  // Une vente : le R est signé par le sens, pas par la direction du prix.
+  const g = journal();
+  g.LatestSignalDirection = -1;
+  g.LatestEntry1Price = 1.25;
+  g.LatestStopPrice = 1.3;
+  g.LatestSignalTime = 100;
+  g.LatestSignalStatus = "PÉRIMÉ";
+  g.LatestSignalExitPrice = 1.15;
+  g.SwJournalUpdate();
+  assert.equal(col(g, "sens"), "VENTE");
+  assert.equal(col(g, "r_realise"), "2.000", "une vente qui baisse gagne");
+
+  // Issue finale SANS prix de sortie : l'ordre intrabar n'est pas décidable,
+  // donc le R non plus. Ni zéro, ni une moyenne : rien.
+  const h = journal();
+  h.LatestSignalTime = 100;
+  h.LatestSignalStatus = "ORDRE INTRABAR INCONNU";
+  h.LatestSignalExitPrice = h.EMPTY_VALUE;
+  h.SwJournalUpdate();
+  assert.equal(col(h, "issue"), "INTRABAR_INCONNU");
+  assert.equal(col(h, "prix_sortie"), "");
+  assert.equal(col(h, "r_realise"), "");
+
+  // Un stop invalide ne produit pas de R non plus : division par un risque nul.
+  const i = journal();
+  i.LatestStopPrice = 1.25;       // égal à l'entrée : risque nul
+  i.LatestSignalTime = 100;
+  i.LatestSignalStatus = "PÉRIMÉ";
+  i.LatestSignalExitPrice = 1.3;
+  i.SwJournalUpdate();
+  assert.equal(col(i, "prix_sortie"), "1.30000");
+  assert.equal(col(i, "r_realise"), "", "aucun R sans risque mesurable");
 });
 
 test("a signal already closed is never journalled twice", () => {
