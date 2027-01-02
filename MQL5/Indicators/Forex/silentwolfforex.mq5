@@ -200,7 +200,7 @@ bool ReplayPreviousSignalKnown = true;
 datetime EntryAlertArmedBarTime = 0;       // C-R1
 
 // C12: field indexes determine panel rows and colorization.
-const int FieldCount     = 15;
+const int FieldCount     = 16;
 double LatestTakeProfit1 = EMPTY_VALUE;
 ENUM_REJECTION_REASON CandidateRejection = REJECT_NONE;
 bool CandidatePatternFound = false;
@@ -348,6 +348,8 @@ string SwForceIndexSignalName = "", SwForceIndexCached = "";
 string SwLatestRsi;
 string SwLatestDivergence = "n/d";
 string SwLatestDiv7 = "AUCUN";
+// Marge la plus serrée du signal, en ATR. Figée à l'instant du signal.
+string SwLatestFragility = "n/d";
 string SwLatestDiv14 = "AUCUN";
 string SwCurrentTrend = "n/d";
 
@@ -1165,6 +1167,106 @@ bool SwGapsAt(const int shift, double &beamAtr, double &extensionAtr,
           && MathIsValidNumber(vwapAtr);
 }
 
+// FRAGILITÉ DU SIGNAL : la plus petite marge, en ATR, des conditions
+// obligatoires EXPRIMABLES EN PRIX, mesurée sur la bougie de confirmation.
+//
+// CE QUE C'EST, ET CE QUE CE N'EST PAS. Ce n'est PAS une prévision de
+// réussite : aucune donnée disponible ici ne relie une marge à un taux de
+// réussite, et la rubrique ne porte donc aucun qualificatif. C'est une mesure
+// de REPRODUCTIBILITÉ. Les filtres d'entrée sont booléens : ils ne gardent que
+// le SIGNE d'une grandeur continue et jettent l'amplitude. Un signal dont une
+// condition obligatoire passe de 0,01 ATR est un signal qu'un autre flux de
+// données, une révision d'historique du courtier ou un spread différent peut
+// faire DISPARAÎTRE. La marge dit de combien il s'en faut.
+//
+// DEUX FILTRES OBLIGATOIRES N'Y FIGURENT PAS, et c'est assumé :
+//   - le Force Index est en prix x volume de ticks ; le diviser par un ATR en
+//     prix ne donnerait pas un nombre interprétable ;
+//   - les divergences RSI sont catégorielles (HAUSSIER / BAISSIER / INDECIS) et
+//     n'ont pas de marge continue.
+// La rubrique mesure donc la fragilité des conditions DE PRIX, pas celle du
+// signal entier : une marge confortable ne dit rien des deux filtres exclus.
+//
+// Les pentes d'EMA sont structurellement les plus petites marges — une EMA 200
+// ne bouge que d'une fraction d'ATR par bougie — et seront donc souvent la
+// condition nommée. C'est le NOMBRE qu'il faut regarder, pas le nom.
+bool SwSignalFragility(const int shift, const int direction,
+                       double &marginAtr, string &tightest)
+{
+   marginAtr = 0.0;
+   tightest = "";
+   if(shift < 1 || (direction != 1 && direction != -1))
+      return false;
+   double atr;
+   if(AtrHandle == INVALID_HANDLE || !SwRead(AtrHandle, shift, atr) || atr <= 0.0)
+      return false;
+   double vwap = SwSessionVwapAt(shift);
+   double vwapClose = SwSessionVwapCloseAt(shift);
+   if(vwap == EMPTY_VALUE || vwapClose == EMPTY_VALUE
+      || !MathIsValidNumber(vwap) || !MathIsValidNumber(vwapClose))
+      return false;
+   double ema[3], previousEma[3];
+   for(int i = 0; i < 3; ++i)
+      if(!SwRead2(SwEma[i], shift, ema[i], previousEma[i]))
+         return false;
+   // CopyHigh range en ordre chronologique : l'indice 1 est la bougie de
+   // confirmation, l'indice 0 celle qui précède. Même convention que
+   // SwElderPowerText, qui passe high[1] en courant et high[0] en précédent.
+   double elder, previousElder, high[2], low[2];
+   if(!SwRead2(SwElderEma, shift, elder, previousElder)
+      || CopyHigh(_Symbol, _Period, shift, 2, high) != 2
+      || CopyLow(_Symbol, _Period, shift, 2, low) != 2
+      || !MathIsValidNumber(high[0]) || !MathIsValidNumber(high[1])
+      || !MathIsValidNumber(low[0]) || !MathIsValidNumber(low[1]))
+      return false;
+   // Chaque marge est signée pour qu'une valeur POSITIVE signifie « la
+   // condition passe » et que zéro soit le point de bascule exact. Les
+   // comparaisons reprennent une à une celles de SwEntryConvergence,
+   // SwEmaAlignment et SwElderDirection.
+   string names[9];
+   double margins[9];
+   margins[0] = direction * (vwapClose - vwap) / atr;
+   names[0] = "VWAP";
+   margins[1] = direction * (ema[0] - ema[1]) / atr;
+   names[1] = "ORDRE 50/100";
+   margins[2] = direction * (ema[1] - ema[2]) / atr;
+   names[2] = "ORDRE 100/200";
+   margins[3] = direction * (ema[0] - previousEma[0]) / atr;
+   names[3] = "PENTE 50";
+   margins[4] = direction * (ema[1] - previousEma[1]) / atr;
+   names[4] = "PENTE 100";
+   margins[5] = direction * (ema[2] - previousEma[2]) / atr;
+   names[5] = "PENTE 200";
+   margins[6] = direction * (elder - previousElder) / atr;
+   names[6] = "PENTE ELDER";
+   // Elder Ray : la puissance du camp opposé devait être du mauvais côté de
+   // l'EMA à la bougie précédente, puis se réduire sur celle de confirmation.
+   double power = direction > 0 ? low[1] - elder : high[1] - elder;
+   double previousPower = direction > 0 ? low[0] - previousElder
+                                        : high[0] - previousElder;
+   margins[7] = -direction * previousPower / atr;
+   names[7] = "EXCES ELDER";
+   margins[8] = direction * (power - previousPower) / atr;
+   names[8] = "REPLI ELDER";
+   for(int i = 0; i < 9; ++i)
+   {
+      if(!MathIsValidNumber(margins[i]))
+         return false;
+      if(i == 0 || margins[i] < marginAtr)
+      {
+         marginAtr = margins[i];
+         tightest = names[i];
+      }
+   }
+   return true;
+}
+
+string SwFragilityText(const double marginAtr, const string tightest)
+{
+   return (marginAtr > 0.0 ? "+" : "") + DoubleToString(marginAtr, 2)
+          + " ATR (" + tightest + ")";
+}
+
 // Toutes les unites de temps standard MT5 peuvent produire un signal : ce sont
 // les regles d'entree qui decident, pas la periode. Seule une valeur hors de
 // cette liste est refusee, PERIOD_CURRENT comprise. La liste reprend
@@ -1350,6 +1452,7 @@ string SwInfoLastForceText = "";
 bool SwRefreshInfo()
 {
    string oldRsi = SwLatestRsi;
+   string oldFragility = SwLatestFragility;
    string oldDivergence = SwLatestDivergence;
    string oldDiv7 = SwLatestDiv7;
    string oldDiv14 = SwLatestDiv14;
@@ -1384,6 +1487,7 @@ bool SwRefreshInfo()
       SwLatestDivergence = "AUCUN";
       SwLatestDiv7 = "AUCUN";
       SwLatestDiv14 = "AUCUN";
+      SwLatestFragility = "n/d";
       SwInfoContextSignalTime = 0;
       SwInfoContextSignalDirection = 0;
       SwInfoContextPatternLength = 0;
@@ -1394,7 +1498,8 @@ bool SwRefreshInfo()
                      || oldTrend != SwCurrentTrend || oldStage != SwMarketStage
                      || oldOrder != SwEmaOrder
                      || oldGaps != SwEmaBeamText + "|" + SwExtensionText
-                                   + "|" + SwVwapGapText;
+                                   + "|" + SwVwapGapText
+                     || oldFragility != SwLatestFragility;
       return changed;
    }
 
@@ -1429,13 +1534,30 @@ bool SwRefreshInfo()
          }
       }
    }
+   // Fragilité : recalculée au changement de signal, et retentée tant qu'une
+   // donnée manque. Volontairement HORS de la condition de disponibilité du
+   // contexte RSI ci-dessus : sans ATR — le panneau masqué, par exemple — la
+   // lier à SwInfoContextReady ferait recalculer le RSI à chaque passage.
+   if(!sameSignal || SwInfoForceContext || SwLatestFragility == "n/d")
+   {
+      SwLatestFragility = "n/d";
+      int fragilityShift = iBarShift(_Symbol, _Period, LatestSignalTime, true);
+      double fragilityMargin;
+      string fragilityTightest;
+      if(fragilityShift >= 1
+         && iTime(_Symbol, _Period, fragilityShift) == LatestSignalTime
+         && SwSignalFragility(fragilityShift, LatestSignalDirection,
+                              fragilityMargin, fragilityTightest))
+         SwLatestFragility = SwFragilityText(fragilityMargin, fragilityTightest);
+   }
 
    bool changed = oldRsi != SwLatestRsi || oldDivergence != SwLatestDivergence
                   || oldDiv7 != SwLatestDiv7 || oldDiv14 != SwLatestDiv14
                   || oldTrend != SwCurrentTrend || oldStage != SwMarketStage
                   || oldOrder != SwEmaOrder
                   || oldGaps != SwEmaBeamText + "|" + SwExtensionText
-                                + "|" + SwVwapGapText;
+                                + "|" + SwVwapGapText
+                  || oldFragility != SwLatestFragility;
    if(InpShowTable)
    {
       string elderText = SwElderPowerText();
@@ -3169,18 +3291,19 @@ int TableFieldForRow(const int row)
       case 1: return 0;   // CONFIRMATION
       case 2: return 1;   // SETUP
       case 3: return 2;   // SENS
-      case 4: return 15;  // STADE DU MARCHE
-      case 5: return 10;  // TENDANCE EMA
-      case 6: return 11;  // VWAP
-      case 7: return 13;  // LECTURE ELDER RAY
-      case 8: return 3;   // ENTREE
-      case 9: return 4;   // STOP
-      case 10: return 5;  // RISQUE MIN
-      case 11: return 6;  // TP
-      case 12: return 7;  // MONTANT TP MIN
-      case 13: return 8;  // RSI
-      case 14: return 9;  // DIVERGENCE RSI
-      case 15: return 14; // LECTURE FI (MT5)
+      case 4: return 12;  // FRAGILITE
+      case 5: return 15;  // STADE DU MARCHE
+      case 6: return 10;  // TENDANCE EMA
+      case 7: return 11;  // VWAP
+      case 8: return 13;  // LECTURE ELDER RAY
+      case 9: return 3;   // ENTREE
+      case 10: return 4;  // STOP
+      case 11: return 5;  // RISQUE MIN
+      case 12: return 6;  // TP
+      case 13: return 7;  // MONTANT TP MIN
+      case 14: return 8;  // RSI
+      case 15: return 9;  // DIVERGENCE RSI
+      case 16: return 14; // LECTURE FI (MT5)
    }
    return -1;
 }
@@ -3265,6 +3388,7 @@ string TableLabelCellText(const int field)
    if(field == 9) return "DIVERGENCE RSI";
    if(field == 10) return "TENDANCE EMA";
    if(field == 11) return "VWAP";
+   if(field == 12) return "FRAGILITE";
    if(field == 13) return "LECTURE ELDER RAY";
    if(field == 14) return "LECTURE FI (MT5)";
    if(field == 15) return "STADE DU MARCHE";
@@ -3599,6 +3723,7 @@ string TableCellText(const int row, const int column)
    if(field == 14) return SwForceIndexText();
    if(field == 15) return SwMarketStage;
    if(field == 9) return SwLatestDivergence;
+   if(field == 12) return SwLatestFragility;
    if(LatestSignalTime == 0) return "--";
    if(field == 0) return TimeToString(LatestSignalTime, TIME_DATE | TIME_MINUTES);
    if(field == 1) return ShortPatternName(LatestSignalName);

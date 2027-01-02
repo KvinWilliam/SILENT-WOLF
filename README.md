@@ -151,6 +151,27 @@ Un **second panneau** est dessiné juste au-dessus de celui des signaux, même b
 
 **Coût.** Le panneau a son propre cache de rendu, bâti comme celui des signaux : position, taille du graphique, couleurs et contenu des douze cellules. Il n'est redessiné que lorsque l'un de ces éléments change, donc au plus une fois par bougie en régime établi. Il est appelé depuis `UpdateSignalTable`, **en premier et avant le retrait de ce dernier** : aucun des sept sites d'appel ne peut l'oublier. Les deux panneaux partagent leurs colonnes, mesurées ensemble par `MeasureTableMetrics`, de sorte qu'une rubrique propre au panneau de marché ne peut pas déborder de sa cellule. **Ce sont des comptages d'appels, pas des mesures de temps** : aucune exécution MT5 n'a été faite.
 
+### FRAGILITE
+
+La rubrique **FRAGILITE** du panneau des signaux donne **la plus petite marge, en ATR, des conditions obligatoires exprimables en prix**, mesurée sur la bougie de confirmation, avec le nom de la condition concernée : par exemple `+0.02 ATR (VWAP)`. Elle est placée juste après **SENS**, donc avant les rubriques de contexte, parce que le compactage automatique retire les lignes **par la fin** : une rubrique placée en queue disparaîtrait la première sur un graphique court.
+
+**Ce n'est pas une prévision de réussite.** Aucune donnée disponible ne relie une marge à un taux de réussite, et la rubrique ne porte donc aucun qualificatif : ni « fragile », ni « solide ». C'est une mesure de **reproductibilité**. Les filtres d'entrée sont booléens : ils ne gardent que le **signe** d'une grandeur continue et jettent l'amplitude. Un signal dont une condition obligatoire passe de 0,01 ATR est un signal qu'un autre flux de données, une révision d'historique du courtier ou un spread différent peut faire **disparaître**. La marge dit de combien il s'en faut.
+
+Neuf marges sont comparées, chacune reprenant une comparaison exacte de `SwEntryConvergence`, `SwEmaAlignment` ou `SwElderDirection`, et signée pour qu'une valeur **positive** signifie « la condition passe » :
+
+| Marge | Condition d'origine |
+| --- | --- |
+| `VWAP` | `sens × (clôture − VWAP)` |
+| `ORDRE 50/100`, `ORDRE 100/200` | l'ordre des trois EMA |
+| `PENTE 50`, `PENTE 100`, `PENTE 200` | les trois pentes d'EMA |
+| `PENTE ELDER`, `EXCES ELDER`, `REPLI ELDER` | les trois conditions d'Elder Ray |
+
+**Deux filtres obligatoires n'y figurent pas, et c'est assumé** : le **Force Index** est en prix × volume de ticks, et le diviser par un ATR en prix ne donnerait pas un nombre interprétable ; les **divergences RSI** sont catégorielles et n'ont pas de marge continue. La rubrique mesure donc la fragilité des conditions **de prix**, pas celle du signal entier : une marge confortable ne dit rien des deux filtres exclus.
+
+**Les pentes d'EMA sont structurellement les plus petites marges** — une EMA 200 ne bouge que d'une fraction d'ATR par bougie — et seront donc souvent la condition nommée. C'est le **nombre** qu'il faut regarder, pas le nom. Une marge **négative** n'est pas masquée : elle signale une condition qui ne passe plus, ce qui arrive si les données ont changé depuis le signal.
+
+La valeur est **figée à l'instant du signal**, comme le reste du panneau, et recalculée tant qu'elle vaut `n/d`. Ce retry est volontairement **indépendant** de la disponibilité du contexte RSI : sans ATR — panneau masqué, par exemple — les lier ferait recalculer le RSI à chaque passage du minuteur.
+
 **Trois rubriques apparaissent dans les deux panneaux** — STADE DU MARCHE, TENDANCE EMA / PENTES EMA et VWAP — parce que rien n'a été retiré du panneau des signaux. Ce sont précisément les trois rubriques de ce panneau qui ne décrivent **pas** le signal mais la dernière bougie close. Les en retirer ferait du panneau des signaux un instantané exact du signal ; c'est un choix d'affichage qui n'a pas été fait ici.
 
 ## Tendance
@@ -278,4 +299,4 @@ Configurez aussi, pour le Forex, le décalage GMT du serveur du broker dans les 
 
 ## Vérification
 
-Avec Node.js, `node --test tests\*.test.js` vérifie les cas de signal, de sélection de pattern, d'alerte, de structure, de tracé des sessions, de géométrie des deux panneaux et de journalisation (90 cas). Ces simulations ne remplacent ni la compilation dans MetaEditor ni des tests en direct sur MT5.
+Avec Node.js, `node --test tests\*.test.js` vérifie les cas de signal, de sélection de pattern, d'alerte, de structure, de tracé des sessions, de géométrie des deux panneaux et de journalisation (92 cas). Ces simulations ne remplacent ni la compilation dans MetaEditor ni des tests en direct sur MT5.

@@ -220,6 +220,156 @@ for (const path of [
     assert.equal(c.TableY, 41);
   });
 
+  test(`${path}: fragility is the tightest mandatory margin, in ATR`, () => {
+    const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+    const c = {
+      INVALID_HANDLE: -1, EMPTY_VALUE: Number.MAX_VALUE,
+      _Symbol: "EURUSD", _Period: 240,
+      MathIsValidNumber: Number.isFinite,
+      DoubleToString: (value, digits) => value.toFixed(digits),
+      SwEma: [10, 11, 12], SwElderEma: 13, AtrHandle: 20,
+      // Valeurs de base : toutes les marges largement positives, sauf celle
+      // qu'on resserre dans chaque cas. ATR = 0,01.
+      atr: 0.01, vwap: 1.1500, vwapClose: 1.2500,
+      // ema[i] et sa valeur a la bougie precedente.
+      ema: [[1.3000, 1.2900], [1.2000, 1.1900], [1.1000, 1.0900]],
+      elder: [1.2000, 1.1900],
+      // CopyHigh/CopyLow : ordre chronologique, [0] = bougie precedente,
+      // [1] = bougie de confirmation.
+      high: [1.2600, 1.2700], low: [1.1000, 1.1500],
+      copies: 2,
+      SwSessionVwapAt: () => c.vwap,
+      SwSessionVwapCloseAt: () => c.vwapClose,
+      CopyHigh: (sym, per, shift, count, out) => {
+        if(c.copies !== 2) return c.copies;
+        out[0] = c.high[0]; out[1] = c.high[1];
+        return 2;
+      },
+      CopyLow: (sym, per, shift, count, out) => {
+        if(c.copies !== 2) return c.copies;
+        out[0] = c.low[0]; out[1] = c.low[1];
+        return 2;
+      },
+      read: (handle, shift) => (handle === c.AtrHandle ? c.atr : null),
+      read2: handle => {
+        if(handle === c.SwElderEma) return c.elder;
+        const i = c.SwEma.indexOf(handle);
+        return i < 0 ? null : c.ema[i];
+      },
+    };
+    vm.createContext(c);
+    vm.runInContext(
+      extract(source, "SwFragilityText")
+        .replace(/string SwFragilityText\([\s\S]*?\)\n\{/,
+          "function SwFragilityText(marginAtr, tightest)\n{"),
+      c);
+    vm.runInContext(
+      extract(source, "SwSignalFragility")
+        // Seules les deux sorties par reference sont pre-declarees : tout le
+        // reste est declare par le code lui-meme, que la regle generique
+        // convertit en `let`.
+        .replace(/bool SwSignalFragility\([\s\S]*?\)\n\{/,
+          "function SwSignalFragility(shift, direction)\n{\n"
+          + "   let marginAtr, tightest;")
+        .replace("SwRead(AtrHandle, shift, atr)", "((atr = read(AtrHandle, shift)) !== null)")
+        .replace("double ema[3], previousEma[3];", "const ema = [], previousEma = [];")
+        .replace("!SwRead2(SwEma[i], shift, ema[i], previousEma[i])",
+          "(([ema[i], previousEma[i]] = read2(SwEma[i]) || [null, null]), ema[i] === null)")
+        .replace("double elder, previousElder, high[2], low[2];",
+          "let elder, previousElder; const high = [], low = [];")
+        .replace("!SwRead2(SwElderEma, shift, elder, previousElder)",
+          "(([elder, previousElder] = read2(SwElderEma) || [null, null]), elder === null)")
+        .replace("double margins[9];", "const margins = [];")
+        .replace("string names[9];", "const names = [];")
+        .replace(/return false;/g, "return null;")
+        .replace("   return true;\n}", "   return { marginAtr, tightest };\n}")
+        .replace(/\bconst (?:int|double) /g, "const ")
+        .replace(/\b(?:bool|double|int|datetime|string)\s+/g, "let "),
+      c);
+
+    // ACHAT. Les neuf marges, en ATR (ATR = 0,01) :
+    //   VWAP (1,25-1,15)=10 | ORDRE 50/100 (1,30-1,20)=10
+    //   ORDRE 100/200 (1,20-1,10)=10 | PENTE 50 (1,30-1,29)=1
+    //   PENTE 100 = 1 | PENTE 200 = 1 | PENTE ELDER (1,20-1,19)=1
+    //   EXCES ELDER -(1,10-1,19)=9 | REPLI ELDER ((1,15-1,20)-(1,10-1,19))=4
+    let r = c.SwSignalFragility(1, 1);
+    assert.equal(Number(r.marginAtr.toFixed(6)), 1, "la plus petite marge");
+    assert.equal(r.tightest, "PENTE 50", "et la PREMIERE qui l'atteint est nommee");
+
+    // Resserrer le VWAP le fait passer devant : c'est le cas qui interesse.
+    c.vwapClose = 1.1502;
+    r = c.SwSignalFragility(1, 1);
+    assert.equal(Number(r.marginAtr.toFixed(6)), 0.02);
+    assert.equal(r.tightest, "VWAP");
+    assert.equal(c.SwFragilityText(r.marginAtr, r.tightest), "+0.02 ATR (VWAP)");
+
+    // Normalisation : doubler l'ATR divise la marge par deux.
+    c.atr = 0.02;
+    assert.equal(Number(c.SwSignalFragility(1, 1).marginAtr.toFixed(6)), 0.01);
+    c.atr = 0.01;
+
+    // Une condition qui NE passe PAS donne une marge negative : la rubrique ne
+    // la masque pas, elle la montre signee.
+    c.vwapClose = 1.1400;
+    r = c.SwSignalFragility(1, 1);
+    assert.equal(Number(r.marginAtr.toFixed(6)), -1);
+    assert.equal(r.tightest, "VWAP");
+    assert.equal(c.SwFragilityText(r.marginAtr, r.tightest), "-1.00 ATR (VWAP)");
+    c.vwapClose = 1.2500;
+
+    // VENTE : les marges sont signees par le SENS, pas par la direction du
+    // prix. Le meme marche, lu a la vente, donne des marges opposees.
+    r = c.SwSignalFragility(1, -1);
+    assert.equal(Number(r.marginAtr.toFixed(6)), -10,
+      "a la vente, les memes ecarts deviennent des marges negatives");
+    // Et le signe doit venir du SENS, marge par marge. Une cloture portee a
+    // 1,35 rend la marge VWAP uniquement minimale a la vente (-20) : sans le
+    // facteur `direction`, elle vaudrait +20 et une autre marge prendrait sa
+    // place. Sans ce cas, l'egalite a -10 ci-dessus masquait l'erreur.
+    c.vwapClose = 1.3500;
+    r = c.SwSignalFragility(1, -1);
+    assert.equal(Number(r.marginAtr.toFixed(6)), -20);
+    assert.equal(r.tightest, "VWAP", "la marge VWAP est bien signee par le sens");
+    assert.equal(Number(c.SwSignalFragility(1, 1).marginAtr.toFixed(6)), 1,
+      "et le meme marche, lu a l'achat, garde sa plus petite marge");
+    c.vwapClose = 1.2500;
+
+    // Refus : bougie formante, sens invalide, et chaque donnee manquante.
+    assert.equal(c.SwSignalFragility(0, 1), null, "le decalage 0 n'est pas une bougie close");
+    assert.equal(c.SwSignalFragility(1, 0), null, "un sens nul n'a pas de marge");
+    assert.equal(c.SwSignalFragility(1, 2), null);
+    const broken = [
+      ["ATR indisponible", () => { c.atr = null; }],
+      ["ATR nul", () => { c.atr = 0; }],
+      ["ATR negatif", () => { c.atr = -0.01; }],
+      ["VWAP indisponible", () => { c.vwap = c.EMPTY_VALUE; }],
+      ["cloture VWAP indisponible", () => { c.vwapClose = Number.NaN; }],
+      ["EMA illisible", () => { c.ema = [[1.3, 1.29], null, [1.1, 1.09]]; }],
+      ["EMA Elder illisible", () => { c.elder = null; }],
+      ["hauts incomplets", () => { c.copies = 1; }],
+      ["haut non numerique", () => { c.high = [1.26, Number.NaN]; }],
+      ["bas non numerique", () => { c.low = [Number.NaN, 1.15]; }],
+    ];
+    for (const [label, breakIt] of broken) {
+      const saved = { atr: c.atr, vwap: c.vwap, vwapClose: c.vwapClose,
+        ema: c.ema, elder: c.elder, high: c.high, low: c.low, copies: c.copies };
+      breakIt();
+      assert.equal(c.SwSignalFragility(1, 1), null, `${label} : aucune marge inventee`);
+      Object.assign(c, saved);
+    }
+
+    // AUCUN QUALIFICATIF : les seuils ne sont pas mesures, donc la rubrique ne
+    // juge pas. Elle rend un nombre et le nom d'une condition.
+    assert.doesNotMatch(c.SwFragilityText(0.02, "VWAP"),
+      /FRAGILE|SOLIDE|FAIBLE|FORT|RISQUE|DANGER/i);
+
+    // Le Force Index et les divergences RSI n'y figurent pas : le premier est
+    // en prix x volume, les secondes sont categorielles. Le code le dit.
+    const body = extract(source, "SwSignalFragility");
+    assert.doesNotMatch(body.replace(/\/\/[^\n]*/g, ""), /SwForceIndex|SwRsi7|SwRsi14/,
+      "aucun filtre non normalisable en ATR n'entre dans la marge");
+  });
+
   test(`${path}: gaps are normalised by the ATR of the same candle`, () => {
     const source = fs.readFileSync(path, "utf8").replace(/\r\n/g, "\n");
     const c = {
