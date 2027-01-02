@@ -220,6 +220,18 @@ Vingt et une colonnes : heure du signal, symbole, période, sens, figure, entré
 
 **Les écarts décrivent la bougie de confirmation du signal**, pas la dernière bougie close. Au chargement d'un graphique, le dernier signal peut avoir plusieurs bougies : mesurer la bougie courante décrirait un autre marché que celui dans lequel le signal a été pris. Tant que cette bougie ou ses écarts ne sont pas lisibles, **rien n'est écrit** et la lecture est retentée au passage suivant du minuteur, plutôt que de produire une ligne incomplète. Les issues sont converties en jetons ASCII stables (`TP1_ATTEINT`, `STOP_TOUCHE`, `INTRABAR_INCONNU`, `PERIME`, `SORTIE_CONTRAIRE`, `ACTIF`, `NON_RESOLU_ASK`, `HISTORIQUE`, `STOP_INVALIDE`, `INDETERMINE`) : renommer un libellé du panneau n'invalide pas les analyses déjà faites.
 
+### Pas de doublon après un rechargement
+
+L'état du journal ne survit pas à un rechargement de l'indicateur : **changer d'unité de temps, recompiler ou redémarrer le terminal** le remet à zéro. Le dernier signal du graphique — souvent déjà résolu — serait alors capturé à nouveau, puis réécrit avec la même issue, **une ligne de plus à chaque rechargement**, sans que rien ne le signale. Un taux de réussite calculé sur un tel fichier n'aurait aucun sens.
+
+L'avancement est donc conservé dans une variable globale du terminal, `SW.journal.<SYMBOLE>.<UT>`, au moment même de l'écriture. Seules les **issues finales** y sont notées : un signal parti en `arret` court encore, et doit rester reprenable pour que son issue réelle finisse au journal. Conséquence à connaître : un signal interrompu puis résolu laisse **deux lignes**, un `arret` puis un `issue_finale`. Les deux sont vraies ; une seule est une issue.
+
+> **Règle d'analyse, en une ligne : ne garder que `motif = issue_finale`.** Les lignes `remplace` et `arret` décrivent un signal dont l'issue n'est pas connue — ce sont des traces, pas des résultats.
+
+Les variables globales du terminal sont supprimées après quatre semaines sans accès. Au-delà, un signal très ancien qui serait encore le dernier du graphique pourrait être rejoué une fois ; la règle d'analyse ci-dessus suffit à le neutraliser, une déduplication sur `heure_signal` le fait disparaître complètement.
+
+**Un seul graphique par couple symbole + unité de temps.** Le fichier et l'avancement sont partagés : deux graphiques EURUSD H4 journalisant en même temps écriraient dans le même fichier.
+
 ### Deux limites à connaître avant d'exploiter ces données
 
 **`SignalStatus` ne résout AUCUNE VENTE.** Les OHLC Bid ne permettent pas de reconstituer le chemin Ask : ni le stop ni le TP d'une vente n'y sont décidables. Les ventes sortent en `NON_RESOLU_ASK` ou `PERIME`, jamais en `TP1_ATTEINT` ni `STOP_TOUCHE`. **Toute statistique d'issue ne porte donc que sur les achats**, et rien ne garantit que les deux sens se comportent de même.
@@ -242,4 +254,4 @@ Configurez aussi, pour le Forex, le décalage GMT du serveur du broker dans les 
 
 ## Vérification
 
-Avec Node.js, `node --test tests\*.test.js` vérifie les cas de signal, de sélection de pattern, d'alerte, de structure, de tracé des sessions, de géométrie des deux panneaux et de journalisation (86 cas). Ces simulations ne remplacent ni la compilation dans MetaEditor ni des tests en direct sur MT5.
+Avec Node.js, `node --test tests\*.test.js` vérifie les cas de signal, de sélection de pattern, d'alerte, de structure, de tracé des sessions, de géométrie des deux panneaux et de journalisation (89 cas). Ces simulations ne remplacent ni la compilation dans MetaEditor ni des tests en direct sur MT5.

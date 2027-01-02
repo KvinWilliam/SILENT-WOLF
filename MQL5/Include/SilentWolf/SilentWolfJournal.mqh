@@ -101,6 +101,34 @@ string SwJournalFileName()
    return StringFormat("SilentWolf_journal_%s_%s.csv", _Symbol, SwTimeframeName());
 }
 
+// Avancement du journal, conservé PAR SYMBOLE ET PAR UNITÉ DE TEMPS, comme le
+// fichier lui-même.
+string SwJournalStateKey()
+{
+   return "SW.journal." + _Symbol + "." + SwTimeframeName();
+}
+
+// Un signal dont l'issue FINALE est déjà au journal ne doit plus y revenir.
+//
+// La trace est PERSISTANTE, et non une simple variable, parce que l'état du
+// journal ne survit pas à un rechargement de l'indicateur : changer d'unité de
+// temps, recompiler ou redémarrer le terminal remet SwJournalSignalTime à zéro.
+// Le dernier signal du graphique — souvent déjà résolu — serait alors capturé
+// à nouveau, puis réécrit avec la même issue, une ligne de plus à chaque
+// rechargement. Un comptage de taux de réussite y perdrait tout sens, sans que
+// rien ne le signale.
+//
+// Ne sont enregistrées que les issues FINALES : un signal parti en « arret »
+// court encore, et doit pouvoir être repris pour que son issue réelle finisse
+// au journal.
+bool SwJournalAlreadyWritten(const datetime signalTime)
+{
+   double lastWritten = 0.0;
+   if(!GlobalVariableGet(SwJournalStateKey(), lastWritten))
+      return false;
+   return lastWritten > 0.0 && signalTime <= (datetime)(long)lastWritten;
+}
+
 // Capture l'état du signal courant. Échoue tant que la bougie de confirmation
 // n'est pas lisible ou que ses écarts ne le sont pas : l'appelant retentera au
 // passage suivant plutôt que d'écrire une ligne incomplète.
@@ -197,6 +225,11 @@ bool SwJournalWrite(const string outcomeToken, const string motive)
              age >= 0 ? IntegerToString(age) : "",
              TimeToString(TimeCurrent(), TIME_DATE | TIME_MINUTES));
    FileClose(handle);
+   // Enregistré ICI, au point d'écriture : aucun appelant ne peut l'oublier.
+   if(motive == "issue_finale"
+      && GlobalVariableSet(SwJournalStateKey(), (double)SwJournalSignalTime) == 0)
+      Print("SilentWolf : impossible d'enregistrer l'avancement du journal. ",
+            "Erreur: ", GetLastError());
    return true;
 }
 
@@ -215,6 +248,11 @@ void SwJournalUpdate()
       }
       SwJournalSignalTime = LatestSignalTime;
       if(LatestSignalTime <= 0)
+         return;
+      // Déjà clos lors d'une session précédente : SwJournalSignalTime reste
+      // égal à LatestSignalTime, donc plus AUCUNE tentative pour ce signal —
+      // ni lecture, ni variable globale, au prochain passage du minuteur.
+      if(SwJournalAlreadyWritten(LatestSignalTime))
          return;
       if(!SwJournalCapture())
       {

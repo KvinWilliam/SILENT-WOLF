@@ -27,7 +27,8 @@ function extract(name) {
 }
 
 const NAMES = ["SwJournalOutcomeToken", "SwJournalOutcomeIsFinal", "SwJournalField",
-  "SwJournalFileName", "SwJournalCapture", "SwJournalPrice", "SwJournalWrite",
+  "SwJournalFileName", "SwJournalStateKey", "SwJournalAlreadyWritten",
+  "SwJournalCapture", "SwJournalPrice", "SwJournalWrite",
   "SwJournalUpdate", "SwJournalFlush"];
 
 function translate(code) {
@@ -36,6 +37,8 @@ function translate(code) {
       (_, name, args) => "function " + name + "(" +
         args.replace(/\bconst\s+/g, "")
           .replace(/\b(?:int|double|string|datetime)\s*&?\s*/g, "") + ")")
+    // Les conversions explicites de MQL5 n'ont pas d'équivalent en JS.
+    .replace(/\((?:int|long|double|datetime|string|uint|ulong)\)\s*/g, "")
     // SwGapsAt rend quatre valeurs par paramètre de sortie, ce que JS ne sait
     // pas faire : le bouchon rend un objet, comme dans market-panel.test.js.
     .replace("double beam, extension, vwapGap, atr;\n"
@@ -45,10 +48,14 @@ function translate(code) {
       + " vwapGap = gaps.vwapAtr, atr = gaps.atr;")
     .replace(/StringReplace\((\w+), ("(?:[^"\\]|\\.)*"), ("(?:[^"\\]|\\.)*")\);/g,
       "$1 = $1.split($2).join($3);")
+    .replace("if(!GlobalVariableGet(SwJournalStateKey(), lastWritten))\n      return false;",
+      "const read = GlobalVariableGet(SwJournalStateKey(), lastWritten);\n"
+      + "   if(!read) return false;\n   lastWritten = read.value;")
     .replace(/\b(?:bool|string|int|double|datetime)\s+/g, "let ");
 }
 
-function journal() {
+function journal(shared) {
+  if (shared === undefined) shared = { files: {}, globals: {} };
   const c = {
     // Réglages
     InpJournalSignals: true, InpInternalBufferOnly: false,
@@ -96,8 +103,21 @@ function journal() {
     orderShifts: [], slopeShifts: [],
     SwEmaOrderAt: shift => { c.orderShifts.push(shift); return "HAUSSIER (50>100>200)"; },
     SwTrendAt: shift => { c.slopeShifts.push(shift); return "50: HAUSSIER - 100: HAUSSIER - 200: HAUSSIER"; },
+    // Variables globales du terminal : elles SURVIVENT au rechargement de
+    // l'indicateur, contrairement à tout le reste de l'état du journal.
+    globals: shared.globals, globalGets: 0, globalSetFails: false,
+    GlobalVariableGet: (name, out) => {
+      c.globalGets++;
+      if (c.globals[name] === undefined) return false;
+      return { value: c.globals[name] };
+    },
+    GlobalVariableSet: (name, value) => {
+      if (c.globalSetFails) return 0;
+      c.globals[name] = value;
+      return 1;
+    },
     // Fichier simulé : nom -> lignes, chaque ligne étant le tableau des colonnes.
-    files: {}, openName: "", openFails: false, seekFails: false, opens: 0,
+    files: shared.files, openName: "", openFails: false, seekFails: false, opens: 0,
     FileOpen: name => {
       if (c.openFails) return c.INVALID_HANDLE;
       if (c.files[name] === undefined) c.files[name] = [];
@@ -322,6 +342,98 @@ test("the journal is off by default and never runs for internal readers", () => 
     assert.match(indicator, /EventKillTimer\(\);\n\s*SwJournalFlush\(\);/,
       `${path} : vidé au retrait de l'indicateur`);
   }
+});
+
+test("a signal already closed is never journalled twice", () => {
+  const shared = { files: {}, globals: {} };
+  const c = journal(shared);
+  c.LatestSignalTime = 100;
+  c.LatestSignalStatus = "ACTIF";
+  c.SwJournalUpdate();
+  c.LatestSignalStatus = "TP1 ATTEINT (FINAL)";
+  c.SwJournalUpdate();
+  assert.equal(c.rows().length, 2);
+  assert.equal(shared.globals["SW.journal.EURUSD.H4"], 100,
+    "l'avancement est conservé par symbole et par unité de temps");
+
+  // RECHARGEMENT de l'indicateur : changement d'unité de temps, recompilation
+  // ou redémarrage du terminal. Tout l'état interne repart de zéro, et le
+  // dernier signal du graphique est toujours ce même signal, déjà résolu.
+  const d = journal(shared);
+  d.LatestSignalTime = 100;
+  d.LatestSignalStatus = "TP1 ATTEINT (FINAL)";
+  d.SwJournalUpdate();
+  assert.equal(d.rows().length, 2, "aucune ligne de plus : le signal est déjà clos");
+  assert.equal(d.SwJournalHasPending, false);
+  assert.deepEqual(d.gapShifts, [], "et il n'est même pas relu");
+
+  // Vérifié une fois par signal, pas à chaque passage du minuteur.
+  const gets = d.globalGets;
+  d.SwJournalUpdate();
+  d.SwJournalUpdate();
+  d.SwJournalUpdate();
+  assert.equal(d.globalGets, gets, "la variable globale n'est plus interrogée");
+  assert.equal(d.rows().length, 2);
+
+  // Un signal PLUS RÉCENT n'est pas bloqué par celui qui précède.
+  d.LatestSignalTime = 200;
+  d.LatestSignalStatus = "ACTIF";
+  d.SwJournalUpdate();
+  assert.equal(d.SwJournalHasPending, true);
+  d.LatestSignalStatus = "STOP TOUCHÉ";
+  d.SwJournalUpdate();
+  assert.equal(d.rows().length, 3);
+  assert.equal(shared.globals["SW.journal.EURUSD.H4"], 200);
+});
+
+test("a signal still running at shutdown stays journallable", () => {
+  const shared = { files: {}, globals: {} };
+  const c = journal(shared);
+  c.LatestSignalTime = 100;
+  c.LatestSignalStatus = "ACTIF";
+  c.SwJournalUpdate();
+  c.SwJournalFlush();
+  assert.equal(c.rows().length, 2);
+  // « arret » n'enregistre RIEN : le signal court encore, et son issue réelle
+  // doit encore pouvoir arriver au journal.
+  assert.equal(shared.globals["SW.journal.EURUSD.H4"], undefined);
+
+  const d = journal(shared);
+  d.LatestSignalTime = 100;
+  d.LatestSignalStatus = "TP1 ATTEINT (FINAL)";
+  d.SwJournalUpdate();
+  const rows = d.rows();
+  assert.equal(rows.length, 3, "l'issue réelle est bien ajoutée après le redémarrage");
+  assert.equal(rows[2][rows[0].indexOf("motif")], "issue_finale");
+  assert.equal(shared.globals["SW.journal.EURUSD.H4"], 100);
+  // D'où la règle d'analyse : ne garder que motif = issue_finale. La ligne
+  // « arret » du même signal est vraie, mais ce n'est pas une issue.
+  assert.equal(rows[1][rows[0].indexOf("motif")], "arret");
+  assert.equal(rows[1][rows[0].indexOf("heure_signal")], "100");
+  assert.equal(rows[2][rows[0].indexOf("heure_signal")], "100");
+});
+
+test("a superseded signal does not block the journal", () => {
+  const shared = { files: {}, globals: {} };
+  const c = journal(shared);
+  c.LatestSignalTime = 100;
+  c.LatestSignalStatus = "ACTIF";
+  c.SwJournalUpdate();
+  c.LatestSignalTime = 200;
+  c.SwJournalUpdate();
+  // « remplace » n'enregistre rien non plus : l'avancement ne note que des
+  // issues finales, et 100 n'en a jamais eu.
+  assert.equal(shared.globals["SW.journal.EURUSD.H4"], undefined);
+
+  // Un échec d'enregistrement laisse la ligne écrite et le signale.
+  const d = journal();
+  d.globalSetFails = true;
+  d.LatestSignalTime = 300;
+  d.LatestSignalStatus = "TP1 ATTEINT (FINAL)";
+  d.SwJournalUpdate();
+  assert.equal(d.rows().length, 2, "la ligne est écrite malgré tout");
+  assert.equal(d.prints.length, 1);
+  assert.match(d.prints[0], /avancement du journal/);
 });
 
 test("a file that cannot be opened disables the journal once, with one trace", () => {
